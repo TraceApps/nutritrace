@@ -15,7 +15,7 @@
     "errors": {
       "cant_reach_server": "Server non raggiungibile",
       "failed": "Fallito",
-      "unlink_failed": "Non scollegato",
+      "unlink_failed": "Impossibile Scollegare",
       "save_failed": "Salvataggio fallito",
       "delete_failed": "Eliminazione fallita",
       "name_required": "Nome necessario",
@@ -36,7 +36,8 @@
   "sync": {
     "synced": "Sincronizzato",
     "sync_offline": "Offline",
-    "sign_out_waiting_title": "Le modifiche sono ancora in attesa"
+    "sign_out_waiting_title": "Le modifiche sono ancora in attesa",
+    "refused": "Il server non ha accettato la richiesta :{reason}. Rimarra qui in attesa di riprovare."
   },
   "nutriments": {
     "fiber": "Fibre"
