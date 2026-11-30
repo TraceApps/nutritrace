@@ -153,7 +153,7 @@ export function computeAdaptiveTdee(userId, opts = {}) {
     if (w != null) manualByDate.set(r.date, w);
   }
 
-  const series = []; // [{ date, intake, weight, weightSource }]
+  const series = []; // [{ dayIdx, date, intake, weight, weightSource }]
   let usedWellness = false, usedManual = false;
   for (let i = 0; i < windowDays; i++) {
     const date = _isoDaysAgo(windowDays - 1 - i, endDate);
@@ -162,7 +162,7 @@ export function computeAdaptiveTdee(userId, opts = {}) {
     const wellness = wellnessByDate.get(date);
     if (wellness) { weight = wellness.value; weightSource = 'wellness'; usedWellness = true; }
     else if (manualByDate.has(date)) { weight = manualByDate.get(date); weightSource = 'manual'; usedManual = true; }
-    series.push({ date, intake, weight, weightSource });
+    series.push({ dayIdx: i, date, intake, weight, weightSource });
   }
 
   // --- Linearly interpolate missing weights between known values ---
@@ -202,7 +202,7 @@ export function computeAdaptiveTdee(userId, opts = {}) {
   }
 
   // --- Linear regression on weight ---
-  const points = valid.map((s, i) => [i, s.weight]);
+  const points = valid.map(s => [s.dayIdx, s.weight]);
   const { slope, r2 } = _linReg(points);
   const slopeKgPerDay = slope;
   const dailyEnergyBalance = slopeKgPerDay * KCAL_PER_KG;
