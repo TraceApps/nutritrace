@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Adaptive TDEE no longer exaggerates your weight trend when you skip days in your diary.** Skipping days could make it look like you were losing or gaining weight faster than you really were, which could throw off your calorie goal. The trend now uses the actual dates.
+
 ---
 
 ## [1.5.0-dev08] - 2026-11-26 (pre-release)
