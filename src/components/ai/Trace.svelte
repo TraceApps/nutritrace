@@ -337,6 +337,55 @@
             return result;
           } catch { return { date, error: 'Could not load diary' }; }
         });
+        case 'get_foods': {
+          // #114 (from cooktrace): the Foods library with ids, so foods can
+          // be renamed or tidied with update_foods.
+          try {
+            const all = await NtApi.getFoods();
+            const q = foldText(String(args?.query || '')).trim();
+            const hits = q ? all.filter(f => foldText(`${f.name || ''} ${f.brand || ''}`).includes(q)) : all;
+            const start = Math.max(0, parseInt(args?.offset, 10) || 0);
+            const page = hits.slice(start, start + 100).map(f => ({
+              id: f.id, name: f.name, brand: f.brand || null,
+              categories: Array.isArray(f.categories) ? f.categories : [], notes: f.notes || null,
+            }));
+            return { count: hits.length, offset: start, next_offset: start + page.length < hits.length ? start + page.length : null, foods: page };
+          } catch (e) { return { error: e.message || 'Failed' }; }
+        }
+        case 'update_foods': {
+          // Each food is read whole and saved whole with only the asked-for
+          // fields changed (changed_fields), as the food editor saves: a
+          // partial save would read its missing photo and categories as
+          // "clear them". One that fails is named; the rest still go.
+          const list = Array.isArray(args?.items) ? args.items.slice(0, 100) : [];
+          if (!list.length) return { error: 'items required: [{ food_id, name?, brand?, notes?, categories? }]' };
+          const changed = [], failed = [];
+          for (const it of list) {
+            const id = parseInt(it?.food_id, 10);
+            if (!Number.isFinite(id)) { failed.push({ food_id: it?.food_id ?? null, error: 'food_id required' }); continue; }
+            const patch = {};
+            if (typeof it.name === 'string') {
+              const name = it.name.trim();
+              if (!name) { failed.push({ food_id: id, error: 'name can\'t be empty' }); continue; }
+              patch.name = name;
+            }
+            if (typeof it.brand === 'string') patch.brand = it.brand.trim();
+            if (typeof it.notes === 'string') patch.notes = it.notes.trim();
+            if (Array.isArray(it.categories)) patch.categories = it.categories.map(c => String(c).trim()).filter(Boolean);
+            const fields = Object.keys(patch);
+            if (!fields.length) { failed.push({ food_id: id, error: 'nothing to change' }); continue; }
+            try {
+              const food = await NtApi.getFood(id);
+              if (!food || food.id == null) { failed.push({ food_id: id, error: 'not found in your foods' }); continue; }
+              const saved = await NtApi.updateFood(id, {
+                ...food, ...patch,
+                changed_fields: fields.includes('categories') ? [...fields.filter(f => f !== 'categories'), 'category', 'categories'] : fields,
+              });
+              changed.push({ id, was: food.name, name: saved?.name ?? patch.name ?? food.name });
+            } catch (e) { failed.push({ food_id: id, error: e.message || 'Failed' }); }
+          }
+          return { ok: failed.length === 0, changed, failed };
+        }
         case 'get_meals': {
           try {
             const [rawMeals, rawRecipes] = await Promise.all([
