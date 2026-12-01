@@ -123,6 +123,12 @@ class MockServer {
 let userId, otherUserId, server;
 
 if (nativeOk) {
+  // Days relative to today (the server's local date), so the rows stay
+  // inside get_steps' default 90-day window whenever the test runs. Fixed
+  // dates in September fell out of it on 2026-12-01.
+  const _ago = n => { const d = new Date(); d.setDate(d.getDate() - n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const D1 = _ago(3), D2 = _ago(2), D3 = _ago(1);
+
   test('setup: seed users, wellness steps and profile data', () => {
     const u = db.prepare("INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'admin')")
       .run('steps-profile-test', 'x');
@@ -139,17 +145,17 @@ if (nativeOk) {
       `INSERT INTO wellness_data (user_id, date, source, metric_type, value, synced_at)
        VALUES (?, ?, ?, 'steps', ?, datetime('now'))`
     );
-    ins.run(userId, '2026-09-01', 'fitbit', 8432);
-    ins.run(userId, '2026-09-02', 'fitbit', 9100);
-    ins.run(userId, '2026-09-02', 'google_fit', 9055);
-    ins.run(userId, '2026-09-03', 'fitbit', 7777);
+    ins.run(userId, D1, 'fitbit', 8432);
+    ins.run(userId, D2, 'fitbit', 9100);
+    ins.run(userId, D2, 'google_fit', 9055);
+    ins.run(userId, D3, 'fitbit', 7777);
     ins.run(userId, '2020-01-01', 'fitbit', 100);   // outside default range
-    ins.run(otherUserId, '2026-09-02', 'fitbit', 999999);   // cross-user, must never appear
+    ins.run(otherUserId, D2, 'fitbit', 999999);   // cross-user, must never appear
     // A non-steps wellness metric on the same date — must be excluded.
     db.prepare(
       `INSERT INTO wellness_data (user_id, date, source, metric_type, value, synced_at)
-       VALUES (?, '2026-09-02', 'fitbit', 'calories_burned', 2200, datetime('now'))`
-    ).run(userId);
+       VALUES (?, ?, 'fitbit', 'calories_burned', 2200, datetime('now'))`
+    ).run(userId, D2);
 
     server = new MockServer();
     registerReadTools(server, { userId });
@@ -159,22 +165,22 @@ if (nativeOk) {
     const r = await server.call('get_steps', {});
     const sc = r.structuredContent;
     assert.equal(sc.count, 4);
-    assert.equal(sc.steps[0].date, '2026-09-01');
+    assert.equal(sc.steps[0].date, D1);
     // Same date, two sources: fitbit sorts before google_fit.
-    assert.equal(sc.steps[1].date, '2026-09-02');
+    assert.equal(sc.steps[1].date, D2);
     assert.equal(sc.steps[1].source, 'fitbit');
     assert.equal(sc.steps[2].source, 'google_fit');
-    assert.equal(sc.steps[3].date, '2026-09-03');
+    assert.equal(sc.steps[3].date, D3);
     // The 2020 row is outside the default window.
     assert.ok(!sc.steps.some(s => s.date === '2020-01-01'));
   });
 
   test('get_steps explicit range filters inclusively', async () => {
-    const r = await server.call('get_steps', { start: '2026-09-02', end: '2026-09-02' });
+    const r = await server.call('get_steps', { start: D2, end: D2 });
     const sc = r.structuredContent;
     assert.equal(sc.count, 2);
-    assert.equal(sc.start, '2026-09-02');
-    assert.equal(sc.end, '2026-09-02');
+    assert.equal(sc.start, D2);
+    assert.equal(sc.end, D2);
   });
 
   test('get_steps source filter returns only that source', async () => {
@@ -186,7 +192,7 @@ if (nativeOk) {
   });
 
   test('get_steps does not merge values across sources (per-source rows)', async () => {
-    const r = await server.call('get_steps', { start: '2026-09-02', end: '2026-09-02' });
+    const r = await server.call('get_steps', { start: D2, end: D2 });
     const sc = r.structuredContent;
     assert.equal(sc.steps.length, 2);
     assert.equal(sc.steps.find(s => s.source === 'fitbit').steps, 9100);

@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Trace renames, translates and tidies your foods** (from [cooktrace#114](https://github.com/TraceApps/cooktrace/issues/114), thanks @Neliel999). Trace could log food but not see or change your Foods library. It can now list it and change the name, brand, notes or categories of many foods in one go; nutrition, portions and photos stay as they are.
+
 ---
 
 ## [1.5.0-dev08] - 2026-11-26 (pre-release)

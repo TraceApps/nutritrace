@@ -134,6 +134,42 @@ export const TOOLS = [
     },
   },
   {
+    name: 'get_foods',
+    description: 'List the foods in the user\'s own Foods library (saved and scanned foods, not meals or recipes), with their ids for update_foods. Returns id, name, brand, categories and notes, a page of up to 100; count is every match and next_offset where the next page starts (null on the last).',
+    parameters: {
+      type: 'object',
+      properties: {
+        query:  { type: 'string', description: 'Optional filter on name or brand, accents and case ignored. Omit for the whole library.' },
+        offset: { type: 'integer', description: 'Where the page starts: 0 first, then the next_offset of the page before.' },
+      },
+    },
+  },
+  {
+    name: 'update_foods',
+    description: 'Change foods in the user\'s own Foods library: rename, translate, fix a brand, notes or categories. Pass every food to change in one call (up to 100), each with its food_id from get_foods and only the fields to change; nutrition, portions and everything else stay as they are. Use for "translate my foods to English", "rename X to Y", "put these under Snacks". Never for logging: that is log_food.',
+    parameters: {
+      type: 'object',
+      properties: {
+        items: {
+          type: 'array',
+          description: 'One entry per food to change.',
+          items: {
+            type: 'object',
+            properties: {
+              food_id:    { type: 'integer', description: 'Food id, from get_foods' },
+              name:       { type: 'string',  description: 'New name' },
+              brand:      { type: 'string',  description: 'New brand; empty string clears it' },
+              notes:      { type: 'string',  description: 'New notes; empty string clears them' },
+              categories: { type: 'array', items: { type: 'string' }, description: 'The food\'s categories, replacing the ones it has; [] clears them' },
+            },
+            required: ['food_id'],
+          },
+        },
+      },
+      required: ['items'],
+    },
+  },
+  {
     name: 'get_workouts',
     description: 'Get recorded workouts/exercises for a date range. Returns activity name, duration, distance, calories, average/max heart rate, steps, and whether GPS route data is available.',
     parameters: {
@@ -807,7 +843,7 @@ const _budget = (history, start) => ({ left: HISTORY_MAX_BYTES - (_bytes(history
 // aren't: they run every time, since two of the same can be meant, and
 // running one starts the count over.
 export const READ_TOOLS = new Set([
-  'get_diary', 'get_goals', 'get_diary_averages', 'get_logging_streak', 'get_meals', 'get_body_composition',
+  'get_diary', 'get_goals', 'get_diary_averages', 'get_logging_streak', 'get_meals', 'get_foods', 'get_body_composition',
   'get_wellness_data', 'get_fasting_history', 'get_activity_log', 'get_workouts', 'get_adaptive_tdee',
   'get_coaching_clients', 'get_client_summary', 'get_client_foods', 'get_coach_recommendations',
   'propose_food', 'propose_quick_calories',
