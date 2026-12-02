@@ -1,4 +1,37 @@
 {
+  "trace_turn": {
+    "printed_only": "The model wrote out a tool step instead of running it, so nothing was done. Try again, or pick a model that supports tools in Settings > AI Assistant.",
+    "printed_some": "Left out a tool step the model wrote as text: it ran nothing.",
+    "count": "{count}",
+    "some_failed": "{count} failed",
+    "failed": "failed"
+  },
+  "trace_steps": {
+    "get_wellness_data": "Looked at your wellness data",
+    "get_body_composition": "Looked at your body composition",
+    "get_diary": "Looked at your diary",
+    "get_meals": "Looked at your meals",
+    "get_foods": "Looked at your foods",
+    "update_foods": "Changed foods",
+    "get_workouts": "Looked at your workouts",
+    "get_goals": "Looked at your goals",
+    "add_activity_entry": "Logged an activity",
+    "get_diary_averages": "Worked out your averages",
+    "get_logging_streak": "Looked at your logging streak",
+    "get_fasting_history": "Looked at your fasts",
+    "get_adaptive_tdee": "Looked at your adaptive TDEE",
+    "log_food": "Logged food",
+    "log_quick_calories": "Logged quick calories",
+    "propose_quick_calories": "Drafted quick calories",
+    "propose_food": "Drafted a food",
+    "get_activity_log": "Looked at your activity log",
+    "get_coaching_clients": "Looked at your clients",
+    "get_client_summary": "Looked at a client's summary",
+    "get_client_foods": "Looked at a client's foods",
+    "draft_targets": "Drafted targets",
+    "draft_day_plan": "Drafted a day plan",
+    "get_coach_recommendations": "Looked at recommendations"
+  },
   "trace_reply": {
     "stopped_length": "The reply was cut off before the end, so it wasn't used. Try again, or ask for less at once.",
     "stopped_thinking": "The model gave its reasoning but no answer. Try again, or turn its reasoning down.",

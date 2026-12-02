@@ -21,7 +21,8 @@
   const NUTRIMENT_ID_LIST = NUTRIMENTS.map(n => n.id).join(', ');
   import NutritionFactsBox from '../ui/NutritionFactsBox.svelte';
   import { readBodyStat, LENGTH_KEYS } from '../../lib/body-stats-unit.js';
-  import { callAI, callAIProxy, TOOLS, setToolHandler, historicalGoalsResult } from '../../lib/aiChat.js';
+  import { callAI, callAIProxy, TOOLS, setToolHandler, setToolResultHook, historicalGoalsResult } from '../../lib/aiChat.js';
+  import { splitPrintedCalls, stepFrom, toolWords, traceMarkdown } from '../../lib/trace-turn.js';
   import { nutritionForPortion } from '../../lib/units.js';
   import { aiEnabled, aiEffectivelyEnabled, envLocks, aiKeyVerified, aiAssistantName, aiApiKey, aiProvider, aiModel, aiBaseUrl, goals, mealNames, energyUnit, dateFormat, timeFormat, tempUnit, quickLogEnabled, aiGoalInsights, healthConnectEnabled, smartLogVoiceLang, regionalSetting } from '../../stores/settings.js';
 
@@ -1914,7 +1915,9 @@ IMPORTANT — User's preferred units (ALWAYS use these when presenting data):
 - Energy: ${ctx.energyUnit === 'kJ' ? 'kilojoules (kJ)' : 'kilocalories (kcal)'}
 Convert all values to these units before presenting. ONLY show the preferred unit — do NOT show both or include the original metric/imperial value.
 
-RESPONSE FORMAT — the chat renders as PLAIN TEXT. Do not use markdown: no **bold**, no ##headings, no \`- \` bullet lists, no code fences. Asterisks and hashes will show as literal characters. Use plain sentences and, if you must list, use short lines separated by newlines.
+RESPONSE FORMAT: the chat renders light markdown: **bold** and short `- ` lists are fine; no headings, tables or code fences.
+
+TOOLS: to act, call the tool. Never write a tool call or tool syntax into your reply as text: nothing runs that way. If something can't be done with your tools, say so plainly.
 
 RESPONSE LENGTH — default to 2-4 short sentences. Go longer only when the user explicitly asks for detail, or when presenting multi-day / multi-metric data that genuinely needs the space. Prefer a single concrete answer over a walkthrough. When you complete a tool call, one sentence confirming the result is enough — do not restate the numbers the card / tool already surfaces.
 
@@ -1983,6 +1986,8 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
     // Persist user message to server (best-effort)
     NtApi.post('/api/ai/history', { role: 'user', content: content || '(image attached)' }).catch(() => {});
 
+    // Each tool this turn ran, shown under the reply (from cooktrace#115).
+    const steps = [];
     try {
       const ctx          = await buildContext();
       const systemPrompt = buildSystemPrompt(ctx) + coachingPrompt(_coaching);
@@ -2020,20 +2025,31 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
         toolsNote = routed ? 'trace.tools_unsupported_routed'
           : aiEnvLocked ? 'trace.tools_unsupported_server' : 'trace.tools_unsupported';
       };
-      const reply = aiEnvLocked
-        ? await callAIProxy({ messages: apiMessages, systemPrompt, tools: toolsForRound, onToolCall, onToolsUnsupported })
-        : await callAI({ provider, apiKey: key, model, baseUrl, messages: apiMessages, systemPrompt, tools: toolsForRound, onToolCall, onToolsUnsupported });
+      setToolResultHook((name, result) => { steps.push(stepFrom(name, result)); });
+      let reply;
+      try {
+        reply = aiEnvLocked
+          ? await callAIProxy({ messages: apiMessages, systemPrompt, tools: toolsForRound, onToolCall, onToolsUnsupported })
+          : await callAI({ provider, apiKey: key, model, baseUrl, messages: apiMessages, systemPrompt, tools: toolsForRound, onToolCall, onToolsUnsupported });
+      } finally { setToolResultHook(null); }
       // No words: said as an error, never shown or saved as a blank answer (#286).
       if (!String(reply ?? '').trim()) throw new Error($_('trace_reply.stopped_empty'));
-      const replyMsg = { role: 'assistant', content: reply, time: fmtTime() };
+      // A tool call the model wrote out as text ran nothing: taken out, and
+      // a reply that was only that says so.
+      const { text: said, printed } = splitPrintedCalls(String(reply), toolsForRound.map(t => t.name));
+      const content = said || $_('trace_turn.printed_only');
+      const replyMsg = { role: 'assistant', content, time: fmtTime(), steps, printed: printed.length ? printed : null, printedOnly: !said };
       messages = [...messages, replyMsg];
       _attachCardOffer(replyMsg);
       if (toolsNote) messages = toolsNotice.add(messages, $_(toolsNote));
       // Persist assistant reply to server (best-effort)
-      NtApi.post('/api/ai/history', { role: 'assistant', content: reply }).catch(() => {});
+      NtApi.post('/api/ai/history', { role: 'assistant', content }).catch(() => {});
       if (!panelOpen) hasUnread = true;
     } catch (e) {
       showError(e.message || 'AI request failed');
+      // Steps it took before failing (writes included) stay in the chat; a
+      // note, so the model is never sent it.
+      if (steps.length) messages = [...messages, { role: 'note', content: e.message || 'AI request failed', steps }];
     } finally {
       loading = false;
       _toolStatus = '';
@@ -2042,6 +2058,19 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
       _scrollBottom();
     }
   }
+
+  // markdown-it loads lazily the first time there's a reply to show (from
+  // cooktrace#115, as LiftTrace does): html off, so a reply can't add
+  // markup; breaks keep single newlines. Until then, plain text.
+  let md = null;
+  let mdLoading = null;
+  function loadMd() {
+    if (mdLoading) return;
+    mdLoading = import('markdown-it').then(mod => {
+      md = traceMarkdown(mod.default);
+    }).catch(() => { mdLoading = null; });
+  }
+  $: if (messages.some(m => m.role === 'assistant')) loadMd();
 
   function _buildImageMessage(provider, text, image) {
     if (provider === 'claude') {
@@ -2410,6 +2439,16 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
                 <span class="material-symbols-rounded">info</span>
                 <span>{msg.content}</span>
               </div>
+              {#if msg.steps?.length}
+                <ul class="turn-steps note-steps">
+                  {#each msg.steps as st}
+                    <li class="turn-step" class:failed={!st.ok} title={st.error || ''}>
+                      <span class="material-symbols-rounded" aria-hidden="true">{st.ok ? 'check_circle' : 'error'}</span>
+                      <span>{$_(`trace_steps.${st.name}`, { default: toolWords(st.name) })}{#if st.ok && st.count != null && st.count > 0}{' · '}{$_('trace_turn.count', { values: { count: st.count } })}{/if}{#if st.failed}{' · '}{$_('trace_turn.some_failed', { values: { count: st.failed } })}{/if}{#if !st.ok}{' · '}{$_('trace_turn.failed')}{/if}</span>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
             {:else}
             <div class="ai-msg" class:user={msg.role === 'user'}>
               {#if msg.role === 'assistant'}
@@ -2421,7 +2460,26 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
                 {#if msg.image}
                   <img src={msg.image} alt="Attached" class="ai-msg-image" />
                 {/if}
-                <div class="ai-bubble">{msg.content}</div>
+                {#if md && !msg.printedOnly}
+                  <!-- Light markdown (from cooktrace#115); html off, so a reply can't add markup. -->
+                  <div class="ai-bubble md-bubble">{@html md.render(String(msg.content || ''))}</div>
+                {:else}
+                  <div class="ai-bubble">{msg.content}</div>
+                {/if}
+                {#if msg.steps?.length || (msg.printed && !msg.printedOnly)}
+                  <!-- The steps this reply took, each with how it went. -->
+                  <ul class="turn-steps">
+                    {#each msg.steps || [] as st}
+                      <li class="turn-step" class:failed={!st.ok} title={st.error || ''}>
+                        <span class="material-symbols-rounded" aria-hidden="true">{st.ok ? 'check_circle' : 'error'}</span>
+                        <span>{$_(`trace_steps.${st.name}`, { default: toolWords(st.name) })}{#if st.ok && st.count != null && st.count > 0}{' · '}{$_('trace_turn.count', { values: { count: st.count } })}{/if}{#if st.failed}{' · '}{$_('trace_turn.some_failed', { values: { count: st.failed } })}{/if}{#if !st.ok}{' · '}{$_('trace_turn.failed')}{/if}</span>
+                      </li>
+                    {/each}
+                    {#if msg.printed && !msg.printedOnly}
+                      <li class="turn-step printed"><span class="material-symbols-rounded" aria-hidden="true">info</span><span>{$_('trace_turn.printed_some')}</span></li>
+                    {/if}
+                  </ul>
+                {/if}
                 {#if _cardOffer && _cardOffer.msg === msg}
                   <button class="ai-chip ai-card-again" on:click={_showCardAgain}>
                     <span class="material-symbols-rounded" aria-hidden="true">replay</span>
@@ -3228,4 +3286,20 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
     border-radius: var(--radius-md);
     font-size: 13px; color: var(--text-2);
   }
+  /* The steps a reply took (from cooktrace#115). */
+  .turn-steps { list-style: none; margin: 4px 0 2px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  .turn-step { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-3); }
+  .turn-step .material-symbols-rounded { font-size: 14px; color: var(--accent); }
+  .turn-step.failed .material-symbols-rounded { color: var(--danger, #d33); }
+  .turn-step.printed .material-symbols-rounded { color: var(--text-3); }
+  .note-steps { margin: 0 0 8px 12px; }
+  /* The rendered HTML carries its own blocks: the bubble's pre-wrap would show its newlines. */
+  .md-bubble { white-space: normal; }
+  .md-bubble :global(p) { margin: 0 0 6px; }
+  .md-bubble :global(p:last-child) { margin-bottom: 0; }
+  .md-bubble :global(ul), .md-bubble :global(ol) { margin: 2px 0 6px; padding-left: 18px; }
+  .md-bubble :global(li) { margin: 1px 0; }
+  .md-bubble :global(code) { font-size: 12px; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
+  .md-bubble :global(pre) { white-space: pre-wrap; background: var(--surface-2); padding: 6px 8px; border-radius: 6px; margin: 4px 0; }
+  .md-bubble :global(h1), .md-bubble :global(h2), .md-bubble :global(h3) { font-size: 14px; margin: 4px 0; }
 </style>
