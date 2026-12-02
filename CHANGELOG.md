@@ -11,6 +11,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **Trace renames, translates and tidies your foods** (from [cooktrace#114](https://github.com/TraceApps/cooktrace/issues/114), thanks @Neliel999). Trace could log food but not see or change your Foods library. It can now list it and change the name, brand, notes or categories of many foods in one go; nutrition, portions and photos stay as they are.
 
+
+### Fixed
+
+- **Trace shows what it did, and never passes off a written-out tool step as an answer** (from [cooktrace#115](https://github.com/TraceApps/cooktrace/issues/115), thanks @Neliel999). Trace showed a tool call some models write out as text (like `get_diary()`) as if it were the answer, though nothing ran, and never said which tools a reply used. Each reply now lists the steps it took under it, with how many items each touched and any that failed. A step the model only wrote out is taken out of the reply, and a reply that was nothing else says nothing was done and to pick a model that supports tools. A reply that fails partway still shows the steps it already took. Replies also show light markdown (bold, lists) instead of raw asterisks.
+
 ---
 
 ## [1.5.0-dev08] - 2026-11-26 (pre-release)

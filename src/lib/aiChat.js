@@ -901,11 +901,19 @@ let _toolHandler = null;
 /** Register the tool handler (called from Trace.svelte) */
 export function setToolHandler(handler) { _toolHandler = handler; }
 
+// Told each tool's result, for the steps the chat shows under a reply
+// (from cooktrace#115). Never changes what the model gets.
+let _toolResultHook = null;
+export function setToolResultHook(fn) { _toolResultHook = typeof fn === 'function' ? fn : null; }
+
 async function _executeTool(name, args) {
   if (!_toolHandler) return { error: 'Tool handler not registered' };
+  let result;
   try {
-    return await _toolHandler(name, args);
+    result = await _toolHandler(name, args);
   } catch (e) {
-    return { error: e.message || 'Tool execution failed' };
+    result = { error: e.message || 'Tool execution failed' };
   }
+  try { _toolResultHook?.(name, result); } catch { /* a display hook never breaks a turn */ }
+  return result;
 }
