@@ -3198,5 +3198,8 @@
       "confirm": "Bekreft e-post",
       "confirmed": "E-post bekreftet"
     }
+  },
+  "settings_defaults": {
+    "title": "Standarder for alle"
   }
 }
