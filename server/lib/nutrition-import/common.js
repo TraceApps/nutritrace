@@ -166,13 +166,14 @@ function _fmt(y, mo, d) {
 }
 
 /**
- * Detect whether dates in a sample of rows look like US (M/D) or EU (D/M).
+ * Detect whether dates in a file look like US (M/D) or EU (D/M).
  * Returns 'us', 'eu', or 'auto' (when ambiguous). Used by adapters to pin
- * a locale before parsing the full file.
+ * a locale before parsing the full file. Every row is checked: a diary that
+ * logs several foods a day can go past day 12 only after many rows.
  */
 export function detectDateLocale(samples) {
   let usVotes = 0, euVotes = 0;
-  for (const s of samples.slice(0, 50)) {
+  for (const s of samples) {
     if (!s) continue;
     const m = String(s).match(/^(\d{1,2})[-/](\d{1,2})[-/]\d{2,4}/);
     if (!m) continue;
