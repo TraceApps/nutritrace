@@ -11,7 +11,7 @@ import { REGIONAL_OPTIONS } from '../../server/lib/regional-options.js';
 function _regionalOff(key, fallback) {
   return regionalDefault(key, fallback, { scope: settingScope(), allowed: REGIONAL_OPTIONS[key].values });
 }
-import { OFF_BASE, offLanguage, offCountryTag, offSearchUrl, offProductUrl, isOffSuccess, mapOffProduct, mapFullOffProduct, rankOffSearch } from './off-map.js';
+import { OFF_BASE, offLanguage, offCountryTag, offSearchUrl, offRetryWithoutCountry, offProductUrl, isOffSuccess, mapOffProduct, mapFullOffProduct, rankOffSearch } from './off-map.js';
 import { shareWithOff, OffShareError } from './off-contribute.js';
 
 // In native mode, call external APIs directly (no CORS in WebView).
@@ -84,8 +84,25 @@ function _getOffSearchCountry() {
 // The search-a-licious URL for the user's OFF country and language. The
 // query escaping and the URL itself live in off-map.js, shared with the
 // server's MCP tools (#314).
-function _offSearchUrl(query, page, pageSize) {
-  return offSearchUrl(query, { page, pageSize, country: _getOffSearchCountry(), lang: _getOffSearchLanguage() });
+function _offSearchUrl(query, page, pageSize, country = _getOffSearchCountry()) {
+  return offSearchUrl(query, { page, pageSize, country, lang: _getOffSearchLanguage() });
+}
+
+// One search page by the user's country. When Open Food Facts refuses the
+// country filter itself (it renamed the field once, and refused every such
+// search: #355), the same search goes again without it, so a search still
+// finds something; `countryDropped` says so. A search that still fails
+// throws, so the screen can say it failed instead of showing no results.
+async function _offSearchPage(query, page, pageSize) {
+  const country = _getOffSearchCountry();
+  let res = await _extFetch(_offSearchUrl(query, page, pageSize, country));
+  let countryDropped = false;
+  if (!res.ok && country && offRetryWithoutCountry(res.status)) {
+    res = await _extFetch(_offSearchUrl(query, page, pageSize, null));
+    countryDropped = res.ok;
+  }
+  if (!res.ok) throw Object.assign(new Error(`Open Food Facts answered ${res.status}`), { status: res.status });
+  return { data: await res.json(), countryDropped };
 }
 
 // Read the user's saved OFF language preference (short ISO 639-1 code
@@ -233,10 +250,7 @@ const API = {
   async searchByName(query, page) {
     page = page || 1;
     try {
-      const offUrl = _offSearchUrl(query, page, 50);
-      const res = await _extFetch(offUrl);
-      if (!res.ok) return [];
-      const data = await res.json();
+      const { data } = await _offSearchPage(query, page, 50);
       // Read whichever envelope is present. The proxy at server/routes/proxy.js
       // may respond with `hits` (local OFF mirror) or `products` (remote v2
       // API fall-through when the mirror is off or misses). v1.1.0 shipped
@@ -257,13 +271,12 @@ const API = {
   // hasMore" and "showing N of totalHits"). Kept separate from
   // searchByName so the simpler array-returning API stays intact for
   // quick-log, Trace, and MealEditor which don't need paging. #96.
+  // `failed`: the search didn't get an answer (said on screen, not shown
+  // as no results); `countryDropped`: found without the Search Country (#355).
   async searchByNameWithMeta(query, page, pageSize = 50) {
     page = page || 1;
     try {
-      const offUrl = _offSearchUrl(query, page, pageSize);
-      const res = await _extFetch(offUrl);
-      if (!res.ok) return { items: [], totalHits: 0, page, hasMore: false };
-      const data = await res.json();
+      const { data, countryDropped } = await _offSearchPage(query, page, pageSize);
       // Read whichever envelope is present. The proxy at server/routes/proxy.js
       // may respond with `hits` (local OFF mirror) or `products` (remote v2
       // API fall-through when the mirror is off or misses). v1.1.0 shipped
@@ -273,10 +286,10 @@ const API = {
       const { items, count } = rankOffSearch(data, p => this._mapOFFProduct(p));
       const totalHits = typeof data.count === 'number' ? data.count : count;
       const hasMore = page * pageSize < totalHits;
-      return { items, totalHits, page, hasMore };
+      return { items, totalHits, page, hasMore, countryDropped };
     } catch(e) {
       console.error('Search failed:', e);
-      return { items: [], totalHits: 0, page, hasMore: false };
+      return { items: [], totalHits: 0, page, hasMore: false, failed: true };
     }
   },
 
@@ -446,7 +459,9 @@ const USDA = {
     try {
       const url = usdaSearchUrl(query, { page, pageSize, apiKey });
       const res = await _extFetch(url);
-      if (!res.ok) return { items: [], totalHits: 0, page, hasMore: false };
+      // An answer that isn't one is a failed search, said on screen (#355):
+      // 'key' when USDA refused the API key, so the screen says which.
+      if (!res.ok) return { items: [], totalHits: 0, page, hasMore: false, failed: res.status === 401 || res.status === 403 ? 'key' : true };
       const data = await res.json();
       const items = (data.foods || []).map(f => this._mapProduct(f)).filter(f => f.name);
       const totalHits = typeof data.totalHits === 'number' ? data.totalHits : items.length;
@@ -455,7 +470,7 @@ const USDA = {
       return { items: rankUsdaResults(items), totalHits, page, hasMore };
     } catch(e) {
       console.error('[USDA] Search failed:', e);
-      return { items: [], totalHits: 0, page, hasMore: false };
+      return { items: [], totalHits: 0, page, hasMore: false, failed: true };
     }
   },
 

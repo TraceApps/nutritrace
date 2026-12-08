@@ -14,14 +14,16 @@ const connectedSvelte = readFileSync(new URL('../src/routes/settings/ConnectedSe
 // shared with the MCP food tools (#314).
 const proxyJs = readFileSync(new URL('../server/lib/external-api.js', import.meta.url), 'utf8');
 
-test('Open Food Facts country search uses search-a-licious with Lucene countries_tags filter', () => {
+test('Open Food Facts country search uses search-a-licious with its Lucene countries filter', () => {
   // v1.1.2 migrated OFF text search from v2 API to search-a-licious.
   // Country filter is now folded into the Lucene `q` string as
-  // `+countries_tags:"..."`, not a separate query param.
+  // `+countries:"..."`, not a separate query param. The index's field is
+  // `countries` (filled from countries_tags), which it renamed in 2026-11 (#355).
   assert.match(offMapJs, /search\.openfoodfacts\.org\/search/);
-  assert.match(offMapJs, /\+countries_tags:"\$\{country\}"/);
+  assert.match(offMapJs, /export const OFF_COUNTRY_FIELD = 'countries';/);
+  assert.match(offMapJs, /\+\$\{OFF_COUNTRY_FIELD\}:"\$\{country\}"/);
   assert.match(offMapJs, /`en:\$\{slug\}`/);
-  assert.match(apiJs, /offSearchUrl\(query, \{ page, pageSize, country: _getOffSearchCountry\(\), lang: _getOffSearchLanguage\(\) \}\)/);
+  assert.match(apiJs, /function _offSearchUrl\(query, page, pageSize, country = _getOffSearchCountry\(\)\) \{\s+return offSearchUrl\(query, \{ page, pageSize, country, lang: _getOffSearchLanguage\(\) \}\);/);
   // A saved country, else the server's default for everyone (nutritrace#326).
   assert.match(apiJs, /return offCountryTag\(raw \? JSON\.parse\(raw\) : _regionalOff\('offSearchCountry', 'World'\)\);/);
   for (const src of [apiJs, offMapJs]) {

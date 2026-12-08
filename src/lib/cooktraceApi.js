@@ -148,14 +148,17 @@ const CookTrace = {
     try {
       const offset = Math.max(0, (page - 1) * perPage);
       const p = `/api/v1/recipes?q=${encodeURIComponent(query)}&limit=${perPage}&offset=${offset}`;
-      const data = await _proxy(p);
+      const raw = await _proxyRaw(p);
+      // Set up but no answer: a failed search, said on screen (#355).
+      if (raw && !raw.ok) return { items: [], totalHits: 0, page, hasMore: false, failed: true };
+      const data = raw?.body;
       const items = data?.items || [];
       const totalHits = typeof data?.total === 'number' ? data.total : items.length;
       const hasMore = offset + items.length < totalHits;
       return { items, totalHits, page, hasMore };
     } catch (e) {
       console.error('[CookTrace] search failed:', e);
-      return { items: [], totalHits: 0, page, hasMore: false };
+      return { items: [], totalHits: 0, page, hasMore: false, failed: true };
     }
   },
 
@@ -228,13 +231,16 @@ const CookTrace = {
     try {
       const offset = Math.max(0, (page - 1) * perPage);
       const p = `/api/v1/pantry?q=${encodeURIComponent(query)}&limit=${perPage}&offset=${offset}`;
-      const data = await _proxy(p);
+      const raw = await _proxyRaw(p);
+      // Set up but no answer: a failed search, said on screen (#355).
+      if (raw && !raw.ok) return { items: [], totalHits: 0, page, hasMore: false, failed: true };
+      const data = raw?.body;
       const items = data?.items || [];
       const totalHits = typeof data?.total === 'number' ? data.total : items.length;
       return { items, totalHits, page, hasMore: offset + items.length < totalHits };
     } catch (e) {
       console.error('[CookTrace] pantry search failed:', e);
-      return { items: [], totalHits: 0, page, hasMore: false };
+      return { items: [], totalHits: 0, page, hasMore: false, failed: true };
     }
   },
 

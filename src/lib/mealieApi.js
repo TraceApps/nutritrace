@@ -62,6 +62,8 @@ const Mealie = {
     try {
       const filter = `name LIKE "%${query}%"`;
       const data = await _proxy(`/api/recipes?queryFilter=${encodeURIComponent(filter)}&perPage=${perPage}&page=${page}`);
+      // Set up but no answer: a failed search, said on screen (#355).
+      if (data == null) return { items: [], totalHits: 0, page, hasMore: false, failed: this.isConfigured() };
       const items = data?.items || [];
       const totalHits = typeof data?.total === 'number' ? data.total : items.length;
       const totalPages = typeof data?.total_pages === 'number' ? data.total_pages : Math.ceil(totalHits / perPage);
@@ -69,7 +71,7 @@ const Mealie = {
       return { items, totalHits, page, hasMore };
     } catch(e) {
       console.error('[Mealie] search failed:', e);
-      return { items: [], totalHits: 0, page, hasMore: false };
+      return { items: [], totalHits: 0, page, hasMore: false, failed: true };
     }
   },
 

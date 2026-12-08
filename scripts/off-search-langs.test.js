@@ -26,7 +26,7 @@ test('any other language also searches English', () => {
 test('Ukraine maps to the OFF country tag', () => {
   assert.equal(offCountryTag('Ukraine'), 'en:ukraine');
   const q = new URL(offSearchUrl('сир', { country: offCountryTag('Ukraine'), lang: 'uk' })).searchParams.get('q');
-  assert.equal(q, 'сир +countries_tags:"en:ukraine"');
+  assert.equal(q, 'сир +countries:"en:ukraine"');
 });
 
 test('Settings offers Ukrainian and Ukraine', () => {
