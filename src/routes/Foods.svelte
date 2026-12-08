@@ -689,9 +689,13 @@
     apiLoadingMore = true;
     const nextPage = apiPage + 1;
     try {
+      const seq = _searchSeq;
       const r = searchSource === 'off'
         ? await API.searchByNameWithMeta(search, nextPage)
         : await USDA.searchByNameWithMeta(search, nextPage, usdaApiKey.get());
+      if (seq !== _searchSeq) return;
+      // A later page found without the Search Country says so too (#355).
+      if (r.countryDropped) _offCountryDropped = true;
       // De-dup on stable id (avoids double-inserts if the API returns
       // overlap between pages, which USDA occasionally does for common terms).
       const seen = new Set(apiResults.map(x => x.id ?? x.barcode ?? x.name));
@@ -726,8 +730,10 @@
   // the search term). #96.
   async function loadMoreAll() {
     if (_allLoadingMore || !search.trim() || searchSource !== 'all') return;
-    if (!_allOffHasMore && !_allUsdaHasMore && !_allMealieHasMore && !_allCooktraceHasMore) return;
+    // The pantry's pages count too: with only them left, nothing loaded more.
+    if (!_allOffHasMore && !_allUsdaHasMore && !_allMealieHasMore && !_allCooktraceHasMore && !_allCtPantryHasMore) return;
     _allLoadingMore = true;
+    const seq = _searchSeq;
     const jobs = [];
     const dedupAppend = (existing, incoming, keyOf) => {
       const seen = new Set(existing.map(keyOf));
@@ -736,7 +742,9 @@
     if (_allOffHasMore) {
       jobs.push(API.searchByNameWithMeta(search, _allOffPage + 1, ALL_MODE_PAGE_SIZE)
         .then(r => {
+          if (seq !== _searchSeq) return;
           offResults = dedupAppend(offResults, r.items || [], x => x.id ?? x.barcode ?? x.name);
+          if (r.countryDropped) _offCountryDropped = true;
           _allOffPage = r.page; _allOffHasMore = r.hasMore; _allOffTotal = r.totalHits;
         })
         .catch(() => {}));
@@ -745,6 +753,7 @@
       const key = usdaApiKey.get();
       jobs.push(USDA.searchByNameWithMeta(search, _allUsdaPage + 1, key, ALL_MODE_PAGE_SIZE)
         .then(r => {
+          if (seq !== _searchSeq) return;
           usdaResults = dedupAppend(usdaResults, r.items || [], x => x.id ?? x.barcode ?? x.name);
           _allUsdaPage = r.page; _allUsdaHasMore = r.hasMore; _allUsdaTotal = r.totalHits;
         })
@@ -753,6 +762,7 @@
     if (_allMealieHasMore) {
       jobs.push(Mealie.searchWithMeta(search, _allMealiePage + 1, ALL_MODE_PAGE_SIZE)
         .then(r => {
+          if (seq !== _searchSeq) return;
           mealieResults = dedupAppend(mealieResults, r.items || [], x => x.id ?? x.slug ?? x.name);
           _allMealiePage = r.page; _allMealieHasMore = r.hasMore; _allMealieTotal = r.totalHits;
         })
@@ -761,6 +771,7 @@
     if (_allCooktraceHasMore) {
       jobs.push(CookTrace.searchWithMeta(search, _allCooktracePage + 1, ALL_MODE_PAGE_SIZE)
         .then(r => {
+          if (seq !== _searchSeq) return;
           cooktraceResults = dedupAppend(cooktraceResults, r.items || [], x => x.id ?? x.name);
           _allCooktracePage = r.page; _allCooktraceHasMore = r.hasMore; _allCooktraceTotal = r.totalHits;
         })
@@ -769,6 +780,7 @@
     if (_allCtPantryHasMore) {
       jobs.push(CookTrace.searchPantryWithMeta(search, _allCtPantryPage + 1, ALL_MODE_PAGE_SIZE)
         .then(r => {
+          if (seq !== _searchSeq) return;
           ctPantryResults = dedupAppend(ctPantryResults, r.items || [], x => x.source_external_id ?? x.name);
           _allCtPantryPage = r.page; _allCtPantryHasMore = r.hasMore; _allCtPantryTotal = r.totalHits;
         })
@@ -845,8 +857,28 @@
     }
   }
 
+  // #355: a source whose search got no answer, by source ('off', 'usda',
+  // 'mealie', 'cooktrace', 'ctpantry'), said on screen rather than shown as
+  // no results; and whether Open Food Facts answered without the Search
+  // Country because it refused the filter.
+  let _failedSources = {};
+  let _offCountryDropped = false;
+  const _FAILED_LABEL = { off: 'Open Food Facts', usda: 'USDA', mealie: 'Mealie', cooktrace: 'CookTrace', ctpantry: 'CookTrace' };
+  // Only sources this view searches for the user: in All with sources
+  // pinned, the others are fetched but not shown, so not named either.
+  $: _failedNames = [...new Set(Object.keys(_failedSources)
+    .filter(k => _failedSources[k] && (searchSource !== 'all' || (pinnedSources, _isSourceActive(k))))
+    .map(k => _FAILED_LABEL[k]))];
+  $: _offCountryNote = _offCountryDropped && (searchSource !== 'all' || (pinnedSources, _isSourceActive('off')));
+  // The search the screen shows: an older one that answers late (a retry
+  // without the country takes two requests) leaves it alone.
+  let _searchSeq = 0;
+
   async function onSearch() {
     clearTimeout(searchTimeout);
+    const seq = ++_searchSeq;
+    _failedSources = {};
+    _offCountryDropped = false;
     apiResults = [];
     offResults = [];
     usdaResults = [];
@@ -863,6 +895,7 @@
     if (!search.trim() || searchSource === 'local' || searchSource === 'shared') return;
     const src = searchSource;
     searchTimeout = setTimeout(async () => {
+      if (seq !== _searchSeq) return;
       if (activeTab !== 0 && src !== 'cooktrace' && src !== 'all') return;
       if (_sourcesOffline) {
         // Offline: your own foods still answer, the rest are left empty and
@@ -876,43 +909,56 @@
         try {
           loading = true;
           const r = await API.searchByNameWithMeta(search, 1);
+          if (seq !== _searchSeq) return;
           apiResults = r.items;
           apiTotalHits = r.totalHits;
           apiHasMore = r.hasMore;
           apiPage = r.page;
-        } catch { apiResults = []; apiTotalHits = 0; apiHasMore = false; }
-        finally { loading = false; }
+          _failedSources = { off: !!r.failed };
+          _offCountryDropped = !!r.countryDropped;
+        } catch { if (seq !== _searchSeq) return; apiResults = []; apiTotalHits = 0; apiHasMore = false; _failedSources = { off: true }; }
+        finally { if (seq === _searchSeq) loading = false; }
       } else if (src === 'usda') {
         try {
           loading = true;
           const key = usdaApiKey.get();
           const r = await USDA.searchByNameWithMeta(search, 1, key);
+          if (seq !== _searchSeq) return;
           apiResults = r.items;
           apiTotalHits = r.totalHits;
           apiHasMore = r.hasMore;
           apiPage = r.page;
-        } catch { apiResults = []; apiTotalHits = 0; apiHasMore = false; }
-        finally { loading = false; }
+          _failedSources = { usda: r.failed || false };
+        } catch { if (seq !== _searchSeq) return; apiResults = []; apiTotalHits = 0; apiHasMore = false; _failedSources = { usda: true }; }
+        finally { if (seq === _searchSeq) loading = false; }
       } else if (src === 'mealie') {
         try {
           mealieLoading = true;
-          mealieResults = await Mealie.search(search) || [];
-        } catch { mealieResults = []; }
-        finally { mealieLoading = false; }
+          const r = await Mealie.searchWithMeta(search, 1, 10);
+          if (seq !== _searchSeq) return;
+          mealieResults = r.items || [];
+          _failedSources = { mealie: !!r.failed };
+        } catch { if (seq !== _searchSeq) return; mealieResults = []; _failedSources = { mealie: true }; }
+        finally { if (seq === _searchSeq) mealieLoading = false; }
       } else if (src === 'cooktrace') {
         try {
           cooktraceLoading = true;
-          cooktraceResults = await CookTrace.search(search) || [];
-        } catch { cooktraceResults = []; }
-        finally { cooktraceLoading = false; }
+          const r = await CookTrace.searchWithMeta(search, 1, 25);
+          if (seq !== _searchSeq) return;
+          cooktraceResults = r.items || [];
+          _failedSources = { cooktrace: !!r.failed };
+        } catch { if (seq !== _searchSeq) return; cooktraceResults = []; _failedSources = { cooktrace: true }; }
+        finally { if (seq === _searchSeq) cooktraceLoading = false; }
       } else if (src === 'ctpantry') {
         try {
           ctPantryLoading = true;
           const r = await CookTrace.searchPantryWithMeta(search, 1, 50);
+          if (seq !== _searchSeq) return;
           ctPantryResults = r.items || [];
           _allCtPantryTotal = r.totalHits; _allCtPantryHasMore = r.hasMore; _allCtPantryPage = r.page;
-        } catch { ctPantryResults = []; }
-        finally { ctPantryLoading = false; }
+          _failedSources = { ctpantry: !!r.failed };
+        } catch { if (seq !== _searchSeq) return; ctPantryResults = []; _failedSources = { ctpantry: true }; }
+        finally { if (seq === _searchSeq) ctPantryLoading = false; }
       } else if (src === 'all') {
         // Parallel fan-out to every enabled external source. Each promise
         // catches its own error so one failing API doesn't nuke the others
@@ -937,46 +983,57 @@
         if ($offEnabled && activeTab === 0) {
           jobs.push(API.searchByNameWithMeta(search, 1, ALL_MODE_PAGE_SIZE)
             .then(r => {
+              if (seq !== _searchSeq) return;
               offResults = r.items || [];
               _allOffTotal = r.totalHits; _allOffHasMore = r.hasMore; _allOffPage = r.page;
+              _failedSources = { ..._failedSources, off: !!r.failed };
+              _offCountryDropped = !!r.countryDropped;
             })
-            .catch(() => { offResults = []; }));
+            .catch(() => { if (seq !== _searchSeq) return; offResults = []; _failedSources = { ..._failedSources, off: true }; }));
         }
         if ($usdaEnabled && activeTab === 0) {
           const key = usdaApiKey.get();
           jobs.push(USDA.searchByNameWithMeta(search, 1, key, ALL_MODE_PAGE_SIZE)
             .then(r => {
+              if (seq !== _searchSeq) return;
               usdaResults = r.items || [];
               _allUsdaTotal = r.totalHits; _allUsdaHasMore = r.hasMore; _allUsdaPage = r.page;
+              _failedSources = { ..._failedSources, usda: r.failed || false };
             })
-            .catch(() => { usdaResults = []; }));
+            .catch(() => { if (seq !== _searchSeq) return; usdaResults = []; _failedSources = { ..._failedSources, usda: true }; }));
         }
         if (_mealieEnabled && activeTab === 0) {
           jobs.push(Mealie.searchWithMeta(search, 1, ALL_MODE_PAGE_SIZE)
             .then(r => {
+              if (seq !== _searchSeq) return;
               mealieResults = r.items || [];
               _allMealieTotal = r.totalHits; _allMealieHasMore = r.hasMore; _allMealiePage = r.page;
+              _failedSources = { ..._failedSources, mealie: !!r.failed };
             })
-            .catch(() => { mealieResults = []; }));
+            .catch(() => { if (seq !== _searchSeq) return; mealieResults = []; _failedSources = { ..._failedSources, mealie: true }; }));
         }
         if (_cooktraceEnabled && activeTab === 2) {
           jobs.push(CookTrace.searchWithMeta(search, 1, ALL_MODE_PAGE_SIZE)
             .then(r => {
+              if (seq !== _searchSeq) return;
               cooktraceResults = r.items || [];
               _allCooktraceTotal = r.totalHits; _allCooktraceHasMore = r.hasMore; _allCooktracePage = r.page;
+              _failedSources = { ..._failedSources, cooktrace: !!r.failed };
             })
-            .catch(() => { cooktraceResults = []; }));
+            .catch(() => { if (seq !== _searchSeq) return; cooktraceResults = []; _failedSources = { ..._failedSources, cooktrace: true }; }));
         }
         if (_cooktraceEnabled && activeTab === 0) {
           jobs.push(CookTrace.searchPantryWithMeta(search, 1, ALL_MODE_PAGE_SIZE)
             .then(r => {
+              if (seq !== _searchSeq) return;
               ctPantryResults = r.items || [];
               _allCtPantryTotal = r.totalHits; _allCtPantryHasMore = r.hasMore; _allCtPantryPage = r.page;
+              _failedSources = { ..._failedSources, ctpantry: !!r.failed };
             })
-            .catch(() => { ctPantryResults = []; }));
+            .catch(() => { if (seq !== _searchSeq) return; ctPantryResults = []; _failedSources = { ..._failedSources, ctpantry: true }; }));
         }
         try { await Promise.all(jobs); }
-        finally { loading = false; mealieLoading = false; cooktraceLoading = false; ctPantryLoading = false; }
+        finally { if (seq === _searchSeq) { loading = false; mealieLoading = false; cooktraceLoading = false; ctPantryLoading = false; } }
       }
     }, 400);
   }
@@ -2326,8 +2383,15 @@
         <div class="empty-state">
           <span class="material-symbols-rounded empty-icon">search_off</span>
           <p>{$_('foods.all_mode.no_matches', { values: { q: search } })}</p>
+          {#if _failedNames.length}
+            <p class="empty-state-hint">{$_('foods.all_mode.not_searched', { values: { sources: _failedNames.join(', ') } })}</p>
+          {/if}
         </div>
       {:else}
+        <!-- #355: found, but not by the Search Country. -->
+        {#if _offCountryNote}
+          <p class="off-country-note text-2 text-sm">{$_('foods.off_country_dropped')}</p>
+        {/if}
         <ul class="food-list">
           <!-- #191 (@systems-monitor): index-suffixed key so a duplicate
                code / slug within a source can't crash the render. Same
@@ -2426,7 +2490,7 @@
              turn silent 0s into visible signals (e.g. "OFF · 0" tells the
              user OFF didn't return anything, not that ALL is broken).
              Sentinel fires loadMoreAll() when it scrolls into view. #96. -->
-        {#if _sourcesOffline || _allModeItems.length > 0 || _allOffTotal > 0 || _allUsdaTotal > 0 || _allMealieTotal > 0 || _allCooktraceTotal > 0 || _allCtPantryTotal > 0}
+        {#if _sourcesOffline || _failedNames.length || _allModeItems.length > 0 || _allOffTotal > 0 || _allUsdaTotal > 0 || _allMealieTotal > 0 || _allCooktraceTotal > 0 || _allCtPantryTotal > 0}
           {@const _localCount = (_ownList || []).filter(f => search.trim() ? _fuzzyMatch(f, search) : false).length}
           {@const _sharedCount = _tabHasShared ? (_groupList || []).filter(f => search.trim() ? _fuzzyMatch(f, search) : false).length : 0}
           <div class="all-source-counts">
@@ -2435,19 +2499,19 @@
               <span class="asc-chip"><span class="asc-dot asc-shared"></span>Shared · {_sharedCount}</span>
             {/if}
             {#if _mealieEnabled && activeTab === 0}
-              <span class="asc-chip"><span class="asc-dot asc-mealie"></span>Mealie · {#if _sourcesOffline}{$_('foods.offline.source')}{:else}{mealieResults.length}{#if _allMealieTotal > mealieResults.length} of {_allMealieTotal.toLocaleString()}{/if}{/if}</span>
+              <span class="asc-chip"><span class="asc-dot asc-mealie"></span>Mealie · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.mealie}{$_('foods.source_failed')}{:else}{mealieResults.length}{#if _allMealieTotal > mealieResults.length} of {_allMealieTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
             {#if _cooktraceEnabled && activeTab === 2}
-              <span class="asc-chip"><span class="asc-dot asc-cooktrace"></span>CookTrace · {#if _sourcesOffline}{$_('foods.offline.source')}{:else}{cooktraceResults.length}{#if _allCooktraceTotal > cooktraceResults.length} of {_allCooktraceTotal.toLocaleString()}{/if}{/if}</span>
+              <span class="asc-chip"><span class="asc-dot asc-cooktrace"></span>CookTrace · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.cooktrace}{$_('foods.source_failed')}{:else}{cooktraceResults.length}{#if _allCooktraceTotal > cooktraceResults.length} of {_allCooktraceTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
             {#if _cooktraceEnabled && activeTab === 0}
-              <span class="asc-chip"><span class="asc-dot asc-cooktrace"></span>CookTrace · {#if _sourcesOffline}{$_('foods.offline.source')}{:else}{ctPantryResults.length}{#if _allCtPantryTotal > ctPantryResults.length} of {_allCtPantryTotal.toLocaleString()}{/if}{/if}</span>
+              <span class="asc-chip"><span class="asc-dot asc-cooktrace"></span>CookTrace · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.ctpantry}{$_('foods.source_failed')}{:else}{ctPantryResults.length}{#if _allCtPantryTotal > ctPantryResults.length} of {_allCtPantryTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
             {#if $offEnabled}
-              <span class="asc-chip"><span class="asc-dot asc-off"></span>OFF · {#if _sourcesOffline}{$_('foods.offline.source')}{:else}{offResults.length}{#if _allOffTotal > offResults.length} of {_allOffTotal.toLocaleString()}{/if}{/if}</span>
+              <span class="asc-chip"><span class="asc-dot asc-off"></span>OFF · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.off}{$_('foods.source_failed')}{:else}{offResults.length}{#if _allOffTotal > offResults.length} of {_allOffTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
             {#if $usdaEnabled}
-              <span class="asc-chip"><span class="asc-dot asc-usda"></span>USDA · {#if _sourcesOffline}{$_('foods.offline.source')}{:else}{usdaResults.length}{#if _allUsdaTotal > usdaResults.length} of {_allUsdaTotal.toLocaleString()}{/if}{/if}</span>
+              <span class="asc-chip"><span class="asc-dot asc-usda"></span>USDA · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.usda}{$_('foods.source_failed')}{:else}{usdaResults.length}{#if _allUsdaTotal > usdaResults.length} of {_allUsdaTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
           </div>
         {/if}
@@ -2584,11 +2648,23 @@
 
       {:else if apiResults.length === 0 && mealieResults.length === 0 && cooktraceResults.length === 0 && ctPantryResults.length === 0}
         <div class="empty-state">
-          <span class="material-symbols-rounded empty-icon">search_off</span>
-          <p>{$_('foods.no_results_in', { values: { source: _sourceLabel } })}</p>
+          {#if _failedSources[searchSource]}
+            <!-- #355: no answer is not "no results". -->
+            <span class="material-symbols-rounded empty-icon">cloud_off</span>
+            <p>{_failedSources[searchSource] === 'key' ? $_('foods.usda_key_refused') : $_('foods.search_failed', { values: { source: _sourceLabel } })}</p>
+          {:else}
+            <span class="material-symbols-rounded empty-icon">search_off</span>
+            <p>{$_('foods.no_results_in', { values: { source: _sourceLabel } })}</p>
+          {/if}
         </div>
 
       {:else}
+        {#if searchSource === 'off'}
+        <!-- #355: found, but not by the Search Country. -->
+        {#if _offCountryNote}
+          <p class="off-country-note text-2 text-sm">{$_('foods.off_country_dropped')}</p>
+        {/if}
+        {/if}
         <!-- Per-source tier filter hid every fetched result -->
         {#if apiResults.length > 0 && visibleApiResults.length === 0}
           <div class="empty-state">
@@ -4183,4 +4259,7 @@
     }
     :global(html.wide-content) :global(.food-item) { min-width: 0; }
   }
+  /* #355: a one-line note above Open Food Facts results found without the
+     Search Country. */
+  .off-country-note { margin: 4px 4px 8px; }
 </style>

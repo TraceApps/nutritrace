@@ -14,7 +14,7 @@ import fs from 'fs';
 import path from 'path';
 import db from '../db.js';
 import {
-  mapOffProduct, mapFullOffProduct, rankOffSearch, offSearchUrl, offProductUrl,
+  mapOffProduct, mapFullOffProduct, rankOffSearch, offSearchUrl, offRetryWithoutCountry, offProductUrl,
   offLanguage, offCountryTag, isOffSuccess,
 } from '../../src/lib/off-map.js';
 import {
@@ -199,9 +199,19 @@ async function _searchOff(settings, { query, barcode }) {
     const food = await _lookupOff(settings, barcode);
     return food ? [food] : [];
   }
-  const r = await _get('off', offSearchUrl(query, { page: 1, pageSize: SEARCH_PAGE_SIZE, country: settings.country, lang: settings.lang }));
+  const url = country => offSearchUrl(query, { page: 1, pageSize: SEARCH_PAGE_SIZE, country, lang: settings.lang });
+  let r = await _get('off', url(settings.country));
+  // Open Food Facts refusing the country filter itself: the same search
+  // without it, as the app does (#355).
+  let countryDropped = false;
+  if (!r.ok && settings.country && offRetryWithoutCountry(r.status)) {
+    r = await _get('off', url(null));
+    countryDropped = r.ok;
+  }
   if (!r.ok) throw _httpError('off', r.status);
-  return rankOffSearch(r.body, p => _mapOff(p, settings)).items;
+  const items = rankOffSearch(r.body, p => _mapOff(p, settings)).items;
+  if (countryDropped) items.countryDropped = true;
+  return items;
 }
 
 async function _searchUsda(settings, { query, barcode }) {
@@ -232,7 +242,11 @@ export async function searchExternalFoods(userId, { query, barcode, source = 'al
         ? await _searchOff(settings, { query, barcode })
         : await _searchUsda(settings, { query, barcode });
       const items = foods.slice(0, limit).map(f => toResult(src, f));
-      return { source: src, status: items.length ? 'ok' : 'no_match', count: items.length, items };
+      // Said to the assistant, as the app says it on screen (#355).
+      const note = foods.countryDropped
+        ? 'Open Food Facts refused the Search Country filter, so these results are from every country.'
+        : undefined;
+      return { source: src, status: items.length ? 'ok' : 'no_match', count: items.length, ...(note ? { note } : {}), items };
     } catch (e) {
       // A reply shaped in a way the mappers can't read is that source's
       // problem only; the other source still answers.

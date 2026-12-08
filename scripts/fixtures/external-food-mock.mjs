@@ -29,6 +29,13 @@ export function answer(urlString) {
   const path = url.pathname;
   if (host === 'search.openfoodfacts.org' && path === '/search') {
     const q = (url.searchParams.get('q') || '').toLowerCase();
+    // As the index answers since 2026-11 (#355): a field it doesn't have
+    // refuses the whole query. "refusecountry" in a query stands for a
+    // country field renamed again, so any country filter is refused.
+    const field = /\+(\w+):"en:/.exec(q)?.[1];
+    if (field && (field !== 'countries' || q.includes('refusecountry'))) {
+      return json(400, { errors: [{ title: 'QueryCheckError', description: `Found errors while checking query: \n - Search field '${field}' not found in index config`, status: 400 }] });
+    }
     if (q.includes('skyr')) return json(200, FX.off_search_skyr);
     return json(200, { hits: [], count: 0, page: 1, page_size: Number(url.searchParams.get('page_size')) || 50 });
   }

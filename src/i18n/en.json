@@ -1044,6 +1044,10 @@
     "search_in": "Search {source}",
     "searching_in": "Searching {source}…",
     "no_results_in": "No results in {source}",
+    "search_failed": "Couldn't search {source}. Check the connection and try again.",
+    "source_failed": "couldn't search",
+    "usda_key_refused": "USDA refused the API key saved in Settings > Connected Services.",
+    "off_country_dropped": "Open Food Facts couldn't filter by your Search Country, so these results are from every country.",
     "looking_up_barcode": "Looking up barcode",
     "detail": {
       "edit": "Edit",
@@ -1083,6 +1087,7 @@
       "search_hint": "Search across all your enabled sources",
       "searching": "Searching every source…",
       "no_matches": "No matches for \"{q}\" anywhere",
+      "not_searched": "Couldn't search {sources}, so there may be matches there.",
       "loading_more": "Loading more…",
       "still_searching_others": "Still searching other sources…"
     },

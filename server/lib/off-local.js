@@ -283,7 +283,7 @@ export async function searchByName(query, { page = 1, pageSize = 20 } = {}) {
   const conn = await _init();
   if (!conn) return null;
   // The frontend now builds Lucene-syntax queries for search-a-licious
-  // ('foo bar +countries_tags:"en:norway"' + backslash-escapes on reserved
+  // ('foo bar +countries:"en:norway"' + backslash-escapes on reserved
   // chars like `+ - ! ( ) { } [ ] ^ " ~ * ? : \ / && ||`). The local mirror
   // does SQL LIKE matching, so Lucene syntax would never match. Strip:
   //   1. Trailing filter clauses of the form `+field:"value"` or `-field:value`

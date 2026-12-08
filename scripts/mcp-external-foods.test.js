@@ -170,8 +170,25 @@ test('name search follows the user\'s OFF language and country, like the app', a
   const app = client({ offSearchLanguage: 'de', offSearchCountry: 'Germany' }, [{ kind: 'offSearch', query: 'skyr' }]);
   assert.deepEqual(requests.slice(before).map(s => s.url), app.urls);
   assert.match(app.urls[0], /langs=de/);
-  assert.match(decodeURIComponent(app.urls[0].replace(/\+/g, ' ')), /countries_tags:"en:germany"/);
+  assert.match(decodeURIComponent(app.urls[0].replace(/\+/g, ' ')), /\+countries:"en:germany"/);
   db.prepare("DELETE FROM user_settings WHERE user_id = ? AND key IN ('offSearchLanguage', 'offSearchCountry')").run(bob);
+});
+
+test('a Search Country Open Food Facts refuses: the same search without it, and the answer says so (#355)', async () => {
+  setSetting(bob, 'offSearchCountry', 'Germany');
+  let before = requests.length;
+  let out = json(await toolsFor(bob).call('search_external_foods', { query: 'skyr', source: 'off' }));
+  assert.equal(requests.length - before, 1, 'the country the index has: one request');
+  assert.equal(out.sources[0].note, undefined);
+  assert.ok(out.items.length > 0);
+  before = requests.length;
+  out = json(await toolsFor(bob).call('search_external_foods', { query: 'refusecountry skyr', source: 'off' }));
+  const sent = requests.slice(before).map(s => new URL(s.url).searchParams.get('q'));
+  assert.deepEqual(sent, ['refusecountry skyr +countries:"en:germany"', 'refusecountry skyr']);
+  assert.ok(out.items.length > 0, 'found without the country');
+  assert.equal(out.sources[0].status, 'ok');
+  assert.match(out.sources[0].note, /refused the Search Country filter, so these results are from every country/);
+  db.prepare("DELETE FROM user_settings WHERE user_id = ? AND key = 'offSearchCountry'").run(bob);
 });
 
 test('the limit cuts the ranked list, never more than asked', async () => {

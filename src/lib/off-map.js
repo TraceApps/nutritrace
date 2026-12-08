@@ -102,13 +102,25 @@ export function offSearchLangs(lang) {
 // than a separate query param (v2's `countries_tags=` is a no-op here).
 // Language filter uses `langs=` (v2 used `lc=`, ignored by search-a-licious).
 // `country` is a countries_tags value (offCountryTag), `lang` a two-letter code.
+// The index calls the field `countries` (filled from the products'
+// countries_tags): `countries_tags` itself was dropped from it in 2026-11 and
+// every search naming it was refused (#355).
 // English rides along with any other language (#320): a product whose name is
 // only in English is still found, and langs=uk alone returned nothing at all
 // on OFF's production index in 2026-11.
+export const OFF_COUNTRY_FIELD = 'countries';
+
+/** Whether a refused search is worth sending again without its country:
+ *  Open Food Facts refusing the query itself (a 4xx), not a rate limit (429)
+ *  or a server that can't be reached (#355). */
+export function offRetryWithoutCountry(status) {
+  return status >= 400 && status < 500 && status !== 429;
+}
+
 export function offSearchUrl(query, { page = 1, pageSize = 50, country = null, lang = 'en' } = {}) {
   const escaped  = luceneEscape(query);
   const qWithFilter = country
-    ? `${escaped} +countries_tags:"${country}"`
+    ? `${escaped} +${OFF_COUNTRY_FIELD}:"${country}"`
     : escaped;
   const params = new URLSearchParams({
     q: qWithFilter,
