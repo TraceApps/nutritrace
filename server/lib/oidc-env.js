@@ -17,6 +17,9 @@
  *   OIDC_PROVIDER_1_AUTO_LINK              (1|0, default 1)
  *   OIDC_PROVIDER_1_AUTO_REGISTER          (1|0, default 0)
  *   OIDC_PROVIDER_1_IS_ACTIVE              (1|0, default 1)
+ *   OIDC_PROVIDER_1_ID_TOKEN_SIGNED_RESPONSE_ALG
+ *       (ES256, EdDSA, ...; default: RS256 when the issuer offers it,
+ *        otherwise the issuer's first listed algorithm; see oidc-alg.js)
  *
  * Numbered prefix scales: OIDC_PROVIDER_2_*, OIDC_PROVIDER_3_*, etc.
  *
@@ -46,6 +49,7 @@
 import db from '../db.js';
 import { encryptClientSecret, setPasswordLoginEnabled } from './oidc.js';
 import { logger } from '../logger.js';
+import { parseIdTokenAlg } from './oidc-alg.js';
 
 // In-memory set of provider row IDs that were defined by env vars.
 // Populated at boot by seedOidcFromEnv(); read by admin endpoints.
@@ -167,7 +171,7 @@ export function seedOidcFromEnv() {
   const update = db.prepare(
     `UPDATE oidc_providers SET
        issuer_url = ?, client_id = ?, client_secret = ?, redirect_uris = ?, scope = ?,
-       token_endpoint_auth_method = ?,
+       token_endpoint_auth_method = ?, id_token_signed_response_alg = ?,
        auto_link_verified_email = ?, auto_register_new_users = ?,
        admin_group_claim = ?, admin_group_value = ?,
        display_name = ?, logo_url = ?, is_active = ?,
@@ -190,6 +194,11 @@ export function seedOidcFromEnv() {
     const autoRegister = _envBool(prefix, 'AUTO_REGISTER', 0);
     const isActive = _envBool(prefix, 'IS_ACTIVE', 1);
     const redirectUris = _envCsv(prefix, 'REDIRECT_URIS');
+    const parsedAlg = parseIdTokenAlg(_envGet(prefix, 'ID_TOKEN_SIGNED_RESPONSE_ALG', ''));
+    if (parsedAlg.error) {
+      logger.warn(`[oidc-env] ${prefix}ID_TOKEN_SIGNED_RESPONSE_ALG ignored: ${parsedAlg.error} Using RS256 if the issuer offers it, otherwise the issuer's own.`);
+    }
+    const idTokenAlg = parsedAlg.alg || 'RS256';
 
     if (!issuer || !clientId) {
       logger.warn(`[oidc-env] ${prefix} missing ISSUER or CLIENT_ID — skipping`);
@@ -205,7 +214,7 @@ export function seedOidcFromEnv() {
     if (existing) {
       update.run(
         issuer, clientId, encSecret, redirectJson, scope,
-        tokenAuthMethod,
+        tokenAuthMethod, idTokenAlg,
         autoLink, autoRegister,
         adminGroupClaim, adminGroupValue,
         displayName, logoUrl, isActive,
@@ -216,7 +225,7 @@ export function seedOidcFromEnv() {
       const r = insert.run(
         issuer, clientId, encSecret, redirectJson, scope,
         tokenAuthMethod, responseTypesJson,
-        'RS256', 'none', 30000,
+        idTokenAlg, 'none', 30000,
         autoLink, autoRegister,
         adminGroupClaim, adminGroupValue,
         displayName, logoUrl, isActive

@@ -16,6 +16,7 @@ import crypto from 'crypto';
 import db from '../db.js';
 import { encrypt, decrypt } from './token-crypto.js';
 import { logger } from '../logger.js';
+import { resolveIdTokenAlg } from './oidc-alg.js';
 import { endCoachingIfNotCoach } from './coaching.js';
 import { ensureGoalHistoryBaseline } from './goal-history-baseline.js';
 
@@ -106,7 +107,11 @@ export async function getClient(providerId) {
     redirect_uris: _safeJsonArray(provider.redirect_uris),
     response_types: _safeJsonArray(provider.response_types),
     token_endpoint_auth_method: provider.token_endpoint_auth_method,
-    id_token_signed_response_alg: provider.id_token_signed_response_alg,
+    // RS256 (the default) unless the issuer doesn't offer it; see oidc-alg.js.
+    id_token_signed_response_alg: resolveIdTokenAlg(
+      provider.id_token_signed_response_alg,
+      issuer.metadata?.id_token_signing_alg_values_supported,
+    ),
     // Providers are stored with 'none' here, meaning a plain JSON userinfo
     // response. openid-client reads any value as "expect a signed JWT", so
     // only pass a real algorithm through.
