@@ -1081,7 +1081,12 @@
       "from_others": "From Others",
       "all": "All",
       "shared": "Shared",
-      "mealie": "Mealie"
+      "mealie": "Mealie",
+      "tandoor": "Tandoor"
+    },
+    "tandoor": {
+      "load_failed": "Could not load the recipe from Tandoor",
+      "import_failed": "Failed to import from Tandoor"
     },
     "all_mode": {
       "search_hint": "Search across all your enabled sources",
@@ -1400,6 +1405,15 @@
     "enable_usda": "Enable USDA FoodData",
     "mealie_section": "Mealie",
     "enable_mealie": "Enable Mealie",
+    "tandoor_section": "Tandoor",
+    "enable_tandoor": "Enable Tandoor",
+    "tandoor_desc": "Import recipes from your self-hosted Tandoor, with their nutrition per serving",
+    "tandoor_token": "API Token",
+    "tandoor_token_hint": "Make one in Tandoor under Settings, API. Read access is enough.",
+    "tandoor_check": "Check URL and token",
+    "tandoor_test_ok": "Tandoor connection verified",
+    "tandoor_test_missing": "Tandoor test failed: URL and token both required",
+    "tandoor_test_failed": "Tandoor test failed: {detail}",
     "cooktrace_section": "CookTrace",
     "enable_cooktrace": "Enable CookTrace",
     "cooktrace_desc": "Import recipes from your self-hosted CookTrace instance",

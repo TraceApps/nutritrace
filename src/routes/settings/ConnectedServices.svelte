@@ -178,6 +178,65 @@
     }
   }
 
+  // ── Tandoor ────────────────────────────────────────────────────────────
+  // Same shape as Mealie: a recipe manager behind /api/tandoor/proxy.
+  let tandoorEnabled    = DB.getSetting('tandoorEnabled',   false);
+  let tandoorBaseUrl    = DB.getSetting('tandoorBaseUrl',   '');
+  let tandoorApiToken   = DB.getSetting('tandoorApiToken',  '');
+  let tandoorShowToken  = false;
+  let tandoorTestStatus = ''; // '', 'testing', 'ok', 'fail'
+  $: tandoorBannerStatus = (tandoorTestStatus === 'testing' || tandoorTestStatus === 'fail')
+    ? tandoorTestStatus
+    : (tandoorBaseUrl && tandoorApiToken ? 'ok' : '');
+
+  async function testTandoorConnection() {
+    if (!tandoorBaseUrl || !tandoorApiToken) {
+      tandoorTestStatus = 'fail';
+      showError($_('settings_integrations.tandoor_test_missing'));
+      return;
+    }
+    tandoorTestStatus = 'testing';
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (isNative && getServerUrl()) {
+        const token = getAuthToken();
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+      } else if (!isNative) {
+        const csrf = localStorage.getItem('nt:csrf');
+        if (csrf) headers['X-CSRF-Token'] = csrf;
+      }
+      const res = await fetch(apiUrl('/api/tandoor/proxy'), {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({
+          baseUrl: tandoorBaseUrl,
+          token:   tandoorApiToken,
+          path:    '/api/recipe/?page=1&page_size=1',
+        }),
+      });
+      if (res.ok) {
+        tandoorTestStatus = 'ok';
+        showSuccess($_('settings_integrations.tandoor_test_ok'));
+      } else {
+        tandoorTestStatus = 'fail';
+        let detail = `HTTP ${res.status}`;
+        try { const j = await res.json(); if (j?.error) detail = j.error; } catch {}
+        showError($_('settings_integrations.tandoor_test_failed', { values: { detail } }));
+      }
+    } catch (e) {
+      tandoorTestStatus = 'fail';
+      showError($_('settings_integrations.tandoor_test_failed', { values: { detail: e?.message || 'network error' } }));
+    }
+  }
+  function saveTandoor() {
+    set('tandoorBaseUrl', tandoorBaseUrl);
+    set('tandoorApiToken', tandoorApiToken);
+    if (tandoorBaseUrl && tandoorApiToken && tandoorTestStatus !== 'testing') {
+      testTandoorConnection();
+    }
+  }
+
   // CookTrace: same shape as Mealie above, but the token is a CT PAT
   // (ct_pat_...) with the read:recipes scope. The Test button hits
   // /api/cooktrace/proxy → /api/v1/me on the user's CT instance and
@@ -834,6 +893,60 @@
             <span class="material-symbols-rounded">{mealieShowToken ? 'visibility_off' : 'visibility'}</span>
           </button>
         </div>
+      </div>
+    {/if}
+  </div>
+
+  <p class="sub-label">{$_('settings_integrations.tandoor_section')}</p>
+  <div class="card settings-card">
+    {#if tandoorEnabled}
+      <ConnectionStatus
+        status={tandoorBannerStatus}
+        error={tandoorTestStatus === 'fail' ? $_('settings_integrations.tandoor_check') : ''}
+        onRetest={() => testTandoorConnection()}
+        retestDisabled={tandoorTestStatus === 'testing' || !tandoorBaseUrl || !tandoorApiToken}
+      />
+    {/if}
+    <div class="setting-row">
+      <div>
+        <span class="setting-label">{$_('settings_integrations.enable_tandoor')}</span>
+        <div class="setting-desc">{$_('settings_integrations.tandoor_desc')}</div>
+      </div>
+      <Toggle checked={tandoorEnabled} on:change={e => { tandoorEnabled = e.detail; set('tandoorEnabled', e.detail); }} />
+    </div>
+    {#if tandoorEnabled}
+      <div class="setting-divider"></div>
+      <div class="form-group" style="padding:10px 16px">
+        <label class="form-label" for="tandoor-base-url">{$_('settings_integrations.base_url')}</label>
+        <input id="tandoor-base-url" class="input" type="url"
+          placeholder="https://tandoor.example.com"
+          bind:value={tandoorBaseUrl}
+          on:blur={saveTandoor}
+          style="width:100%" />
+      </div>
+      <div class="setting-divider"></div>
+      <div class="form-group" style="padding:10px 16px">
+        <label class="form-label" for="tandoor-api-token">{$_('settings_integrations.tandoor_token')}</label>
+        <div style="display:flex;gap:8px;align-items:center">
+          {#if tandoorShowToken}
+            <input id="tandoor-api-token" class="input" type="text"
+              placeholder={$_('settings_main_deep.bearer_ph')}
+              bind:value={tandoorApiToken}
+              on:blur={saveTandoor}
+              autocomplete="off" style="flex:1" />
+          {:else}
+            <input id="tandoor-api-token" class="input" type="password"
+              placeholder={$_('settings_main_deep.bearer_ph')}
+              bind:value={tandoorApiToken}
+              on:blur={saveTandoor}
+              autocomplete="off" style="flex:1" />
+          {/if}
+          <button class="btn-icon" on:click={() => tandoorShowToken = !tandoorShowToken}
+            title={tandoorShowToken ? 'Hide' : 'Show'}>
+            <span class="material-symbols-rounded">{tandoorShowToken ? 'visibility_off' : 'visibility'}</span>
+          </button>
+        </div>
+        <div class="setting-desc" style="margin-top:6px">{$_('settings_integrations.tandoor_token_hint')}</div>
       </div>
     {/if}
   </div>

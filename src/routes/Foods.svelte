@@ -29,6 +29,7 @@
   import { API, USDA, NtApi } from '../lib/api.js';
   import { Nutrition } from '../lib/nutrition.js';
   import { Mealie } from '../lib/mealieApi.js';
+  import { Tandoor } from '../lib/tandoorApi.js';
   import { CookTrace } from '../lib/cooktraceApi.js';
   import { offlineState } from '../lib/offline-api.js';
   import { offNutritionStatus, needsFullLookup } from '../lib/off-nutrition.js';
@@ -119,6 +120,8 @@
   // to 'local' (unchanged behaviour).
   let searchSource = foodsDefaultSource.get() || 'local';
   const _mealieEnabled = DB.getSetting('mealieEnabled',  false);
+  // Tandoor: a recipe manager like Mealie, so the same Foods-tab-only gate.
+  const _tandoorEnabled = DB.getSetting('tandoorEnabled', false);
   // CookTrace serves recipes, so its chip only makes sense on the Recipes
   // tab (activeTab === 2). Mirrors Mealie's Foods-tab-only gate: an
   // external source only shows up where its content type matches.
@@ -134,6 +137,7 @@
     ...(activeTab === 0 && $offEnabled    ? [{ value: 'off',    label: 'OFF' }] : []),
     ...(activeTab === 0 && $usdaEnabled   ? [{ value: 'usda',   label: 'USDA' }] : []),
     ...(activeTab === 0 && _mealieEnabled ? [{ value: 'mealie', label: 'Mealie' }] : []),
+    ...(activeTab === 0 && _tandoorEnabled ? [{ value: 'tandoor', label: 'Tandoor' }] : []),
     // CookTrace appears on both content tabs, backed by different
     // endpoints: pantry rows on Foods, recipes on Recipes. Distinct
     // source values keep the results arrays and pick handlers separate.
@@ -258,6 +262,7 @@
     off:    pinnedSources.size > 0 ? pinnedSources.has('off')    : searchSource === 'off',
     usda:   pinnedSources.size > 0 ? pinnedSources.has('usda')   : searchSource === 'usda',
     mealie: pinnedSources.size > 0 ? pinnedSources.has('mealie') : searchSource === 'mealie',
+    tandoor: pinnedSources.size > 0 ? pinnedSources.has('tandoor') : searchSource === 'tandoor',
     cooktrace: pinnedSources.size > 0 ? pinnedSources.has('cooktrace') : searchSource === 'cooktrace',
     ctpantry: pinnedSources.size > 0 ? pinnedSources.has('ctpantry') : searchSource === 'ctpantry',
     shared: pinnedSources.size > 0 ? pinnedSources.has('shared') : searchSource === 'shared',
@@ -413,6 +418,7 @@
   let offResults = [];
   let usdaResults = [];
   let mealieResults = [];
+  let tandoorResults = [];
   // Open Food Facts, USDA, Mealie and CookTrace all need the network. When
   // it's gone, say so instead of showing an empty list that reads as "no
   // such food" (#211).
@@ -463,6 +469,7 @@
   // actual library — that empty state was misread as "the app forgot my data".
   let _initialLoading = true;
   let mealieLoading = false;
+  let tandoorLoading = false;
   let cooktraceLoading = false;
   let ctPantryLoading = false;
   let searchTimeout = null;
@@ -482,6 +489,7 @@
   let _allOffPage = 1, _allOffHasMore = false, _allOffTotal = 0;
   let _allUsdaPage = 1, _allUsdaHasMore = false, _allUsdaTotal = 0;
   let _allMealiePage = 1, _allMealieHasMore = false, _allMealieTotal = 0;
+  let _allTandoorPage = 1, _allTandoorHasMore = false, _allTandoorTotal = 0;
   let _allCooktracePage = 1, _allCooktraceHasMore = false, _allCooktraceTotal = 0;
   let _allCtPantryPage = 1, _allCtPantryHasMore = false, _allCtPantryTotal = 0;
   let _allLoadingMore = false;
@@ -663,6 +671,7 @@
     ...(_isSourceActive('local')  ? (_ownList || []).filter(f => search.trim() ? _fuzzyMatch(f, search) : false).map(item => ({ source: 'local',  item })) : []),
     ...(_isSourceActive('shared') && _tabHasShared ? (_groupList || []).filter(f => search.trim() ? _fuzzyMatch(f, search) : false).map(item => ({ source: 'shared', item })) : []),
     ...(_isSourceActive('mealie') ? (mealieResults || []).map(item => ({ source: 'mealie', item })) : []),
+    ...(_isSourceActive('tandoor') ? (tandoorResults || []).map(item => ({ source: 'tandoor', item })) : []),
     ...(_isSourceActive('cooktrace') ? (cooktraceResults || []).map(item => ({ source: 'cooktrace', item })) : []),
     ...(_isSourceActive('ctpantry') ? (ctPantryResults || []).map(item => ({ source: 'ctpantry', item })) : []),
     ...(_isSourceActive('off')    ? (offResults    || []).filter(f => !offTiersFiltered  || offTiersActive.has(_bucketOff(f.completeness))).map(item => ({ source: 'off',    item })) : []),
@@ -671,6 +680,7 @@
 
   function _pickBySource(source, item) {
     if (source === 'mealie') return pickMealieRecipe(item);
+    if (source === 'tandoor') return pickTandoorRecipe(item);
     if (source === 'cooktrace') return pickCooktraceRecipe(item);
     if (source === 'ctpantry') return pickCtPantryItem(item);
     // Pass source through so pickFood can trigger the OFF v3 hydration
@@ -731,7 +741,7 @@
   async function loadMoreAll() {
     if (_allLoadingMore || !search.trim() || searchSource !== 'all') return;
     // The pantry's pages count too: with only them left, nothing loaded more.
-    if (!_allOffHasMore && !_allUsdaHasMore && !_allMealieHasMore && !_allCooktraceHasMore && !_allCtPantryHasMore) return;
+    if (!_allOffHasMore && !_allUsdaHasMore && !_allMealieHasMore && !_allTandoorHasMore && !_allCooktraceHasMore && !_allCtPantryHasMore) return;
     _allLoadingMore = true;
     const seq = _searchSeq;
     const jobs = [];
@@ -768,6 +778,15 @@
         })
         .catch(() => {}));
     }
+    if (_allTandoorHasMore) {
+      jobs.push(Tandoor.searchWithMeta(search, _allTandoorPage + 1, ALL_MODE_PAGE_SIZE)
+        .then(r => {
+          if (seq !== _searchSeq) return;
+          tandoorResults = dedupAppend(tandoorResults, r.items || [], x => x.id ?? x.name);
+          _allTandoorPage = r.page; _allTandoorHasMore = r.hasMore; _allTandoorTotal = r.totalHits;
+        })
+        .catch(() => {}));
+    }
     if (_allCooktraceHasMore) {
       jobs.push(CookTrace.searchWithMeta(search, _allCooktracePage + 1, ALL_MODE_PAGE_SIZE)
         .then(r => {
@@ -792,7 +811,7 @@
 
   // Aggregate hasMore across ALL-mode external sources — sentinel + footer
   // only render while at least one source still has pages left.
-  $: _allHasMoreAny = _allOffHasMore || _allUsdaHasMore || _allMealieHasMore || _allCooktraceHasMore || _allCtPantryHasMore;
+  $: _allHasMoreAny = _allOffHasMore || _allUsdaHasMore || _allMealieHasMore || _allTandoorHasMore || _allCooktraceHasMore || _allCtPantryHasMore;
   $: filteredBySearch = search
     ? displayList.filter(f => _fuzzyMatch(f, search))
     : displayList;
@@ -863,7 +882,7 @@
   // Country because it refused the filter.
   let _failedSources = {};
   let _offCountryDropped = false;
-  const _FAILED_LABEL = { off: 'Open Food Facts', usda: 'USDA', mealie: 'Mealie', cooktrace: 'CookTrace', ctpantry: 'CookTrace' };
+  const _FAILED_LABEL = { off: 'Open Food Facts', usda: 'USDA', mealie: 'Mealie', tandoor: 'Tandoor', cooktrace: 'CookTrace', ctpantry: 'CookTrace' };
   // Only sources this view searches for the user: in All with sources
   // pinned, the others are fetched but not shown, so not named either.
   $: _failedNames = [...new Set(Object.keys(_failedSources)
@@ -883,6 +902,7 @@
     offResults = [];
     usdaResults = [];
     mealieResults = [];
+    tandoorResults = [];
     cooktraceResults = [];
     ctPantryResults = [];
     // Reset pagination on every fresh search: new query means starting
@@ -901,8 +921,8 @@
         // Offline: your own foods still answer, the rest are left empty and
         // the chips below say why.
         apiResults = []; apiTotalHits = 0; apiHasMore = false;
-        offResults = []; usdaResults = []; mealieResults = []; cooktraceResults = []; ctPantryResults = [];
-        loading = false; mealieLoading = false; cooktraceLoading = false; ctPantryLoading = false;
+        offResults = []; usdaResults = []; mealieResults = []; tandoorResults = []; cooktraceResults = []; ctPantryResults = [];
+        loading = false; mealieLoading = false; tandoorLoading = false; cooktraceLoading = false; ctPantryLoading = false;
         return;
       }
       if (src === 'off') {
@@ -940,6 +960,15 @@
           _failedSources = { mealie: !!r.failed };
         } catch { if (seq !== _searchSeq) return; mealieResults = []; _failedSources = { mealie: true }; }
         finally { if (seq === _searchSeq) mealieLoading = false; }
+      } else if (src === 'tandoor') {
+        try {
+          tandoorLoading = true;
+          const r = await Tandoor.searchWithMeta(search, 1, 10);
+          if (seq !== _searchSeq) return;
+          tandoorResults = r.items || [];
+          _failedSources = { tandoor: !!r.failed };
+        } catch { if (seq !== _searchSeq) return; tandoorResults = []; _failedSources = { tandoor: true }; }
+        finally { if (seq === _searchSeq) tandoorLoading = false; }
       } else if (src === 'cooktrace') {
         try {
           cooktraceLoading = true;
@@ -968,9 +997,9 @@
         // sentinel via loadMoreAll(). Previous version capped at 10 per
         // source; now returns the full first page (50 per external source)
         // and paginates on scroll for parity with single-source mode. #96.
-        _allOffPage = _allUsdaPage = _allMealiePage = _allCooktracePage = _allCtPantryPage = 1;
-        _allOffHasMore = _allUsdaHasMore = _allMealieHasMore = _allCooktraceHasMore = _allCtPantryHasMore = false;
-        _allOffTotal = _allUsdaTotal = _allMealieTotal = _allCooktraceTotal = _allCtPantryTotal = 0;
+        _allOffPage = _allUsdaPage = _allMealiePage = _allTandoorPage = _allCooktracePage = _allCtPantryPage = 1;
+        _allOffHasMore = _allUsdaHasMore = _allMealieHasMore = _allTandoorHasMore = _allCooktraceHasMore = _allCtPantryHasMore = false;
+        _allOffTotal = _allUsdaTotal = _allMealieTotal = _allTandoorTotal = _allCooktraceTotal = _allCtPantryTotal = 0;
         const jobs = [];
         const usesOffOrUsda = $offEnabled || $usdaEnabled;
         // OFF/USDA/Mealie only run for tab 0 (foods); CookTrace only for tab 2 (recipes).
@@ -978,6 +1007,7 @@
         // Local recipes + CookTrace, not a stray food-source spew.
         loading = usesOffOrUsda && activeTab === 0;
         mealieLoading = _mealieEnabled && activeTab === 0;
+        tandoorLoading = _tandoorEnabled && activeTab === 0;
         cooktraceLoading = _cooktraceEnabled && activeTab === 2;
         ctPantryLoading = _cooktraceEnabled && activeTab === 0;
         if ($offEnabled && activeTab === 0) {
@@ -1012,6 +1042,16 @@
             })
             .catch(() => { if (seq !== _searchSeq) return; mealieResults = []; _failedSources = { ..._failedSources, mealie: true }; }));
         }
+        if (_tandoorEnabled && activeTab === 0) {
+          jobs.push(Tandoor.searchWithMeta(search, 1, ALL_MODE_PAGE_SIZE)
+            .then(r => {
+              if (seq !== _searchSeq) return;
+              tandoorResults = r.items || [];
+              _allTandoorTotal = r.totalHits; _allTandoorHasMore = r.hasMore; _allTandoorPage = r.page;
+              _failedSources = { ..._failedSources, tandoor: !!r.failed };
+            })
+            .catch(() => { if (seq !== _searchSeq) return; tandoorResults = []; _failedSources = { ..._failedSources, tandoor: true }; }));
+        }
         if (_cooktraceEnabled && activeTab === 2) {
           jobs.push(CookTrace.searchWithMeta(search, 1, ALL_MODE_PAGE_SIZE)
             .then(r => {
@@ -1033,7 +1073,7 @@
             .catch(() => { if (seq !== _searchSeq) return; ctPantryResults = []; _failedSources = { ..._failedSources, ctpantry: true }; }));
         }
         try { await Promise.all(jobs); }
-        finally { if (seq === _searchSeq) { loading = false; mealieLoading = false; cooktraceLoading = false; ctPantryLoading = false; } }
+        finally { if (seq === _searchSeq) { loading = false; mealieLoading = false; tandoorLoading = false; cooktraceLoading = false; ctPantryLoading = false; } }
       }
     }, 400);
   }
@@ -1046,6 +1086,19 @@
       openEditor(mapped, 'foodList');
     } catch(e) {
       showError(_sourcesOffline ? $_('foods.offline.import') : 'Failed to import from Mealie');
+    }
+  }
+
+  // A Tandoor recipe lands like a Mealie one: one food per serving. Its
+  // nutrition comes from Tandoor's properties, matched to nutrients through
+  // the space's property types (lib/tandoor-map.js).
+  async function pickTandoorRecipe(summary) {
+    try {
+      const [full, types] = await Promise.all([Tandoor.getRecipe(summary.id), Tandoor.propertyTypes()]);
+      if (!full) { showError($_('foods.tandoor.load_failed')); return; }
+      openEditor(Tandoor.mapRecipe(full, types), 'foodList');
+    } catch(e) {
+      showError(_sourcesOffline ? $_('foods.offline.import') : $_('foods.tandoor.import_failed'));
     }
   }
 
@@ -2374,7 +2427,7 @@
           <span class="material-symbols-rounded empty-icon">search</span>
           <p>{$_('foods.all_mode.search_hint')}</p>
         </div>
-      {:else if (loading || mealieLoading || cooktraceLoading || ctPantryLoading) && _allModeItems.length === 0}
+      {:else if (loading || mealieLoading || tandoorLoading || cooktraceLoading || ctPantryLoading) && _allModeItems.length === 0}
         <div class="loading-row">
           <span class="material-symbols-rounded spin">refresh</span>
           <span class="text-2 text-sm">{$_('foods.all_mode.searching')}</span>
@@ -2398,22 +2451,26 @@
                reasoning as the visibleApiResults each below. -->
           {#each _allModeItems as { source, item }, i (source + ':' + (item.id || item.slug || item.barcode || item.name || 'x') + ':' + i)}
             {@const isMealie = source === 'mealie'}
+            {@const isTandoor = source === 'tandoor'}
             {@const isCookTrace = source === 'cooktrace'}
             {@const isCtPantry = source === 'ctpantry'}
             {@const isExternal = source === 'off' || source === 'usda'}
-            {@const _foodEnergy = isMealie
+            {@const _foodEnergy = isMealie || isTandoor
               ? null
               : Nutrition.displayEnergy(item.nutrition?.calories || item.calories || 0, $energyUnit)}
             <li class="food-item card" in:fade={{ duration: 140 }}>
               <button class="food-item-btn"
                 on:click={() => _pickBySource(source, item)}
-                on:contextmenu|preventDefault={() => !isMealie && !isCookTrace && !isCtPantry && !isExternal && longPress(item)}
-                on:touchstart|passive={() => _startLongPress(() => !isMealie && !isCookTrace && !isCtPantry && !isExternal && longPress(item))}
+                on:contextmenu|preventDefault={() => !isMealie && !isTandoor && !isCookTrace && !isCtPantry && !isExternal && longPress(item)}
+                on:touchstart|passive={() => _startLongPress(() => !isMealie && !isTandoor && !isCookTrace && !isCtPantry && !isExternal && longPress(item))}
                 on:touchmove|passive={_cancelLongPress}
                 on:touchend={_cancelLongPress}>
                 {#if isMealie && item.id}
                   <img class="food-thumb" src={Mealie.imageUrl(item.id)} alt=""
                     loading="lazy" on:error={e => e.target.style.display='none'} />
+                {:else if isTandoor && item.image}
+                  <img class="food-thumb" src={Tandoor.imageUrl(item)} alt=""
+                    loading="lazy" referrerpolicy="no-referrer" on:error={e => e.target.style.display='none'} />
                 {:else if (isCookTrace || isCtPantry) && item.img_url}
                   <img class="food-thumb" src={item.img_url} alt=""
                     loading="lazy" referrerpolicy="no-referrer" on:error={e => e.target.style.display='none'} />
@@ -2422,7 +2479,7 @@
                 {:else}
                   <div class="food-thumb-placeholder">
                     <span class="material-symbols-rounded">
-                      {#if isMealie || isCookTrace}menu_book{:else if source === 'usda'}science{:else if source === 'off'}public{:else}{_tabIcon}{/if}
+                      {#if isMealie || isTandoor || isCookTrace}menu_book{:else if source === 'usda'}science{:else if source === 'off'}public{:else}{_tabIcon}{/if}
                     </span>
                   </div>
                 {/if}
@@ -2443,6 +2500,10 @@
                   {#if isMealie}
                     {#if item.recipeCategory?.length}
                       <span class="food-brand text-3 text-sm">{item.recipeCategory.map(c => c.name).join(', ')}</span>
+                    {/if}
+                  {:else if isTandoor}
+                    {#if item.keywords?.length}
+                      <span class="food-brand text-3 text-sm">{item.keywords.map(k => k.label || k.name).join(', ')}</span>
                     {/if}
                   {:else}
                     {#if item.brand}<span class="food-brand text-3 text-sm">{item.brand}</span>{/if}
@@ -2478,6 +2539,7 @@
                   {#if source === 'local'}{$_('foods.sources.local')}
                   {:else if source === 'shared'}{$_('foods.sources.shared')}
                   {:else if source === 'mealie'}{$_('foods.sources.mealie')}
+                  {:else if source === 'tandoor'}{$_('foods.sources.tandoor')}
                   {:else if source === 'cooktrace' || source === 'ctpantry'}CookTrace
                   {:else if source === 'usda'}USDA
                   {:else}OFF{/if}
@@ -2490,7 +2552,7 @@
              turn silent 0s into visible signals (e.g. "OFF · 0" tells the
              user OFF didn't return anything, not that ALL is broken).
              Sentinel fires loadMoreAll() when it scrolls into view. #96. -->
-        {#if _sourcesOffline || _failedNames.length || _allModeItems.length > 0 || _allOffTotal > 0 || _allUsdaTotal > 0 || _allMealieTotal > 0 || _allCooktraceTotal > 0 || _allCtPantryTotal > 0}
+        {#if _sourcesOffline || _failedNames.length || _allModeItems.length > 0 || _allOffTotal > 0 || _allUsdaTotal > 0 || _allMealieTotal > 0 || _allTandoorTotal > 0 || _allCooktraceTotal > 0 || _allCtPantryTotal > 0}
           {@const _localCount = (_ownList || []).filter(f => search.trim() ? _fuzzyMatch(f, search) : false).length}
           {@const _sharedCount = _tabHasShared ? (_groupList || []).filter(f => search.trim() ? _fuzzyMatch(f, search) : false).length : 0}
           <div class="all-source-counts">
@@ -2500,6 +2562,9 @@
             {/if}
             {#if _mealieEnabled && activeTab === 0}
               <span class="asc-chip"><span class="asc-dot asc-mealie"></span>Mealie · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.mealie}{$_('foods.source_failed')}{:else}{mealieResults.length}{#if _allMealieTotal > mealieResults.length} of {_allMealieTotal.toLocaleString()}{/if}{/if}</span>
+            {/if}
+            {#if _tandoorEnabled && activeTab === 0}
+              <span class="asc-chip"><span class="asc-dot asc-tandoor"></span>Tandoor · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.tandoor}{$_('foods.source_failed')}{:else}{tandoorResults.length}{#if _allTandoorTotal > tandoorResults.length} of {_allTandoorTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
             {#if _cooktraceEnabled && activeTab === 2}
               <span class="asc-chip"><span class="asc-dot asc-cooktrace"></span>CookTrace · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.cooktrace}{$_('foods.source_failed')}{:else}{cooktraceResults.length}{#if _allCooktraceTotal > cooktraceResults.length} of {_allCooktraceTotal.toLocaleString()}{/if}{/if}</span>
@@ -2520,7 +2585,7 @@
             <span class="material-symbols-rounded spin">refresh</span>
             <span class="text-2 text-sm">{$_('foods.all_mode.loading_more')}</span>
           </div>
-        {:else if loading || mealieLoading || cooktraceLoading || ctPantryLoading}
+        {:else if loading || mealieLoading || tandoorLoading || cooktraceLoading || ctPantryLoading}
           <div class="loading-row" style="margin-top:8px">
             <span class="material-symbols-rounded spin">refresh</span>
             <span class="text-2 text-sm">{$_('foods.all_mode.still_searching_others')}</span>
@@ -2640,13 +2705,13 @@
           <p>{$_('foods.search_in', { values: { source: _sourceLabel } })}</p>
         </div>
 
-      {:else if loading || mealieLoading || cooktraceLoading || ctPantryLoading}
+      {:else if loading || mealieLoading || tandoorLoading || cooktraceLoading || ctPantryLoading}
         <div class="loading-row">
           <span class="material-symbols-rounded spin">refresh</span>
           <span class="text-2 text-sm">{$_('foods.searching_in', { values: { source: _sourceLabel } })}</span>
         </div>
 
-      {:else if apiResults.length === 0 && mealieResults.length === 0 && cooktraceResults.length === 0 && ctPantryResults.length === 0}
+      {:else if apiResults.length === 0 && mealieResults.length === 0 && tandoorResults.length === 0 && cooktraceResults.length === 0 && ctPantryResults.length === 0}
         <div class="empty-state">
           {#if _failedSources[searchSource]}
             <!-- #355: no answer is not "no results". -->
@@ -2806,6 +2871,32 @@
                     <span class="food-name">{recipe.name}</span>
                     {#if recipe.recipeCategory?.length}
                       <span class="food-brand text-3 text-sm">{recipe.recipeCategory.map(c => c.name).join(', ')}</span>
+                    {/if}
+                  </div>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+
+        <!-- Tandoor results -->
+        {#if tandoorResults.length > 0}
+          <ul class="food-list">
+            {#each tandoorResults as recipe, i (recipe.id ?? i)}
+              <li class="food-item card">
+                <button class="food-item-btn" on:click={() => pickTandoorRecipe(recipe)}>
+                  {#if recipe.image}
+                    <img class="food-thumb" src={Tandoor.imageUrl(recipe)} alt=""
+                      loading="lazy" referrerpolicy="no-referrer" on:error={e => e.target.style.display='none'} />
+                  {:else}
+                    <div class="food-thumb-placeholder">
+                      <span class="material-symbols-rounded">menu_book</span>
+                    </div>
+                  {/if}
+                  <div class="food-info">
+                    <span class="food-name">{recipe.name}</span>
+                    {#if recipe.keywords?.length}
+                      <span class="food-brand text-3 text-sm">{recipe.keywords.map(k => k.label || k.name).join(', ')}</span>
                     {/if}
                   </div>
                 </button>
@@ -3596,6 +3687,7 @@
   .source-badge-local  { background: rgba(74, 222, 128, 0.14); color: rgb(52, 179, 105); }
   .source-badge-shared { background: rgba(168, 85, 247, 0.14); color: rgb(168, 85, 247); }
   .source-badge-mealie { background: rgba(251, 146, 60, 0.14); color: rgb(234, 128, 42); }
+  .source-badge-tandoor { background: rgba(20, 184, 166, 0.14); color: rgb(13, 148, 136); }
   .source-badge-usda   { background: rgba(59, 130, 246, 0.14); color: rgb(59, 130, 246); }
   .source-badge-off    { background: rgba(148, 163, 184, 0.18); color: rgb(148, 163, 184); }
   /* Both CookTrace surfaces (recipes on the Recipes tab, pantry rows on
@@ -3664,6 +3756,7 @@
   .asc-local  { background: rgb(52, 179, 105); }
   .asc-shared { background: rgb(168, 85, 247); }
   .asc-mealie { background: rgb(234, 128, 42); }
+  .asc-tandoor { background: rgb(13, 148, 136); }
   .asc-usda   { background: rgb(59, 130, 246); }
   .asc-off    { background: rgb(148, 163, 184); }
   .asc-cooktrace { background: rgb(13, 148, 136); }
