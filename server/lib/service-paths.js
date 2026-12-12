@@ -24,3 +24,5 @@ export function apiPathFor(prefixes, path) {
 
 export const COOKTRACE_API = ['/api/v1/recipes', '/api/v1/pantry', '/api/v1/me'];
 export const MEALIE_API = ['/api/recipes'];
+// Tandoor: recipe search and detail, and the nutrient each property type is.
+export const TANDOOR_API = ['/api/recipe', '/api/property-type'];
