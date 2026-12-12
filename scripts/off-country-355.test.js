@@ -117,11 +117,11 @@ test('a search that answers late leaves the newer one alone', () => {
   const fn = foods.match(/async function onSearch\(\) \{[\s\S]*?\n  async function pickMealieRecipe/)[0];
   assert.match(fn, /const seq = \+\+_searchSeq;/);
   // Every write after a request waits for its answer is behind the check.
-  const awaits = (fn.match(/const r = await (API|USDA|Mealie|CookTrace)\./g) || []).length;
-  const guarded = (fn.match(/const r = await (API|USDA|Mealie|CookTrace)\.[^;]*;\n\s+if \(seq !== _searchSeq\) return;/g) || []).length;
+  const awaits = (fn.match(/const r = await (API|USDA|Mealie|Tandoor|CookTrace)\./g) || []).length;
+  const guarded = (fn.match(/const r = await (API|USDA|Mealie|Tandoor|CookTrace)\.[^;]*;\n\s+if \(seq !== _searchSeq\) return;/g) || []).length;
   assert.equal(guarded, awaits);
-  assert.equal((fn.match(/\.then\(r => \{\n\s+if \(seq !== _searchSeq\) return;/g) || []).length, 5, 'every source in All');
-  assert.equal((fn.match(/\.catch\(\(\) => \{ if \(seq !== _searchSeq\) return;/g) || []).length, 5);
+  assert.equal((fn.match(/\.then\(r => \{\n\s+if \(seq !== _searchSeq\) return;/g) || []).length, 6, 'every source in All');
+  assert.equal((fn.match(/\.catch\(\(\) => \{ if \(seq !== _searchSeq\) return;/g) || []).length, 6);
   assert.doesNotMatch(fn, /finally \{ loading = false; \}/, 'a stale search never clears the newer one\'s spinner');
   for (const name of ['loadMoreExternal', 'loadMoreAll']) {
     const more = foods.match(new RegExp(`async function ${name}\\(\\) \\{[\\s\\S]*?\\n  \\}`))[0];
