@@ -82,10 +82,10 @@
     // Re-poll sharing counts so the From Others filter appears for the new
     // tab's category if a peer just shared something.
     refreshSharingStatus();
-    // Non-foods tabs only support local + shared — silently reset if the
-    // current source isn't valid here (toast removed; common-sense reset).
-    if (activeTab !== 0 && searchSource !== 'local' && searchSource !== 'shared'
-        && !(activeTab === 2 && searchSource === 'cooktrace')) searchSource = 'local';
+    // A source the new tab doesn't offer (OFF on Meals, Tandoor on Foods)
+    // falls back to Local, silently; one it does offer is kept, All
+    // included, so a default of All still means All on the Recipes tab.
+    if (!availableSources.some(o => o.value === searchSource)) searchSource = 'local';
     if (searchSource === 'shared' && !_tabHasShared) searchSource = 'local';
   }
 
@@ -120,14 +120,15 @@
   // to 'local' (unchanged behaviour).
   let searchSource = foodsDefaultSource.get() || 'local';
   const _mealieEnabled = DB.getSetting('mealieEnabled',  false);
-  // Tandoor: a recipe manager like Mealie, so the same Foods-tab-only gate.
+  // Tandoor's recipes go on the Recipes tab with CookTrace's: like a
+  // CookTrace recipe, one comes in with its ingredients and their nutrition.
   const _tandoorEnabled = DB.getSetting('tandoorEnabled', false);
   // CookTrace serves recipes, so its chip only makes sense on the Recipes
   // tab (activeTab === 2). Mirrors Mealie's Foods-tab-only gate: an
   // external source only shows up where its content type matches.
   const _cooktraceEnabled = DB.getSetting('cooktraceEnabled', false);
   // OFF / USDA / Mealie are food databases, only meaningful on the Foods tab.
-  // CookTrace is a recipe source, only meaningful on the Recipes tab.
+  // CookTrace and Tandoor are recipe sources, on the Recipes tab.
   // Meals tab gets Local + From Others only.
   // 'all' (issue #96) is prepended once there are >= 2 sources so the option
   // is only offered when it actually merges something. Fires everything in
@@ -137,12 +138,12 @@
     ...(activeTab === 0 && $offEnabled    ? [{ value: 'off',    label: 'OFF' }] : []),
     ...(activeTab === 0 && $usdaEnabled   ? [{ value: 'usda',   label: 'USDA' }] : []),
     ...(activeTab === 0 && _mealieEnabled ? [{ value: 'mealie', label: 'Mealie' }] : []),
-    ...(activeTab === 0 && _tandoorEnabled ? [{ value: 'tandoor', label: 'Tandoor' }] : []),
     // CookTrace appears on both content tabs, backed by different
     // endpoints: pantry rows on Foods, recipes on Recipes. Distinct
     // source values keep the results arrays and pick handlers separate.
     ...(activeTab === 0 && _cooktraceEnabled ? [{ value: 'ctpantry', label: 'CookTrace' }] : []),
     ...(activeTab === 2 && _cooktraceEnabled ? [{ value: 'cooktrace', label: 'CookTrace' }] : []),
+    ...(activeTab === 2 && _tandoorEnabled ? [{ value: 'tandoor', label: 'Tandoor' }] : []),
     ...(_tabHasShared  ? [{ value: 'shared', label: $_('foods.sources.from_others') }] : []),
   ];
   $: availableSources = _perSourceOptions.length >= 2
@@ -1007,7 +1008,7 @@
         // Local recipes + CookTrace, not a stray food-source spew.
         loading = usesOffOrUsda && activeTab === 0;
         mealieLoading = _mealieEnabled && activeTab === 0;
-        tandoorLoading = _tandoorEnabled && activeTab === 0;
+        tandoorLoading = _tandoorEnabled && activeTab === 2;
         cooktraceLoading = _cooktraceEnabled && activeTab === 2;
         ctPantryLoading = _cooktraceEnabled && activeTab === 0;
         if ($offEnabled && activeTab === 0) {
@@ -1042,7 +1043,7 @@
             })
             .catch(() => { if (seq !== _searchSeq) return; mealieResults = []; _failedSources = { ..._failedSources, mealie: true }; }));
         }
-        if (_tandoorEnabled && activeTab === 0) {
+        if (_tandoorEnabled && activeTab === 2) {
           jobs.push(Tandoor.searchWithMeta(search, 1, ALL_MODE_PAGE_SIZE)
             .then(r => {
               if (seq !== _searchSeq) return;
@@ -1089,14 +1090,15 @@
     }
   }
 
-  // A Tandoor recipe lands like a Mealie one: one food per serving. Its
-  // nutrition comes from Tandoor's properties, matched to nutrients through
-  // the space's property types (lib/tandoor-map.js).
+  // A Tandoor recipe lands like a CookTrace one: in the MealEditor as an
+  // is_recipe=1 meal, its ingredients each with the nutrition Tandoor's
+  // properties give their amount, matched to nutrients through the space's
+  // property types (lib/tandoor-map.js).
   async function pickTandoorRecipe(summary) {
     try {
       const [full, types] = await Promise.all([Tandoor.getRecipe(summary.id), Tandoor.propertyTypes()]);
       if (!full) { showError($_('foods.tandoor.load_failed')); return; }
-      openEditor(Tandoor.mapRecipe(full, types), 'foodList');
+      openMealEditor(Tandoor.mapRecipe(full, types), true);
     } catch(e) {
       showError(_sourcesOffline ? $_('foods.offline.import') : $_('foods.tandoor.import_failed'));
     }
@@ -2563,7 +2565,7 @@
             {#if _mealieEnabled && activeTab === 0}
               <span class="asc-chip"><span class="asc-dot asc-mealie"></span>Mealie · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.mealie}{$_('foods.source_failed')}{:else}{mealieResults.length}{#if _allMealieTotal > mealieResults.length} of {_allMealieTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
-            {#if _tandoorEnabled && activeTab === 0}
+            {#if _tandoorEnabled && activeTab === 2}
               <span class="asc-chip"><span class="asc-dot asc-tandoor"></span>Tandoor · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.tandoor}{$_('foods.source_failed')}{:else}{tandoorResults.length}{#if _allTandoorTotal > tandoorResults.length} of {_allTandoorTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
             {#if _cooktraceEnabled && activeTab === 2}
@@ -2572,10 +2574,10 @@
             {#if _cooktraceEnabled && activeTab === 0}
               <span class="asc-chip"><span class="asc-dot asc-cooktrace"></span>CookTrace · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.ctpantry}{$_('foods.source_failed')}{:else}{ctPantryResults.length}{#if _allCtPantryTotal > ctPantryResults.length} of {_allCtPantryTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
-            {#if $offEnabled}
+            {#if $offEnabled && activeTab === 0}
               <span class="asc-chip"><span class="asc-dot asc-off"></span>OFF · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.off}{$_('foods.source_failed')}{:else}{offResults.length}{#if _allOffTotal > offResults.length} of {_allOffTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
-            {#if $usdaEnabled}
+            {#if $usdaEnabled && activeTab === 0}
               <span class="asc-chip"><span class="asc-dot asc-usda"></span>USDA · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.usda}{$_('foods.source_failed')}{:else}{usdaResults.length}{#if _allUsdaTotal > usdaResults.length} of {_allUsdaTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
           </div>
