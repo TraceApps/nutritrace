@@ -10,9 +10,8 @@
   } from '../../stores/settings.js';
   import { factsColumn } from '../../lib/facts-column.js';
   import { DB } from '../../lib/db.js';
-  // Mealie and Tandoor are plain localStorage flags (not stores), unlike OFF/USDA.
+  // Mealie is a plain localStorage flag (not a store), unlike OFF/USDA.
   const _mealieEnabled = DB.getSetting('mealieEnabled', false);
-  const _tandoorEnabled = DB.getSetting('tandoorEnabled', false);
 </script>
 
 <div class="section-body">
@@ -82,7 +81,6 @@
           {#if $offEnabled}<option value="off">OFF</option>{/if}
           {#if $usdaEnabled}<option value="usda">USDA</option>{/if}
           {#if _mealieEnabled}<option value="mealie">Mealie</option>{/if}
-          {#if _tandoorEnabled}<option value="tandoor">Tandoor</option>{/if}
         </select>
       </div>
     </div>

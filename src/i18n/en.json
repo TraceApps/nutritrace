@@ -1444,7 +1444,7 @@
     "enable_mealie": "Enable Mealie",
     "tandoor_section": "Tandoor",
     "enable_tandoor": "Enable Tandoor",
-    "tandoor_desc": "Import recipes from your self-hosted Tandoor, with their nutrition per serving",
+    "tandoor_desc": "Import recipes from your self-hosted Tandoor, with their ingredients and nutrition",
     "tandoor_token": "API Token",
     "tandoor_token_hint": "Make one in Tandoor under Settings, API. Read access is enough.",
     "tandoor_check": "Check URL and token",
