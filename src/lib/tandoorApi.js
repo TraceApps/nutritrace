@@ -4,14 +4,14 @@
  * Auth: Bearer API token, made in Tandoor under Settings → API.
  *
  * All requests go through /api/tandoor/proxy (server/routes/tandoor.js),
- * like Mealie's. A recipe lands as one food per serving, as a Mealie
- * recipe does; its nutrition comes from Tandoor's properties
- * (lib/tandoor-map.js).
+ * like Mealie's. A recipe lands on the Recipes tab as a NutriTrace recipe,
+ * as a CookTrace one does: its ingredients, each with its own nutrition
+ * from Tandoor's properties (lib/tandoor-map.js).
  */
 import { DB } from './db.js';
 import { apiUrl, isNative, getServerUrl, getAuthToken } from './platform.js';
 import { Nutrition } from './nutrition.js';
-import { tandoorNutrition } from './tandoor-map.js';
+import { tandoorNutrition, tandoorIngredients } from './tandoor-map.js';
 
 function _cfg() {
   const baseUrl = (DB.getSetting('tandoorBaseUrl', '') || '').replace(/\/$/, '');
@@ -121,27 +121,36 @@ const Tandoor = {
   },
 
   /**
-   * A full Tandoor recipe as the app's food: one serving, as a Mealie
-   * recipe lands (portion=100, unit='serving', so diary qty = servings).
+   * A full recipe as a NutriTrace recipe (is_recipe=1) for the MealEditor,
+   * as CookTrace's are: its ingredients, each with its own nutrition
+   * (tandoorIngredients), and nutrition for the whole recipe, which the
+   * editor divides by servings on save. That is the ingredients' sum when
+   * Tandoor works the recipe's out from its foods, else the values typed
+   * onto the recipe, which are per serving (tandoorNutrition chooses as
+   * Tandoor's own page does). source_app/source_external_id make a second
+   * import update the first; source_url opens the recipe in Tandoor.
    */
   mapRecipe(recipe, propertyTypes = []) {
-    const { nutrition } = tandoorNutrition(recipe, propertyTypes);
-    let brand = '';
-    if (recipe.source_url) {
-      try { brand = new URL(recipe.source_url).hostname.replace(/^www\./, ''); } catch {}
-    }
+    const items = tandoorIngredients(recipe)
+      .map(it => ({ ...it, nutrition: Nutrition.deriveSodiumSalt(it.nutrition) }));
+    const servings = Number(recipe.servings) > 0 ? Number(recipe.servings) : 1;
+    const { nutrition: perServing, basis } = tandoorNutrition(recipe, propertyTypes);
+    const whole = basis === 'food'
+      ? Nutrition.sum(items.map(it => Nutrition.calculate(it)))
+      : Object.fromEntries(Object.entries(perServing).map(([k, v]) => [k, v * servings]));
+    const { baseUrl } = _cfg();
     return {
       name:      recipe.name || 'Unnamed Recipe',
-      brand,
-      portion:   100,
-      unit:      'serving',
-      quantity:  1,
       imgUrl:    this.imageUrl(recipe),
-      dateTime:  new Date().toISOString(),
-      categories: [],
+      items,
+      nutrition: Nutrition.deriveSodiumSalt(whole),
+      servings,
+      portion:   null,
+      unit:      'g',
+      source_app: 'tandoor',
+      source_external_id: `recipe:${recipe.id}`,
+      source_url: baseUrl && recipe.id != null ? `${baseUrl}/recipe/${recipe.id}` : null,
       _source:   'tandoor',
-      _tandoorId: recipe.id,
-      nutrition: Nutrition.deriveSodiumSalt(nutrition),
     };
   },
 };
