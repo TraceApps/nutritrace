@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { tandoorNutrition, tandoorTypeKey } from '../src/lib/tandoor-map.js';
+import { tandoorNutrition, tandoorTypeKey, tandoorIngredients } from '../src/lib/tandoor-map.js';
 
 const fx = JSON.parse(readFileSync(new URL('./fixtures/tandoor-2.7.9.json', import.meta.url), 'utf8'));
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-3, `${a} is not ${b}`);
@@ -70,4 +70,41 @@ test('types are matched by FDC id, then by name; units are converted', () => {
   const { nutrition } = tandoorNutrition(r);
   near(nutrition.sodium, 1200);
   near(nutrition.calories, 200);
+});
+
+test('each ingredient carries the nutrition of its own amount; headings are skipped', () => {
+  const rows = tandoorIngredients(fx.recipes.food);
+  assert.deepEqual(rows.map(r => [r.name, r.portion, r.unit, r.quantity]),
+    [['Tofu, extra firm', 400, 'g', 1], ['Soy sauce', 2, 'tbsp', 1]]);
+  const [tofu, soy] = rows;
+  near(tofu.nutrition.calories, 576);          // 400 g at 144 kcal/100 g
+  near(tofu.nutrition.carbohydrates, 11.2 - 9.2);  // by difference, so net of its fiber
+  near(tofu.nutrition.sodium, 56);
+  // 2 tbsp is 30 g by Tandoor's own conversion, the unit the food's values are for.
+  near(soy.nutrition.calories, 15.9);
+  near(soy.nutrition.sodium, 1647.9);
+  near(soy.nutrition.sugars, 0.12);
+  // No fat value for soy sauce: left out, as Tandoor leaves it out of the total.
+  assert.equal(soy.nutrition.fat, undefined);
+});
+
+test('the ingredients add up to the recipe\'s food_properties', () => {
+  const rows = tandoorIngredients(fx.recipes.food);
+  const sum = key => rows.reduce((t, r) => t + (r.nutrition[key] || 0), 0);
+  const total = name => Object.values(fx.recipes.food.food_properties).find(p => p.name === name).total_value;
+  near(sum('calories'), total('Calories'));
+  near(sum('proteins'), total('Protein'));
+  near(sum('sodium'), total('Sodium'));
+  near(sum('fat'), total('Fat'));
+});
+
+test('an amount Tandoor cannot convert to the food\'s unit gives no values, and no amount shows as 1', () => {
+  const recipe = structuredClone(fx.recipes.food);
+  const [, , soy] = recipe.steps[0].ingredients;
+  soy.conversions = soy.conversions.filter(c => c.unit === 'tbsp');
+  soy.no_amount = true;
+  const row = tandoorIngredients(recipe)[1];
+  assert.deepEqual(row.nutrition, {});
+  assert.equal(row.portion, 1);
+  assert.equal(row.unit, '');
 });

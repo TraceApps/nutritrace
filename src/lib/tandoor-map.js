@@ -14,6 +14,9 @@
  * The foods' values, unless none of them has a value, or an ingredient
  * lacks one and the recipe has its own. A recipe with neither may still
  * carry Tandoor's older nutrition block (per serving).
+ *
+ * tandoorIngredients gives each ingredient its own share, worked out as
+ * Tandoor works out food_properties, so the rows add up to them.
  */
 import { NUTRIMENTS } from './nutrition.js';
 import { USDA_NUTRIENT_MAP, USDA_ENERGY_IDS, USDA_KJ_ID } from './usda-map.js';
@@ -108,10 +111,66 @@ export function tandoorNutrition(recipe, propertyTypes = []) {
     if (Object.keys(nutrition).length) basis = 'legacy';
   }
 
-  // Net carbs, as NutriTrace stores them (mapUsdaFood does the same for 1005).
-  if (carbsByDifference && nutrition.fiber != null) {
+  _netCarbs(nutrition, carbsByDifference);
+  return { nutrition, basis, incomplete: basis === 'food' && foodMissing };
+}
+
+// Net carbs, as NutriTrace stores them (mapUsdaFood does the same for 1005).
+function _netCarbs(nutrition, carbsByDifference) {
+  if (carbsByDifference && nutrition.fiber != null && nutrition.carbohydrates != null) {
     const net = Math.max(nutrition.carbohydrates - nutrition.fiber, nutrition.sugars || 0);
     nutrition.carbohydrates = _round(net);
   }
-  return { nutrition, basis, incomplete: basis === 'food' && foodMissing };
+}
+
+const _byOrder = (a, b) => (_num(a?.order) || 0) - (_num(b?.order) || 0);
+
+/**
+ * The recipe's ingredients as NutriTrace ingredient rows ({ name, portion,
+ * unit, quantity: 1, nutrition }), each with the nutrition of its
+ * own amount. Worked out as Tandoor works out food_properties
+ * (cookbook/helper/property_helper.py): a food has its values per
+ * properties_food_amount of properties_food_unit, and the conversions
+ * Tandoor sends with each ingredient give the ingredient's amount in that
+ * unit. food_values cannot be used here: they are per food, summed over
+ * every ingredient using it. A value Tandoor cannot work out (no conversion
+ * to the food's unit, or the food has none) is left out, as Tandoor leaves
+ * it out of its total. Headings and lines with no food are skipped.
+ */
+export function tandoorIngredients(recipe) {
+  const rows = [];
+  for (const step of [...(recipe?.steps || [])].sort(_byOrder)) {
+    for (const ing of [...(step?.ingredients || [])].sort(_byOrder)) {
+      const food = ing?.food;
+      if (!food || ing.is_header) continue;
+      const basisUnit = food.properties_food_unit?.name;
+      const basisAmount = _num(food.properties_food_amount);
+      const conv = basisUnit
+        ? (ing.conversions || []).find(c => c?.unit === basisUnit && Number.isFinite(_num(c.amount)))
+        : null;
+      const nutrition = {};
+      let carbsByDifference = false;
+      if (conv && basisAmount > 0) {
+        for (const p of food.properties || []) {
+          const type = p?.property_type;
+          const key = tandoorTypeKey(type);
+          const value = _num(p?.property_amount);
+          if (!key || !Number.isFinite(value)) continue;
+          nutrition[key] = _round((nutrition[key] || 0) + _convert(_num(conv.amount) / basisAmount * value, type, key));
+          if (key === 'carbohydrates' && Number(type.fdc_id) === FDC_CARBS_BY_DIFFERENCE) carbsByDifference = true;
+        }
+        _netCarbs(nutrition, carbsByDifference);
+      }
+      const amount = _num(ing.amount);
+      const counted = !ing.no_amount && amount > 0;
+      rows.push({
+        name: String(food.name || ing.original_text || '').slice(0, 200),
+        portion: counted ? Math.round(amount * 1000) / 1000 : 1,
+        unit: counted ? String(ing.unit?.name || '').slice(0, 16) : '',
+        quantity: 1,
+        nutrition,
+      });
+    }
+  }
+  return rows;
 }

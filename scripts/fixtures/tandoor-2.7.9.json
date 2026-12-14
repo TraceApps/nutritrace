@@ -1,5 +1,5 @@
 {
- "_about": "Real responses from Tandoor 2.7.9 (ghcr.io/tandoorrecipes/recipes:2.7.9), trimmed to the fields tandoor-map.js reads. Crispy Tofu: 400 g tofu + 30 g soy sauce, 2 servings, nutrition from the foods (soy sauce has no fat or fiber value). Green Smoothie: nutrition typed onto the recipe, per serving. Plain Toast: none.",
+ "_about": "Real responses from Tandoor 2.7.9 (ghcr.io/tandoorrecipes/recipes:2.7.9), trimmed to the fields tandoor-map.js reads. Crispy Tofu: 400 g tofu + 30 g soy sauce, 2 servings, nutrition from the foods (soy sauce has no fat or fiber value). Green Smoothie: nutrition typed onto the recipe, per serving. Plain Toast: none. Crispy Tofu's steps are its ingredients in the shape Tandoor 2.7.9's recipe API sends them (checked against a live 2.7.9: each ingredient's conversions, each food's properties per properties_food_amount of properties_food_unit), with values that give its food_properties: a heading, 400 g tofu, and soy sauce as 2 tbsp (30 g by its conversions).",
  "property_types": [
   {
    "description": null,
@@ -264,7 +264,195 @@
    "nutrition": null,
    "properties": [],
    "servings": 2,
-   "source_url": null
+   "source_url": null,
+   "steps": [
+    {
+     "ingredients": [
+      {
+       "amount": 0,
+       "conversions": [],
+       "food": null,
+       "is_header": true,
+       "no_amount": true,
+       "note": "For the tofu",
+       "order": 0,
+       "original_text": "For the tofu",
+       "unit": null
+      },
+      {
+       "amount": 400.0,
+       "conversions": [
+        {
+         "amount": 400.0,
+         "food": "Tofu, extra firm",
+         "unit": "g"
+        },
+        {
+         "amount": 0.4,
+         "food": "Tofu, extra firm",
+         "unit": "kg"
+        }
+       ],
+       "food": {
+        "id": 1,
+        "name": "Tofu, extra firm",
+        "properties": [
+         {
+          "property_amount": 144.0,
+          "property_type": {
+           "fdc_id": 1008,
+           "id": 1,
+           "name": "Calories",
+           "unit": "kcal"
+          }
+         },
+         {
+          "property_amount": 17.3,
+          "property_type": {
+           "fdc_id": 1003,
+           "id": 2,
+           "name": "Protein",
+           "unit": "g"
+          }
+         },
+         {
+          "property_amount": 8.7,
+          "property_type": {
+           "fdc_id": 1004,
+           "id": 3,
+           "name": "Fat",
+           "unit": "g"
+          }
+         },
+         {
+          "property_amount": 2.8,
+          "property_type": {
+           "fdc_id": 1005,
+           "id": 4,
+           "name": "Carbohydrates",
+           "unit": "g"
+          }
+         },
+         {
+          "property_amount": 14.0,
+          "property_type": {
+           "fdc_id": 1093,
+           "id": 5,
+           "name": "Sodium",
+           "unit": "mg"
+          }
+         },
+         {
+          "property_amount": 2.3,
+          "property_type": {
+           "fdc_id": 1079,
+           "id": 7,
+           "name": "Fiber",
+           "unit": "g"
+          }
+         }
+        ],
+        "properties_food_amount": 100.0,
+        "properties_food_unit": {
+         "name": "g"
+        }
+       },
+       "is_header": false,
+       "no_amount": false,
+       "note": "pressed",
+       "order": 1,
+       "original_text": "400 g extra firm tofu, pressed",
+       "unit": {
+        "name": "g"
+       }
+      },
+      {
+       "amount": 2.0,
+       "conversions": [
+        {
+         "amount": 2.0,
+         "food": "Soy sauce",
+         "unit": "tbsp"
+        },
+        {
+         "amount": 29.5735,
+         "food": "Soy sauce",
+         "unit": "ml"
+        },
+        {
+         "amount": 30.0,
+         "food": "Soy sauce",
+         "unit": "g"
+        }
+       ],
+       "food": {
+        "id": 2,
+        "name": "Soy sauce",
+        "properties": [
+         {
+          "property_amount": 53.0,
+          "property_type": {
+           "fdc_id": 1008,
+           "id": 1,
+           "name": "Calories",
+           "unit": "kcal"
+          }
+         },
+         {
+          "property_amount": 8.1,
+          "property_type": {
+           "fdc_id": 1003,
+           "id": 2,
+           "name": "Protein",
+           "unit": "g"
+          }
+         },
+         {
+          "property_amount": 4.9,
+          "property_type": {
+           "fdc_id": 1005,
+           "id": 4,
+           "name": "Carbohydrates",
+           "unit": "g"
+          }
+         },
+         {
+          "property_amount": 5493.0,
+          "property_type": {
+           "fdc_id": 1093,
+           "id": 5,
+           "name": "Sodium",
+           "unit": "mg"
+          }
+         },
+         {
+          "property_amount": 0.4,
+          "property_type": {
+           "fdc_id": 1063,
+           "id": 6,
+           "name": "Sugar",
+           "unit": "g"
+          }
+         }
+        ],
+        "properties_food_amount": 100.0,
+        "properties_food_unit": {
+         "name": "g"
+        }
+       },
+       "is_header": false,
+       "no_amount": false,
+       "note": "",
+       "order": 2,
+       "original_text": "2 tbsp soy sauce",
+       "unit": {
+        "name": "tbsp"
+       }
+      }
+     ],
+     "order": 0
+    }
+   ]
   },
   "none": {
    "food_properties": {
