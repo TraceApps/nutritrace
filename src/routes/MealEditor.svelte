@@ -24,7 +24,7 @@
   import { showSuccess, showError } from '../stores/toast.js';
   import { editorState, clearMealEditorState } from '../stores/editorState.js';
   import { Nutrition, NUTRIMENTS } from '../lib/nutrition.js';
-  import { sourceRollup, recipeSaveNutrition } from '../lib/recipe-rollup.js';
+  import { sourceRollup, recipeSaveFields, toGrams } from '../lib/recipe-rollup.js';
   import { foodsShowCategories, foodsShowLabels, foodsShowNotes, foodCategories, cropPhotos, visibleNutriments, nutrimentsOrder, catName as _catName, catDisplay as _catDisplay, energyUnit, foodsSort, mealsSort, recipesSort, offEnabled, usdaEnabled, usdaApiKey } from '../stores/settings.js';
   import { fitImageDataUrl } from '../lib/image-fit.js';
   import { draftKey as _mkDraftKey, loadDraft, loadDraftImg, clearDraft, makeDebouncedPersist, sweepDrafts, applyDraft, draftBase } from '../lib/editor-draft.js';
@@ -878,11 +878,6 @@
     recipeUnit = 'g';
   }
 
-  function toGrams(amount, unit) {
-    const c = { g:1, ml:1, oz:28.35, cup:240, tbsp:15, tsp:5, piece:100, serving:100 };
-    return (parseFloat(amount)||0) * (c[unit]||1);
-  }
-
   let showAllNutrients = false;
   $: totals = Nutrition.sum((meal.items||[]).map(i => Nutrition.calculate(i)));
 
@@ -931,27 +926,14 @@
         is_recipe: isRecipe,
       };
       if (isRecipe) {
-        const totalGrams = parseDecimal(recipeAmount) || Math.round(meal.items.reduce((s,it)=>s+toGrams(it.portion,it.unit),0)) || 100;
-        const explicit = recipeYields !== '' && recipeYields != null && !Number.isNaN(parseInt(recipeYields));
-        const yields = explicit ? Math.max(1, parseInt(recipeYields) || 1) : 1;
-        // Store per-serving values. Adding "1" of this recipe to the diary
-        // then naturally means "one serving". When yields=1 (or unset, where
-        // math treats it as 1), totalGrams/1 = totalGrams (identical to the
-        // pre-yields behavior). Explicit null preserves the "unset" state
-        // for legacy recipes so the editor keeps showing a blank field
-        // rather than auto-filling 1 on every reopen-save cycle.
-        item.portion = totalGrams / yields;
-        item.unit = recipeUnit;
-        item.servings = explicit ? yields : null;
-        // #207 companion: a recipe imported from another app (CookTrace)
-        // keeps that app's rollup, which converts units by density where
-        // the editor's own sum can't, while its ingredients are the ones the
-        // rollup was worked out for. An amount changed, an ingredient added,
-        // removed or swapped, or an amount CookTrace couldn't convert set
-        // here (#296): the editor's sum instead (#343). Either is divided by
-        // the servings once (lib/recipe-rollup.js).
-        const _ctAmountFixed = (meal.items || []).some(it => it?.ct_scaled === false && it.ct_amount == null);
-        item.nutrition = recipeSaveNutrition({ rollup: _rollup, items: meal.items, totals, yields, ctAmountFixed: _ctAmountFixed });
+        // Per-serving values, so adding "1" of the recipe to the diary means
+        // one serving; servings left blank stay null (legacy recipes keep a
+        // blank field). An import keeps its source's rollup while its
+        // ingredients are the ones it was worked out for (#207, #343, #296).
+        // lib/recipe-rollup.js, shared with the diary picker's import.
+        Object.assign(item, recipeSaveFields({
+          items: meal.items, amount: recipeAmount, yields: recipeYields, unit: recipeUnit, rollup: _rollup, totals,
+        }));
       }
       // Sharing is set by Share (or Bulk Share), never by saving: an older
       // copy here (a draft, an older load) must not undo it.
