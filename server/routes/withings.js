@@ -449,7 +449,7 @@ function _mergeDiaryBodyStats(userId, date, updates) {
   const u = (userId === 0 || userId == null) ? null : userId;
 
   const row = u == null
-    ? db.prepare('SELECT body_stats FROM diary WHERE date = ? AND user_id IS NULL').get(date)
+    ? db.prepare('SELECT id, body_stats FROM diary WHERE date = ? AND user_id IS NULL ORDER BY id ASC LIMIT 1').get(date)
     : db.prepare('SELECT body_stats FROM diary WHERE date = ? AND user_id = ?').get(date, u);
 
   const existing = JSON.parse(row?.body_stats || '{}');
@@ -466,12 +466,17 @@ function _mergeDiaryBodyStats(userId, date, updates) {
   if (!changed) return;
 
   if (u == null) {
-    db.prepare(`
-      INSERT INTO diary (date, items, body_stats, water, updated_at)
-      VALUES (?, '[]', ?, '[]', datetime('now'))
-      ON CONFLICT(date, user_id) DO UPDATE SET
-        body_stats=excluded.body_stats, updated_at=excluded.updated_at
-    `).run(date, JSON.stringify(existing));
+    // user_id NULL never conflicts in SQLite (#37, #356): the day by id (the
+    // lowest, the row every single-user reader uses), so a scale's reading
+    // doesn't add a second row for the date. A deleted day stays deleted,
+    // as with accounts.
+    if (row) {
+      db.prepare(`UPDATE diary SET body_stats = ?, updated_at = datetime('now') WHERE id = ?`)
+        .run(JSON.stringify(existing), row.id);
+    } else {
+      db.prepare(`INSERT INTO diary (date, items, body_stats, water, updated_at) VALUES (?, '[]', ?, '[]', datetime('now'))`)
+        .run(date, JSON.stringify(existing));
+    }
   } else {
     db.prepare(`
       INSERT INTO diary (user_id, date, items, body_stats, water, updated_at)

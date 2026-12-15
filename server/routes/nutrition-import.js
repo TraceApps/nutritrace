@@ -15,6 +15,7 @@ import AdmZip from 'adm-zip';
 import db from '../db.js';
 import { wrap, logger } from '../logger.js';
 import { requireAuth, userMgmtActive } from '../middleware/auth.js';
+import { dropMarksBeforeDelete } from '../lib/diary-revive.js';
 import { mapMeal, isZipBuffer } from '../lib/nutrition-import/common.js';
 import { parseSpreadsheet } from '../lib/nutrition-import/spreadsheet.js';
 import { parseCronometer }  from '../lib/nutrition-import/cronometer.js';
@@ -251,12 +252,22 @@ router.post('/commit', upload.single('file'), wrap((req, res) => {
       const water     = existing ? (existing.water || '[]')      : '[]';
       const notes     = existing ? existing.notes : null;
 
+      // A deleted day the import brings back: its completion marks stay
+      // deleted, as when the app saves onto it (lib/diary-revive.js).
+      const deletedRow = existing ? null : (userId == null
+        ? db.prepare('SELECT * FROM diary WHERE date = ? AND user_id IS NULL ORDER BY id ASC LIMIT 1').get(date)
+        : db.prepare('SELECT * FROM diary WHERE date = ? AND user_id = ?').get(date, userId));
+
       if (userId == null) {
-        // user_id NULL never conflicts in SQLite, so update the day by id.
-        if (existing) {
+        // user_id NULL never conflicts in SQLite, so update the day by id:
+        // the live day, else a deleted one (brought back with what was
+        // imported, as a save does), so a date never gets a second row.
+        // The lowest id, the row every single-user reader uses.
+        const row = existing || deletedRow;
+        if (row) {
           db.prepare(
             `UPDATE diary SET items=?, body_stats=?, water=?, notes=?, updated_at=datetime('now'), deleted_at=NULL WHERE id=?`
-          ).run(itemsJson, bodyStats, water, notes, existing.id);
+          ).run(itemsJson, bodyStats, water, notes, row.id);
         } else {
           db.prepare(
             `INSERT INTO diary (date, items, body_stats, water, notes, updated_at)
@@ -274,6 +285,7 @@ router.post('/commit', upload.single('file'), wrap((req, res) => {
              deleted_at=NULL`
         ).run(userId, date, itemsJson, bodyStats, water, notes);
       }
+      if (deletedRow?.deleted_at) dropMarksBeforeDelete(db, deletedRow);
     }
   });
 

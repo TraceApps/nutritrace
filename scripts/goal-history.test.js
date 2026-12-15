@@ -505,8 +505,11 @@ test('no-argument get_goals is the complete current answer, unchanged', () => {
   set('goals', goalsNow);
   set('waterGoalMl', 3000);
 
-  const today = userToday(u);
-  const weekday = WEEKDAY_ORDER[new Date(`${today}T00:00:00`).getDay()];
+  // The no-argument answer's day: the account's zone, else the server's own
+  // (currentUserToday), not the dated forms' UTC; the same day in UTC, a
+  // day off when the server's zone is ahead of or behind it near midnight.
+  const today = currentUserToday(u);
+  const weekday = WEEKDAY_ORDER[new Date(`${today}T00:00:00Z`).getUTCDay()];
   assert.deepEqual(getGoalsCore(u), {
     goals: goalsNow,
     water_goal_ml: 3000,

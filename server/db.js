@@ -682,53 +682,7 @@ if (!columnExists('user_settings', 'deleted_at')) {
 }
 
 
-// Issue #37: single-user mode (user_id IS NULL) accumulated duplicate diary
-// rows because SQLite UNIQUE(date, user_id) treats NULL as distinct, so the
-// PUT handler's UPSERT never fired. Each save inserted a new row and GET
-// returned the oldest, so the client's currentEntry never advanced past
-// [item1]. Subsequent saves sent [item1, itemN] (not the full cumulative
-// list), so no single row holds the user's full day — items are scattered.
-// Recovery: per date, union items across all rows (dedup by addedAt),
-// keep the latest-id row, replace its items with the merged set, delete
-// the older duplicates. Idempotent.
-try {
-  const dupDates = db.prepare(
-    `SELECT date FROM diary WHERE user_id IS NULL GROUP BY date HAVING COUNT(*) > 1`
-  ).all();
-  if (dupDates.length) {
-    let totalDeleted = 0;
-    const tx = db.transaction(() => {
-      for (const { date } of dupDates) {
-        const rows = db.prepare(
-          `SELECT id, items FROM diary WHERE user_id IS NULL AND date = ? ORDER BY id ASC`
-        ).all(date);
-        const merged = [];
-        const seen = new Set();
-        for (const r of rows) {
-          let items = [];
-          try { items = JSON.parse(r.items || '[]'); } catch {}
-          if (!Array.isArray(items)) continue;
-          for (const it of items) {
-            const key = it && it.addedAt ? `t:${it.addedAt}` : `f:${JSON.stringify(it)}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            merged.push(it);
-          }
-        }
-        merged.sort((a, b) => String(a?.addedAt || '').localeCompare(String(b?.addedAt || '')));
-        const keepId = rows[rows.length - 1].id;
-        db.prepare(`UPDATE diary SET items=?, updated_at=datetime('now') WHERE id=?`)
-          .run(JSON.stringify(merged), keepId);
-        const r = db.prepare(`DELETE FROM diary WHERE user_id IS NULL AND date = ? AND id != ?`).run(date, keepId);
-        totalDeleted += r.changes;
-      }
-    });
-    tx();
-    console.log(`[db] #37: merged single-user diary items across ${dupDates.length} dates, removed ${totalDeleted} duplicate rows`);
-  }
-} catch (e) {
-  console.warn(`[db] #37 diary consolidation failed:`, e.message || e);
-}
+
 
 // ── When the server last wrote a row (the Android pull's cursor) ──────────
 // updated_at on foods, meals, activities and fasts is when the edit was
@@ -1162,6 +1116,106 @@ try {
   }
 } catch (e) {
   console.warn('[db] diary items shrink migration failed:', e.message || e);
+}
+
+// Issue #37: single-user mode (user_id IS NULL) accumulated duplicate diary
+// rows because SQLite UNIQUE(date, user_id) treats NULL as distinct, so an
+// UPSERT never fired. The PUT handler (#37), a diary import (#356) and a
+// Withings sync each added a row for a date that had one.
+//
+// Recovery, per date. Every reader and writer of a single-user day uses the
+// lowest-id row, so that row is the day as the app showed and saved it; the
+// others are copies that stopped changing when they were made. Of the live
+// rows (all rows when every one is deleted), the lowest-id one is kept:
+//   - items and water: the union, the kept row's first, without an entry
+//     that has a tombstone (deleted from the day) and without a copy of one
+//     already there (the same uuid, or the same time and content: a copy
+//     can carry a different uuid after the uuid backfill);
+//   - measurements: the kept row's, plus a measurement only another row has
+//     and the kept row never set or cleared (its field time), with its unit;
+//   - the note: the kept row's, else (never cleared there) the first other
+//     row's; completion: the kept row's set of marks, else the first other
+//     row's that has any, never mixed.
+// The others are deleted. It used to take the items only and keep the newest
+// row's water, note and measurements, so a Withings row with only a weight
+// lost the day's water. Runs after the diary's columns exist and before the
+// uuid backfill (which gives each copy of an entry a uuid of its own).
+// Idempotent.
+try {
+  const dupDates = db.prepare(
+    `SELECT date FROM diary WHERE user_id IS NULL GROUP BY date HAVING COUNT(*) > 1`
+  ).all();
+  if (dupDates.length) {
+    let totalDeleted = 0;
+    const _list = v => { try { const a = JSON.parse(v || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
+    const _obj = v => { try { const o = JSON.parse(v || '{}'); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch { return {}; } };
+    const _content = it => {
+      if (!it || typeof it !== 'object') return `f:${JSON.stringify(it)}`;
+      const { uuid: _u, ...rest } = it;
+      return `c:${JSON.stringify(rest)}`;
+    };
+    // A copy is matched against the rows before its own, never within its
+    // row: two identical glasses of water in one row are two glasses.
+    const _union = (lists, gone) => {
+      const out = [], seenUuid = new Set(), seenContent = new Set();
+      for (const list of lists) {
+        const kept = [];
+        for (const it of list) {
+          if (it?.uuid && gone.has(it.uuid)) continue;
+          if ((it?.uuid && seenUuid.has(it.uuid)) || seenContent.has(_content(it))) continue;
+          kept.push(it);
+        }
+        for (const it of kept) { if (it?.uuid) seenUuid.add(it.uuid); seenContent.add(_content(it)); }
+        out.push(...kept);
+      }
+      return out;
+    };
+    const LENGTHS = ['neck', 'waist', 'hips', 'chest', 'thighs', 'biceps', 'calves'];
+    const _unitOf = k => (k === 'weight' ? 'weight_unit' : LENGTHS.includes(k) ? 'lengths_unit' : null);
+    const tx = db.transaction(() => {
+      for (const { date } of dupDates) {
+        const all = db.prepare(`SELECT * FROM diary WHERE user_id IS NULL AND date = ? ORDER BY id ASC`).all(date);
+        const live = all.filter(r => !r.deleted_at);
+        const rows = live.length ? live : all;
+        const keep = rows[0];
+        const others = rows.slice(1);
+        const gone = kind => new Set(db.prepare(
+          `SELECT uuid FROM diary_tombstones WHERE user_id IS NULL AND date = ? AND kind = ?`
+        ).all(date, kind).map(t => t.uuid));
+        const items = _union(rows.map(r => _list(r.items)), gone('item'));
+        const water = _union(rows.map(r => _list(r.water)), gone('water'));
+        const keptTimes = _obj(keep.field_times);
+        const stats = _obj(keep.body_stats);
+        for (const r of others) {
+          const theirs = _obj(r.body_stats);
+          for (const [k, v] of Object.entries(theirs)) {
+            if (k === 'weight_unit' || k === 'lengths_unit') continue;
+            if (k in stats || keptTimes[`body_stats.${k}`]) continue;
+            stats[k] = v;
+            const unit = _unitOf(k);
+            if (unit && !(unit in stats) && theirs[unit] != null) stats[unit] = theirs[unit];
+          }
+        }
+        const noted = r => r.notes != null && r.notes !== '';
+        const noteRow = noted(keep) || keep.notes_updated_at ? keep : (others.find(noted) || keep);
+        const marked = r => r.completed_at != null || r.completed_meals != null || r.completion_marked_at != null || r.meal_marks_at != null;
+        const markRow = marked(keep) ? keep : (others.find(marked) || keep);
+        db.prepare(`UPDATE diary SET items = ?, water = ?, body_stats = ?, notes = ?, notes_updated_at = ?,
+            completed_at = ?, completion_marked_at = ?, completed_meals = ?, meal_marks_at = ?,
+            updated_at = datetime('now') WHERE id = ?`)
+          .run(JSON.stringify(items), JSON.stringify(water), JSON.stringify(stats),
+            noteRow.notes ?? null, noteRow.notes_updated_at ?? null,
+            markRow.completed_at ?? null, markRow.completion_marked_at ?? null, markRow.completed_meals ?? null, markRow.meal_marks_at ?? null,
+            keep.id);
+        const r = db.prepare(`DELETE FROM diary WHERE user_id IS NULL AND date = ? AND id != ?`).run(date, keep.id);
+        totalDeleted += r.changes;
+      }
+    });
+    tx();
+    console.log(`[db] #37: merged single-user diary days across ${dupDates.length} dates, removed ${totalDeleted} duplicate rows`);
+  }
+} catch (e) {
+  console.warn(`[db] #37 diary consolidation failed:`, e.message || e);
 }
 
 // ── Diary uuid backfill (Option C — per-item identity) ────────────────────
