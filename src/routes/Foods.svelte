@@ -925,7 +925,9 @@
     const src = searchSource;
     searchTimeout = setTimeout(async () => {
       if (seq !== _searchSeq) return;
-      if (activeTab !== 0 && src !== 'cooktrace' && src !== 'all') return;
+      // Only a source this tab offers (OFF on Foods, CookTrace and Tandoor on
+      // Recipes); one left over from another tab searches nothing.
+      if (src !== 'all' && !availableSources.some(o => o.value === src)) return;
       if (_sourcesOffline) {
         // Offline: your own foods still answer, the rest are left empty and
         // the chips below say why.
@@ -2625,7 +2627,10 @@
         {/if}
       {/if}
 
-    {:else if searchSource === 'local' || searchSource === 'shared' || (activeTab !== 0 && searchSource !== 'cooktrace')}
+    {:else if searchSource === 'local' || searchSource === 'shared' || !availableSources.some(o => o.value === searchSource)}
+      <!-- Local or shared, or a source this tab doesn't offer (an older
+           selection). An external source the tab offers (CookTrace and
+           Tandoor on Recipes) gets its results in the branch below. -->
       <!-- ── Local list ─────────────────────────────────────────────────────── -->
       {#if _initialLoading && filteredList.length === 0 && !loadError}
         <!-- #178 — hold the empty state while the initial fetch is in
