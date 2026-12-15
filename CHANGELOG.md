@@ -22,6 +22,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **cross-spawn** 7.1.2 closes [GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m). It only affects Windows, and only the MCP library brings it in, so NutriTrace in Docker was never exposed.
 
+### Translations
+
+- **French**, now 98% translated, by @Drevilidan ([#322](https://github.com/TraceApps/nutritrace/pull/322)) with a review by @Nadios-Vistos, brought in through [Weblate](https://hosted.weblate.org/projects/nutritrace). Choose Français in Settings > Regional & Units > Language.
+
 ---
 
 ## [1.5.0-dev08] - 2026-11-26 (pre-release)
