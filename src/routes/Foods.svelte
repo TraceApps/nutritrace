@@ -30,6 +30,7 @@
   import { Nutrition } from '../lib/nutrition.js';
   import { Mealie } from '../lib/mealieApi.js';
   import { CookTrace } from '../lib/cooktraceApi.js';
+  import { importedRecipeToSave } from '../lib/recipe-rollup.js';
   import { offlineState } from '../lib/offline-api.js';
   import { offNutritionStatus, needsFullLookup } from '../lib/off-nutrition.js';
   import { usdaFdcId } from '../lib/usda-map.js';
@@ -659,11 +660,18 @@
   // (not just in dedicated OFF/USDA single-source mode) — filtering
   // happens at the item level so multi-source results still honour the
   // user's tier picks within each source.
+  // Recipes imported before, by source: an external result that has a copy
+  // here is that copy, so All lists it once (the source's own chip still
+  // shows every result).
+  $: _importedKeys = new Set(localRecipes
+    .filter(r => r.source_app && r.source_external_id)
+    .map(r => `${r.source_app}:${r.source_external_id}`));
+
   $: _allModeItems = searchSource !== 'all' ? [] : [
     ...(_isSourceActive('local')  ? (_ownList || []).filter(f => search.trim() ? _fuzzyMatch(f, search) : false).map(item => ({ source: 'local',  item })) : []),
     ...(_isSourceActive('shared') && _tabHasShared ? (_groupList || []).filter(f => search.trim() ? _fuzzyMatch(f, search) : false).map(item => ({ source: 'shared', item })) : []),
     ...(_isSourceActive('mealie') ? (mealieResults || []).map(item => ({ source: 'mealie', item })) : []),
-    ...(_isSourceActive('cooktrace') ? (cooktraceResults || []).map(item => ({ source: 'cooktrace', item })) : []),
+    ...(_isSourceActive('cooktrace') ? (cooktraceResults || []).filter(item => !_importedKeys.has(`cooktrace:recipe:${item.id}`)).map(item => ({ source: 'cooktrace', item })) : []),
     ...(_isSourceActive('ctpantry') ? (ctPantryResults || []).map(item => ({ source: 'ctpantry', item })) : []),
     ...(_isSourceActive('off')    ? (offResults    || []).filter(f => !offTiersFiltered  || offTiersActive.has(_bucketOff(f.completeness))).map(item => ({ source: 'off',    item })) : []),
     ...(_isSourceActive('usda')   ? (usdaResults   || []).filter(f => !usdaTiersFiltered || usdaTiersActive.has(f.dataType || 'unknown')).map(item => ({ source: 'usda',   item })) : []),
@@ -1059,11 +1067,27 @@
     try {
       const full = await CookTrace.getRecipe(summary.id);
       if (!full) { showError('Could not load recipe from CookTrace'); return; }
-      const mapped = CookTrace.mapRecipe(full);
-      openMealEditor(mapped, true);
+      await _pickExternalRecipe(CookTrace.mapRecipe(full));
     } catch (e) {
       showError(_sourcesOffline ? $_('foods.offline.import') : 'Failed to import from CookTrace');
     }
+  }
+
+  // A recipe from another app (a source's mapRecipe), picked. Adding to the
+  // diary adds it, as a saved recipe is added: the copy imported before, or
+  // a new copy saved as the editor saves an untouched import
+  // (lib/recipe-rollup.js), then pickFood logs it (one serving, or the
+  // quantity prompt). Anywhere else, picking one is importing it: the
+  // editor opens, and its Save makes or updates the copy.
+  async function _pickExternalRecipe(mapped) {
+    if (!pickMode) return openMealEditor(mapped, true);
+    let mine = localRecipes.find(r => r.source_app === mapped.source_app
+      && r.source_external_id === mapped.source_external_id);
+    if (!mine) {
+      mine = await NtApi.createMeal(importedRecipeToSave(mapped));
+      localRecipes = [mine, ...localRecipes];
+    }
+    return pickFood(mine);
   }
 
   // Pull a single CookTrace pantry row into NT's foods catalog. The

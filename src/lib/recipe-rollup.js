@@ -15,6 +15,9 @@
  * 4-serving recipe used to divide its values by 4 again).
  */
 
+import { Nutrition } from './nutrition.js';
+import { parseDecimal } from './decimal-input.js';
+
 function _num(v) {
   const n = parseFloat(v);
   return Number.isFinite(n) ? n : 0;
@@ -68,4 +71,62 @@ export function recipeSaveNutrition({ rollup, items, totals, yields = 1, ctAmoun
     && JSON.stringify(ingredientsKey(items)) === JSON.stringify(rollup.items);
   const source = keep ? rollup.total : (totals || {});
   return Object.fromEntries(Object.entries(source).map(([k, v]) => [k, _num(v) / div]));
+}
+
+// The meal editor's grams for an amount: no densities (a cup is 240 g), a
+// piece or serving 100 g, and any other unit counted as grams.
+const GRAMS = { g: 1, ml: 1, oz: 28.35, cup: 240, tbsp: 15, tsp: 5, piece: 100, serving: 100 };
+export function toGrams(amount, unit) {
+  return (parseFloat(amount) || 0) * (GRAMS[unit] || 1);
+}
+
+/**
+ * What a recipe is saved as from the meal editor's fields: its size per
+ * serving (portion, unit), servings, and nutrition per serving. `amount` is
+ * the Total weight field, '' to work it out from the ingredients (their
+ * portions, not quantities, as the editor always has); `yields` the
+ * Servings field, '' for unset (saved as null, counted as 1). The source's
+ * rollup is kept as recipeSaveNutrition decides, unless an amount CookTrace
+ * couldn't convert was set in the editor (#296).
+ */
+export function recipeSaveFields({ items = [], amount = '', yields = '', unit = 'g', rollup = null, totals = {} } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const totalGrams = parseDecimal(amount) || Math.round(list.reduce((s, it) => s + toGrams(it.portion, it.unit), 0)) || 100;
+  const explicit = yields !== '' && yields != null && !Number.isNaN(parseInt(yields));
+  const servings = explicit ? Math.max(1, parseInt(yields) || 1) : 1;
+  const ctAmountFixed = list.some(it => it?.ct_scaled === false && it.ct_amount == null);
+  return {
+    portion: totalGrams / servings,
+    unit,
+    servings: explicit ? servings : null,
+    nutrition: recipeSaveNutrition({ rollup, items: list, totals, yields: servings, ctAmountFixed }),
+  };
+}
+
+/**
+ * A recipe imported from another app (a source's mapRecipe: its
+ * ingredients, whole-recipe nutrition, servings) as the meal editor saves
+ * it when nothing in it was changed: what the diary picker adds without
+ * opening the editor. Same fields the editor fills in from the import on
+ * open: servings (1 when the source has none), Total weight from the
+ * source's portion when it has one, its unit.
+ */
+export function importedRecipeToSave(mapped) {
+  const meal = { name: '', notes: '', categories: [], items: [], imgUrl: '', ...mapped };
+  const items = Array.isArray(meal.items) ? meal.items : [];
+  const servings = meal.servings != null ? Math.max(1, parseInt(meal.servings) || 1) : 1;
+  const totals = Nutrition.sum(items.map(i => Nutrition.calculate(i)));
+  const rollup = sourceRollup({ sourceApp: meal.source_app, nutrition: meal.nutrition, items, servings: meal.servings, perServing: false });
+  return {
+    ...meal,
+    is_recipe: true,
+    ...recipeSaveFields({
+      items,
+      amount: meal.portion ? (parseFloat(meal.portion) || 0) * servings : '',
+      yields: servings,
+      unit: meal.unit || 'g',
+      rollup,
+      totals,
+    }),
+  };
 }
