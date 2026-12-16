@@ -133,6 +133,7 @@ services:
       # - OFF_LOCAL_DB=${OFF_LOCAL_DB:-}                        # e.g. /data/off-mirror/off.parquet
       # - OFF_LOCAL_ONLY=${OFF_LOCAL_ONLY:-}                    # 1 = air-gap mode, never call remote OFF
       # - OFF_LOCAL_URL=${OFF_LOCAL_URL:-}                      # override download source (defaults to HF Parquet)
+      # - OFF_LOCAL_COUNTRIES=${OFF_LOCAL_COUNTRIES:-}          # regional mirror, e.g. United States (keeps only those countries' products)
       # Any server env var may also be supplied via <NAME>_FILE, for example:
       # - SMTP_PASS_FILE=/run/secrets/nutritrace_smtp_pass
       # - AI_API_KEY_FILE=/run/secrets/nutritrace_ai_api_key

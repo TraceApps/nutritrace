@@ -7,6 +7,7 @@
 <script>
   import { onDestroy } from 'svelte';
   import { _ } from 'svelte-i18n';
+  import { offCountryTagToName } from '../../lib/off-country-flag.js';
   import Toggle from '../../components/settings/Toggle.svelte';
   import ConnectionStatus from '../../components/settings/ConnectionStatus.svelte';
   import { DB } from '../../lib/db.js';
@@ -532,14 +533,14 @@
     if (!$envLocks?.off_local) return;
     offMirrorPoll = setTimeout(async () => {
       await _loadOffMirrorStatus();
-      _offPollCadence = offMirrorStatus?.refresh?.state === 'downloading' ? 2000 : 30000;
+      _offPollCadence = ['downloading', 'filtering'].includes(offMirrorStatus?.refresh?.state) ? 2000 : 30000;
       _scheduleNextOffPoll();
     }, _offPollCadence);
   }
   function _startOffMirrorPolling() {
     if (offMirrorPoll || !$envLocks?.off_local) return;
     _loadOffMirrorStatus().then(() => {
-      _offPollCadence = offMirrorStatus?.refresh?.state === 'downloading' ? 2000 : 30000;
+      _offPollCadence = ['downloading', 'filtering'].includes(offMirrorStatus?.refresh?.state) ? 2000 : 30000;
       _scheduleNextOffPoll();
     });
   }
@@ -575,7 +576,13 @@
 
   // Banner derivation — kept here so the markup stays declarative.
   $: _offRefresh = offMirrorStatus?.refresh || null;
-  $: _offDownloading = _offRefresh?.state === 'downloading';
+  // A regional mirror (OFF_LOCAL_COUNTRIES, #363) filters after downloading.
+  $: _offFiltering = _offRefresh?.state === 'filtering';
+  $: _offDownloading = _offRefresh?.state === 'downloading' || _offFiltering;
+  // The countries the file holds; the setting's own only after a refresh.
+  $: _offRegion = (offMirrorStatus?.regional_countries || []).map(offCountryTagToName).join(', ');
+  $: _offRegionWanted = (offMirrorStatus?.regional_wanted || []).map(offCountryTagToName).join(', ');
+  $: _offRegionPending = !!offMirrorStatus && _offRegionWanted !== _offRegion;
   $: _offFailed     = _offRefresh?.state === 'failed';
   $: _offIntervalMs = ({ off: null, daily: 86_400_000, weekly: 604_800_000, monthly: 2_592_000_000 })[offMirrorStatus?.refresh_interval || 'weekly'];
   $: _offStale = !_offDownloading && !_offFailed
@@ -595,7 +602,9 @@
                      : _offStale ? 'Stale'
                      : '';
   $: _offBannerBadge = [_offBadgePolicy, _offBadgeState].filter(Boolean).join(' · ');
-  $: _offBannerSubtext = _offDownloading
+  $: _offBannerSubtext = _offFiltering
+        ? $_('settings.connected_services.off.regional_filtering', { values: { countries: _offRegionWanted } })
+      : _offDownloading
         ? (offMirrorStatus?.size_bytes
             ? `Downloading update… ${Math.round((_offRefresh?.progress || 0) * 100)}% (${_fmtGB(_offRefresh?.bytes_done)} / ${_offRefresh?.bytes_total ? _fmtGB(_offRefresh.bytes_total) : '?'})`
             : `First download… ${Math.round((_offRefresh?.progress || 0) * 100)}% (${_fmtGB(_offRefresh?.bytes_done)} / ${_offRefresh?.bytes_total ? _fmtGB(_offRefresh.bytes_total) : '?'})`)
@@ -604,10 +613,11 @@
       : _offStale
         ? `${_fmtGB(offMirrorStatus?.size_bytes)} · ${_fmtAge(offMirrorStatus?.mtime_ms)}`
       : _offReady
-        ? `${_fmtGB(offMirrorStatus?.size_bytes)} · ${_fmtAge(offMirrorStatus?.mtime_ms)}${$envLocks?.off_local_only ? ' · remote OFF API disabled' : ''}`
+        ? `${_fmtGB(offMirrorStatus?.size_bytes)} · ${_fmtAge(offMirrorStatus?.mtime_ms)}${_offRegion ? ` · ${$_('settings.connected_services.off.regional_ready', { values: { countries: _offRegion } })}` : ''}${_offRegionPending ? ` · ${_offRegionWanted ? $_('settings.connected_services.off.regional_next', { values: { countries: _offRegionWanted } }) : $_('settings.connected_services.off.regional_next_world')}` : ''}${$envLocks?.off_local_only ? ' · remote OFF API disabled' : ''}`
         : 'Lookups fall back to public OFF API until ready';
   $: _offRefreshBtnLabel = _offFailed ? 'Retry' : 'Refresh Now';
-  $: _offRefreshTestingLabel = (!_offReady && _offDownloading) ? 'Downloading' : 'Syncing';
+  $: _offRefreshTestingLabel = _offFiltering ? $_('settings.connected_services.off.regional_filtering_short')
+    : (!_offReady && _offDownloading) ? 'Downloading' : 'Syncing';
 </script>
 
 <div class="section-body">

@@ -257,7 +257,12 @@
         "auto_refresh_off": "Off",
         "auto_refresh_daily": "Daily",
         "auto_refresh_weekly": "Weekly",
-        "auto_refresh_monthly": "Monthly"
+        "auto_refresh_monthly": "Monthly",
+        "regional_filtering": "Keeping the products sold in {countries}…",
+        "regional_ready": "products sold in {countries}",
+        "regional_next": "the next refresh keeps the products sold in {countries}",
+        "regional_next_world": "the next refresh keeps every country",
+        "regional_filtering_short": "Filtering"
       }
     },
     "ai": {

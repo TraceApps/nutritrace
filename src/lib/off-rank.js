@@ -21,7 +21,14 @@
  * #192 (@systems-monitor): a local OFF mirror (OFF_LOCAL_DB) returns no
  * score and its curated entries are typically photoless, so mirror results
  * are ordered by completeness and Nutri-Score without the photo tier.
+ *
+ * #363 (@kurbans): with the United States or Canada as the Search Country,
+ * the country's own packaging (a UPC-A barcode, gs1-country.js) comes
+ * first among equal matches, ahead of the quality signals: a product sold
+ * in many countries has an entry per packaging, all tagged with every
+ * country. Other countries aren't ranked this way (gs1-country.js says why).
  */
+import { barcodeOfCountry, ranksOwnBarcodes } from './gs1-country.js';
 
 // How close scores must be to count as the same match quality: within 10%
 // of the best score in the group.
@@ -32,7 +39,11 @@ export function hasNutriScore(food) {
   return !!g && g !== 'unknown' && g !== 'not-applicable';
 }
 
-function _qualityCompare(a, b, photos) {
+function _qualityCompare(a, b, photos, country = null) {
+  if (country && ranksOwnBarcodes(country)) {
+    const d = (barcodeOfCountry(b.barcode, country) ? 1 : 0) - (barcodeOfCountry(a.barcode, country) ? 1 : 0);
+    if (d) return d;
+  }
   if (photos) {
     const d = (b.imgUrl ? 1 : 0) - (a.imgUrl ? 1 : 0);
     if (d) return d;
@@ -47,18 +58,20 @@ function _qualityCompare(a, b, photos) {
  *   order OFF returned them, each with that hit's `_score` when it had one.
  *   The score stays beside the food rather than on it, because search
  *   results are copied into diary entries as they are.
- * @param {{ fromMirror?: boolean }} opts true when the response came from
- *   the local mirror (a `hits` envelope without scores).
+ * @param {{ fromMirror?: boolean, country?: string|null }} opts fromMirror:
+ *   true when the response came from the local mirror (a `hits` envelope
+ *   without scores); country: the Search Country's tag (`en:united-states`),
+ *   whose own barcodes come first among equal matches.
  * @returns {object[]} the foods, ranked.
  */
-export function rankOFFResults(entries, { fromMirror = false } = {}) {
+export function rankOFFResults(entries, { fromMirror = false, country = null } = {}) {
   if (!Array.isArray(entries) || entries.length === 0) return [];
   const scored = entries.every((e) => typeof e.score === 'number' && Number.isFinite(e.score));
 
   if (!scored) {
     // Mirror results, or an older envelope without scores: quality only.
     return entries.slice()
-      .sort((a, b) => _qualityCompare(a.food, b.food, !fromMirror))
+      .sort((a, b) => _qualityCompare(a.food, b.food, !fromMirror, country))
       .map((e) => e.food);
   }
 
@@ -69,7 +82,7 @@ export function rankOFFResults(entries, { fromMirror = false } = {}) {
   let group = [];
   let top = null;
   const flush = () => {
-    group.sort((a, b) => _qualityCompare(a.food, b.food, true));
+    group.sort((a, b) => _qualityCompare(a.food, b.food, true, country));
     for (const e of group) out.push(e.food);
     group = [];
   };

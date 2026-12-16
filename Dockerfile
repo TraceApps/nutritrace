@@ -61,6 +61,8 @@ COPY src/lib/week.js /src/lib/week.js
 COPY src/lib/off-map.js /src/lib/off-map.js
 COPY src/lib/off-name.js /src/lib/off-name.js
 COPY src/lib/off-rank.js /src/lib/off-rank.js
+# off-local and off-rank rank a country's own barcodes first (#363).
+COPY src/lib/gs1-country.js /src/lib/gs1-country.js
 COPY src/lib/off-nutrition-sets.js /src/lib/off-nutrition-sets.js
 COPY src/lib/usda-map.js /src/lib/usda-map.js
 # usda-map reads household units with units.js (#289).

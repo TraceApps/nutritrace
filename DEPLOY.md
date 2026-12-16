@@ -253,6 +253,8 @@ Self-hosters on air-gapped networks, in strict-egress environments, or just want
    OFF_LOCAL_DB=/data/off-mirror/off.parquet              # in-container path to the file
    # Optional — pin the download URL (defaults to the maintained Hugging Face Parquet dump).
    # OFF_LOCAL_URL=https://huggingface.co/datasets/openfoodfacts/product-database/resolve/main/food.parquet?download=true
+   # Optional: a regional mirror that keeps only these countries' products (names or tags, comma-separated)
+   # OFF_LOCAL_COUNTRIES=United States
    # Optional — full air-gap mode (never call api.openfoodfacts.org)
    # OFF_LOCAL_ONLY=1
    ```
@@ -262,6 +264,19 @@ Self-hosters on air-gapped networks, in strict-egress environments, or just want
 3. `docker compose up -d` to recreate the container.
 
 4. **NutriTrace handles the initial download automatically.** On startup, if `OFF_LOCAL_DB` is set and the file is missing, it pulls the full snapshot (~7-8 GB) from `OFF_LOCAL_URL` in the background. Lookups during the initial pull fall through to the public OFF API (or, in air-gap mode, return "not found") until the download completes. Watch the container logs for `[off-local] refresh complete` to confirm readiness, or open Settings → Connected Services → Open Food Facts; the banner shows live download progress.
+
+### Search Country and regional mirrors
+
+Name search on the mirror keeps to each person's **Search Country** (Settings > Connected Services > Open Food Facts), or the instance default, as the public search does: the stock snapshot lists the countries each product is sold in (`countries_tags`). For the United States and Canada, among equally good matches the country's own packaging comes first, judged by the barcode's GS1 prefix, so a US search shows the US listing of a product before its European packaging tagged as also sold in the US. Other countries keep the usual order: where most shelf products are imported, a local barcode says little about what people buy, and GS1 itself says a prefix doesn't prove where a product is made or sold. A custom or legacy mirror file without `countries_tags` searches every country, and the app says the results are from every country.
+
+`OFF_LOCAL_COUNTRIES` makes a **regional mirror**: each download keeps only the products sold in those countries, for example `OFF_LOCAL_COUNTRIES=United States` or `en:united-states,en:canada`. For one country the file shrinks from about 7-8 GB to well under 1 GB, and name searches and barcode lookups get much faster. Things to know:
+
+- A refresh needs room for the mirror you have, the full download and the filtered copy at the same time; the full download is removed once the filtered copy is made, and the old mirror once the new one is in place.
+- A name that matches no product (a misspelling) fails the refresh and keeps the mirror you had, rather than emptying it.
+- A barcode from another country isn't in a regional mirror. Normally that lookup falls through to the public Open Food Facts API; with `OFF_LOCAL_ONLY=1` it is not found.
+- Changing the countries takes effect at the next refresh (**Refresh Now** applies it right away). Settings > Connected Services > Open Food Facts shows the countries the mirror file holds now, and the ones waiting for the next refresh.
+- A scheduled refresh that fails, for whatever reason, waits a day before the next try instead of re-downloading every hour. **Refresh Now** tries right away.
+- Filtering uses at most 2 GB of memory and spills the rest to a temporary folder beside the mirror. `OFF_LOCAL_FILTER_MEMORY` changes the cap (for example `1GB` on a small host).
 
 ### Refreshing the mirror
 

@@ -13,9 +13,14 @@
 import fs from 'fs';
 import db from '../db.js';
 import { logger } from '../logger.js';
-import { getDbPath, refreshNow, isLocalOffEnabled } from './off-local.js';
+import { getDbPath, refreshNow, isLocalOffEnabled, lastRefreshFailedAt } from './off-local.js';
 
 const TICK_MS = 60 * 60 * 1000;   // 1 hour
+// After a scheduled refresh fails, wait this long before the next one: a
+// failure that repeats (a misspelled OFF_LOCAL_COUNTRIES, a file without the
+// countries column) would otherwise download the whole ~8 GB dump every
+// hour (#363). Refresh Now in Settings still runs at once.
+export const RETRY_AFTER_FAILURE_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_INTERVAL = 'weekly';
 
 const INTERVAL_MS = {
@@ -41,6 +46,13 @@ export function setInterval(value) {
   return v;
 }
 
+/** Whether a scheduled refresh is due: the mirror is older than the
+ *  interval, and the last failed refresh (if any) was long enough ago. */
+export function refreshDue({ now, mtimeMs, window, failedAt = 0 }) {
+  if (!window || now - mtimeMs < window) return false;
+  return !(failedAt && now - failedAt < RETRY_AFTER_FAILURE_MS);
+}
+
 function _tick() {
   if (!isLocalOffEnabled()) return;
   const interval = getInterval();
@@ -51,7 +63,7 @@ function _tick() {
   let mtimeMs = 0;
   try { mtimeMs = fs.statSync(p).mtimeMs; } catch { return; }   // primeFromStartup handles missing-file pull
   const age = Date.now() - mtimeMs;
-  if (age < window) return;
+  if (!refreshDue({ now: Date.now(), mtimeMs, window, failedAt: lastRefreshFailedAt() })) return;
   logger.info(`[off-local-scheduler] mirror is ${(age / (24*60*60*1000)).toFixed(1)} days old (interval=${interval}); triggering refresh.`);
   refreshNow({ source: 'scheduled' }).catch(e => {
     logger.warn(`[off-local-scheduler] scheduled refresh failed: ${e.message}`);

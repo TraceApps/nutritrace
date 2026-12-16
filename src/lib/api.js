@@ -102,7 +102,12 @@ async function _offSearchPage(query, page, pageSize) {
     countryDropped = res.ok;
   }
   if (!res.ok) throw Object.assign(new Error(`Open Food Facts answered ${res.status}`), { status: res.status });
-  return { data: await res.json(), countryDropped };
+  const data = await res.json();
+  // A local mirror without the countries column searched every country (#363).
+  if (country && data?.country_ignored) countryDropped = true;
+  // The country's own packaging first among equal matches (#363), whether
+  // or not the search could keep to the country.
+  return { data, countryDropped, country };
 }
 
 // Read the user's saved OFF language preference (short ISO 639-1 code
@@ -250,7 +255,7 @@ const API = {
   async searchByName(query, page) {
     page = page || 1;
     try {
-      const { data } = await _offSearchPage(query, page, 50);
+      const { data, country } = await _offSearchPage(query, page, 50);
       // Read whichever envelope is present. The proxy at server/routes/proxy.js
       // may respond with `hits` (local OFF mirror) or `products` (remote v2
       // API fall-through when the mirror is off or misses). v1.1.0 shipped
@@ -259,7 +264,7 @@ const API = {
       // #192: local OFF mirror populates `data.hits`; public OFF v2
       // populates `data.products`. Feed the source hint into the
       // ranker so mirror pages don't get the photos-first tier.
-      return rankOffSearch(data, p => this._mapOFFProduct(p)).items;
+      return rankOffSearch(data, p => this._mapOFFProduct(p), { country }).items;
     } catch(e) {
       console.error('Search failed:', e);
       return [];
@@ -276,14 +281,14 @@ const API = {
   async searchByNameWithMeta(query, page, pageSize = 50) {
     page = page || 1;
     try {
-      const { data, countryDropped } = await _offSearchPage(query, page, pageSize);
+      const { data, countryDropped, country } = await _offSearchPage(query, page, pageSize);
       // Read whichever envelope is present. The proxy at server/routes/proxy.js
       // may respond with `hits` (local OFF mirror) or `products` (remote v2
       // API fall-through when the mirror is off or misses). v1.1.0 shipped
       // reading `hits` only, which silently returned empty for the majority
       // of self-hosters who don't run the mirror. #133 (@JacosVerksted).
       // #192, #213: same source hint and scores as searchByName. See off-rank.js.
-      const { items, count } = rankOffSearch(data, p => this._mapOFFProduct(p));
+      const { items, count } = rankOffSearch(data, p => this._mapOFFProduct(p), { country });
       const totalHits = typeof data.count === 'number' ? data.count : count;
       const hasMore = page * pageSize < totalHits;
       return { items, totalHits, page, hasMore, countryDropped };

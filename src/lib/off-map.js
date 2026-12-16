@@ -368,10 +368,10 @@ export async function mapFullOffProduct(product, code, { map, fetchJson }) {
  * hits carry a relevance `_score`; it rides beside the food rather than on
  * it so it never gets copied into a diary entry. See off-rank.js.
  */
-export function rankOffSearch(data, map) {
+export function rankOffSearch(data, map, { country = null } = {}) {
   const fromMirror = Array.isArray(data?.hits);
   const entries = ((data && (data.hits || data.products)) || [])
     .map(p => ({ food: map(p), score: p ? p._score : undefined }))
     .filter(e => e.food);
-  return { items: rankOFFResults(entries, { fromMirror }), count: entries.length };
+  return { items: rankOFFResults(entries, { fromMirror, country }), count: entries.length };
 }

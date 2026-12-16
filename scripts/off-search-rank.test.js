@@ -130,9 +130,9 @@ test('the shared search passes each hit\'s score beside its food, not on it', ()
   const shared = read('../src/lib/off-map.js');
   assert.match(shared, /import \{ rankOFFResults \} from '\.\/off-rank\.js';/);
   assert.match(shared, /map\(p => \(\{ food: map\(p\), score: p \? p\._score : undefined \}\)\)/);
-  assert.match(shared, /rankOFFResults\(entries, \{ fromMirror \}\)/);
+  assert.match(shared, /rankOFFResults\(entries, \{ fromMirror, country \}\)/);
   const api = read('../src/lib/api.js');
-  assert.equal((api.match(/rankOffSearch\(data, p => this\._mapOFFProduct\(p\)\)/g) || []).length, 2,
+  assert.equal((api.match(/rankOffSearch\(data, p => this\._mapOFFProduct\(p\), \{ country \}\)/g) || []).length, 2,
     'both name-search paths use the ranker');
   assert.doesNotMatch(api, /_rankOFFResults/);
 });

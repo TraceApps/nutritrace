@@ -209,7 +209,10 @@ async function _searchOff(settings, { query, barcode }) {
     countryDropped = r.ok;
   }
   if (!r.ok) throw _httpError('off', r.status);
-  const items = rankOffSearch(r.body, p => _mapOff(p, settings)).items;
+  // A local mirror without the countries column searched every country (#363).
+  if (settings.country && r.body?.country_ignored) countryDropped = true;
+  // The country's own packaging first among equal matches, as the app ranks.
+  const items = rankOffSearch(r.body, p => _mapOff(p, settings), { country: settings.country }).items;
   if (countryDropped) items.countryDropped = true;
   return items;
 }
