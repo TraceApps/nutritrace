@@ -55,6 +55,7 @@ function loggedText(args) {
     req: { user: { id: 1 }, body: { path: '/api/pantry?token=SECRETTOK' } },
     buffer: { length: 1 },
     fs: { statSync: () => ({ size: 1 }) },
+    isLocalOffOnly: () => true,
   };
   const scope = new Proxy({}, {
     has: (_t, k) => typeof k === 'string' && !(k in globalThis),

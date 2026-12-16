@@ -5,17 +5,15 @@
 </script>
 
 <script>
-  import { onDestroy } from 'svelte';
   import { _ } from 'svelte-i18n';
-  import { offCountryTagToName } from '../../lib/off-country-flag.js';
   import Toggle from '../../components/settings/Toggle.svelte';
   import ConnectionStatus from '../../components/settings/ConnectionStatus.svelte';
+  import OffMirrorPanel from '../../components/settings/OffMirrorPanel.svelte';
   import { DB } from '../../lib/db.js';
   import { NtApi } from '../../lib/api.js';
   import { isNative, getServerUrl, getAuthToken, apiUrl } from '../../lib/platform.js';
   import { showSuccess, showError, showInfo } from '../../stores/toast.js';
-  import { envLocks, scheduleSave, offSearchLanguage, offSearchCountry } from '../../stores/settings.js';
-  import { currentUser } from '../../stores/auth.js';
+  import { scheduleSave, offSearchLanguage, offSearchCountry } from '../../stores/settings.js';
 
   function set(key, value) { DB.setSetting(key, value); scheduleSave(key, value); }
 
@@ -502,184 +500,13 @@
     }
   }
 
-  // ── OFF Local mirror status ────────────────────────────────────────────
-  let offMirrorStatus = null;
-  let offMirrorPoll = null;
-  let offRefreshSaving = false;
-  function _fmtGB(bytes) {
-    if (bytes == null) return '';
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-    if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(0)} MB`;
-    return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
-  }
-  function _fmtAge(mtimeMs) {
-    if (!mtimeMs) return '';
-    const days = (Date.now() - mtimeMs) / (24 * 60 * 60 * 1000);
-    if (days < 1) {
-      const h = Math.max(1, Math.round(days * 24));
-      return h === 1 ? 'Updated 1 hour ago' : `Updated ${h} hours ago`;
-    }
-    const d = Math.round(days);
-    return d === 1 ? 'Updated 1 day ago' : `Updated ${d} days ago`;
-  }
-  async function _loadOffMirrorStatus() {
-    try {
-      offMirrorStatus = await NtApi.get('/api/off-local/status');
-    } catch { /* leave previous value so the banner doesn't flicker on a transient blip */ }
-  }
-  let _offPollCadence = 30000;
-  function _scheduleNextOffPoll() {
-    if (offMirrorPoll) { clearTimeout(offMirrorPoll); offMirrorPoll = null; }
-    if (!$envLocks?.off_local) return;
-    offMirrorPoll = setTimeout(async () => {
-      await _loadOffMirrorStatus();
-      _offPollCadence = ['downloading', 'filtering'].includes(offMirrorStatus?.refresh?.state) ? 2000 : 30000;
-      _scheduleNextOffPoll();
-    }, _offPollCadence);
-  }
-  function _startOffMirrorPolling() {
-    if (offMirrorPoll || !$envLocks?.off_local) return;
-    _loadOffMirrorStatus().then(() => {
-      _offPollCadence = ['downloading', 'filtering'].includes(offMirrorStatus?.refresh?.state) ? 2000 : 30000;
-      _scheduleNextOffPoll();
-    });
-  }
-  function _stopOffMirrorPolling() {
-    if (offMirrorPoll) { clearTimeout(offMirrorPoll); offMirrorPoll = null; }
-  }
-  async function _triggerOffRefresh() {
-    try {
-      await NtApi.post('/api/off-local/refresh', {});
-      await _loadOffMirrorStatus();
-      _offPollCadence = 2000;
-      _scheduleNextOffPoll();
-    } catch (e) {
-      showError(e.message || 'Refresh failed');
-    }
-  }
-  async function _setOffRefreshInterval(value) {
-    offRefreshSaving = true;
-    try {
-      await NtApi.put('/api/off-local/schedule', { interval: value });
-      await _loadOffMirrorStatus();
-    } catch (e) {
-      showError(e.message || 'Could not update auto-refresh');
-    } finally {
-      offRefreshSaving = false;
-    }
-  }
-  // Drill-in mount replaces `openSections.connectedServices` — start polling
-  // as soon as the local mirror is env-locked. Reactive so it also fires when
-  // envLocks resolves after mount (fetched from /api/app-config/env-locks).
-  $: if ($envLocks?.off_local) _startOffMirrorPolling();
-  onDestroy(() => { _stopOffMirrorPolling(); });
-
-  // Banner derivation — kept here so the markup stays declarative.
-  $: _offRefresh = offMirrorStatus?.refresh || null;
-  // A regional mirror (OFF_LOCAL_COUNTRIES, #363) filters after downloading.
-  $: _offFiltering = _offRefresh?.state === 'filtering';
-  $: _offDownloading = _offRefresh?.state === 'downloading' || _offFiltering;
-  // The countries the file holds; the setting's own only after a refresh.
-  $: _offRegion = (offMirrorStatus?.regional_countries || []).map(offCountryTagToName).join(', ');
-  $: _offRegionWanted = (offMirrorStatus?.regional_wanted || []).map(offCountryTagToName).join(', ');
-  $: _offRegionPending = !!offMirrorStatus && _offRegionWanted !== _offRegion;
-  $: _offFailed     = _offRefresh?.state === 'failed';
-  $: _offIntervalMs = ({ off: null, daily: 86_400_000, weekly: 604_800_000, monthly: 2_592_000_000 })[offMirrorStatus?.refresh_interval || 'weekly'];
-  $: _offStale = !_offDownloading && !_offFailed
-                  && offMirrorStatus?.mtime_ms != null
-                  && _offIntervalMs != null
-                  && (Date.now() - offMirrorStatus.mtime_ms) > _offIntervalMs;
-  $: _offReady = offMirrorStatus?.size_bytes != null;
-  $: _offBannerStatus = _offDownloading ? 'testing'
-                      : (_offFailed && !_offReady) ? 'fail'
-                      : _offFailed ? 'warn'
-                      : _offStale ? 'warn'
-                      : _offReady ? 'ok'
-                      : 'testing';
-  $: _offBannerOkLabel = 'Local Mirror';
-  $: _offBadgePolicy = $envLocks?.off_local_only ? 'Air-Gap' : '';
-  $: _offBadgeState = (_offFailed && _offReady) ? 'Refresh Failed'
-                     : _offStale ? 'Stale'
-                     : '';
-  $: _offBannerBadge = [_offBadgePolicy, _offBadgeState].filter(Boolean).join(' · ');
-  $: _offBannerSubtext = _offFiltering
-        ? $_('settings.connected_services.off.regional_filtering', { values: { countries: _offRegionWanted } })
-      : _offDownloading
-        ? (offMirrorStatus?.size_bytes
-            ? `Downloading update… ${Math.round((_offRefresh?.progress || 0) * 100)}% (${_fmtGB(_offRefresh?.bytes_done)} / ${_offRefresh?.bytes_total ? _fmtGB(_offRefresh.bytes_total) : '?'})`
-            : `First download… ${Math.round((_offRefresh?.progress || 0) * 100)}% (${_fmtGB(_offRefresh?.bytes_done)} / ${_offRefresh?.bytes_total ? _fmtGB(_offRefresh.bytes_total) : '?'})`)
-      : _offFailed
-        ? `Last refresh failed: ${_offRefresh?.last_error || 'unknown error'}${offMirrorStatus?.size_bytes ? `; currently serving ${_fmtGB(offMirrorStatus.size_bytes)} from before` : ''}`
-      : _offStale
-        ? `${_fmtGB(offMirrorStatus?.size_bytes)} · ${_fmtAge(offMirrorStatus?.mtime_ms)}`
-      : _offReady
-        ? `${_fmtGB(offMirrorStatus?.size_bytes)} · ${_fmtAge(offMirrorStatus?.mtime_ms)}${_offRegion ? ` · ${$_('settings.connected_services.off.regional_ready', { values: { countries: _offRegion } })}` : ''}${_offRegionPending ? ` · ${_offRegionWanted ? $_('settings.connected_services.off.regional_next', { values: { countries: _offRegionWanted } }) : $_('settings.connected_services.off.regional_next_world')}` : ''}${$envLocks?.off_local_only ? ' · remote OFF API disabled' : ''}`
-        : 'Lookups fall back to public OFF API until ready';
-  $: _offRefreshBtnLabel = _offFailed ? 'Retry' : 'Refresh Now';
-  $: _offRefreshTestingLabel = _offFiltering ? $_('settings.connected_services.off.regional_filtering_short')
-    : (!_offReady && _offDownloading) ? 'Downloading' : 'Syncing';
 </script>
 
 <div class="section-body">
 
   <p class="sub-label">{$_('settings.connected_services.off.header')}</p>
   <div class="card settings-card">
-    {#if $envLocks.off_local}
-      <ConnectionStatus
-        status={_offBannerStatus}
-        okLabel={_offBannerOkLabel}
-        connectedAs={_offBannerBadge}
-        subtext={_offBannerSubtext}
-        testingLabel={_offRefreshTestingLabel}
-        error={_offFailed ? '' : ''}
-        onRetest={$currentUser?.role === 'admin' ? _triggerOffRefresh : null}
-        retestDisabled={_offDownloading}
-        retestLabel={_offRefreshBtnLabel}
-      />
-      <!-- ODbL disclosure for operators running the local OFF mirror.
-           Only rendered when OFF_LOCAL_DB is env-locked on the server
-           (envLocks.off_local === true), and only to admin users so
-           non-admin household members don't see it. Share-alike
-           obligations flow to the operator serving other users, not
-           to NutriTrace itself. See LICENSES.md in the repo root. -->
-      {#if $currentUser?.role === 'admin'}
-        <div style="padding:12px 16px;display:flex;gap:10px;align-items:flex-start;background:color-mix(in srgb,#3b82f6 6%,transparent);border-left:3px solid #3b82f6">
-          <span class="material-symbols-rounded" style="font-size:18px;color:#3b82f6;flex-shrink:0;margin-top:2px">info</span>
-          <div class="setting-desc" style="margin:0;line-height:1.5">
-            Local Open Food Facts mirror is active. OFF data is
-            licensed under the
-            <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener" class="about-link">Open Database License (ODbL)</a>.
-            If you serve other users from this instance, share-alike
-            obligations apply to your operation. See
-            <a href="https://github.com/TraceApps/nutritrace/blob/main/LICENSES.md" target="_blank" rel="noopener" class="about-link">LICENSES.md</a>
-            for details.
-          </div>
-        </div>
-        <div class="setting-divider"></div>
-      {/if}
-      {#if $currentUser?.role === 'admin'}
-        <div class="setting-row">
-          <div>
-            <span class="setting-label">{$_('settings.connected_services.off.auto_refresh')}</span>
-            <div class="setting-desc">
-              {$_('settings.connected_services.off.auto_refresh_desc')}
-            </div>
-          </div>
-          <div class="select-wrap" style="width:130px">
-            <select class="select sel-sm"
-                    value={offMirrorStatus?.refresh_interval || 'weekly'}
-                    disabled={offRefreshSaving}
-                    on:change={e => _setOffRefreshInterval(e.currentTarget.value)}>
-              <option value="off">{$_('settings.connected_services.off.auto_refresh_off')}</option>
-              <option value="daily">{$_('settings.connected_services.off.auto_refresh_daily')}</option>
-              <option value="weekly">{$_('settings.connected_services.off.auto_refresh_weekly')}</option>
-              <option value="monthly">{$_('settings.connected_services.off.auto_refresh_monthly')}</option>
-            </select>
-          </div>
-        </div>
-        <div class="setting-divider"></div>
-      {/if}
-    {/if}
+    <OffMirrorPanel licensesUrl="https://github.com/TraceApps/nutritrace/blob/main/LICENSES.md" />
     <div class="setting-row">
       <div>
         <span class="setting-label">{$_('settings.connected_services.off.enable')}</span>

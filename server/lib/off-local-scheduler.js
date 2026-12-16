@@ -13,7 +13,7 @@
 import fs from 'fs';
 import db from '../db.js';
 import { logger } from '../logger.js';
-import { getDbPath, refreshNow, isLocalOffEnabled, lastRefreshFailedAt } from './off-local.js';
+import { getDbPath, refreshNow, lastRefreshFailedAt } from './off-local.js';
 
 const TICK_MS = 60 * 60 * 1000;   // 1 hour
 // After a scheduled refresh fails, wait this long before the next one: a
@@ -54,7 +54,8 @@ export function refreshDue({ now, mtimeMs, window, failedAt = 0 }) {
 }
 
 function _tick() {
-  if (!isLocalOffEnabled()) return;
+  // Set up is enough: a mirror that failed to open is what a refresh mends.
+  if (!getDbPath()) return;
   const interval = getInterval();
   const window = INTERVAL_MS[interval];
   if (!window) return;                 // 'off' — user opted out of auto-refresh
@@ -74,12 +75,12 @@ let _timer = null;
 export function startOffLocalScheduler() {
   if (_timer) return;
   // No mirror configured → skip scheduling entirely. Without this, the
-  // hourly tick still ran (and immediately bailed at isLocalOffEnabled)
+  // hourly tick still ran (and immediately bailed with no OFF_LOCAL_DB)
   // but the startup log line "[off-local-scheduler] running every 60 min"
   // misled users who weren't opted in to think the feature was active.
   // If OFF_LOCAL_DB gets set later (env change + container restart), the
   // next boot picks it up cleanly.
-  if (!isLocalOffEnabled()) return;
+  if (!getDbPath()) return;
   // Run once shortly after startup so an overdue mirror gets refreshed
   // without waiting a full hour. 30s gives the initial primeFromStartup
   // download (if any) time to start before we step on it.

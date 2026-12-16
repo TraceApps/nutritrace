@@ -48,11 +48,12 @@ router.get('/', async (req, res) => {
       if (local !== undefined) {
         return res.json(local);
       }
-      // local returned undefined → not an OFF request shape we handle, fall through to remote
-      if (isLocalOffOnly()) {
-        logger.warn(`[proxy] OFF_LOCAL_ONLY set but local mirror returned no shape match for ${redactUrl(url)} — refusing remote per air-gap policy`);
-        return res.status(503).json({ error: 'Local OFF mirror has no answer; remote disabled (OFF_LOCAL_ONLY)' });
-      }
+    }
+    // Air-gapped: nothing the mirror didn't answer goes out, including when
+    // the mirror is still downloading or failed to open.
+    if (isApiHost && isLocalOffOnly()) {
+      logger.warn(`[proxy] OFF_LOCAL_ONLY is set and the local mirror has no answer for ${redactUrl(url)}; not asking the public service`);
+      return res.status(503).json({ error: 'Local OFF mirror has no answer; remote disabled (OFF_LOCAL_ONLY)' });
     }
 
     const controller = new AbortController();

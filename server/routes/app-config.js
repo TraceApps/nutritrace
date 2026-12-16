@@ -7,6 +7,7 @@ import { testSmtp, isSmtpEnvLocked } from '../email.js';
 import { getAiConfig, isAiEnvLocked } from '../ai.js';
 import { sentModel } from './ai.js';
 import { getInstanceDefaults, setInstanceDefaults } from '../lib/instance-defaults.js';
+import { airGapEnv } from '../lib/off-local.js';
 
 const router = Router();
 
@@ -49,7 +50,8 @@ router.get('/env-locks', requireAuth, wrap(async (req, res) => {
   // section. off_local_only surfaces the air-gap policy so the UI can
   // call it out separately. See server/lib/off-local.js. Issue #22.
   const off_local = !!process.env.OFF_LOCAL_DB;
-  const off_local_only = off_local && !!process.env.OFF_LOCAL_ONLY;
+  // Air-gap holds on the setting alone, mirror or not (lib/off-local.js).
+  const off_local_only = airGapEnv();
   // lifttrace_connected: true when this user has at least one active
   // (non-expired) API token with the write:workouts scope. That scope is
   // what LiftTrace pushes workouts through, so its presence is the

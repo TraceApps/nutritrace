@@ -90,6 +90,11 @@ test("the mirror keeps to the Search Country, the country's own barcodes first",
   assert.deepEqual(brandsOf(us), ['Fage', 'Chobani', 'Pilos'],
     'US barcodes first (by popularity), then the German packaging tagged as sold in the US');
   assert.equal(us.country_ignored, undefined);
+  // A scan padded to 13 digits finds an entry stored as a 12-digit UPC-A,
+  // and the other way round.
+  assert.equal((await off.lookupByBarcode('0818290011421')).product?.brands, 'Chobani');
+  assert.equal((await off.lookupByBarcode('818290011421')).product?.brands, 'Chobani');
+  assert.equal((await off.lookupByBarcode('0000000000000')).status, 0);
   // An older app sends the field's old name: the same.
   const old = await off.searchByName('greek yogurt +countries_tags:"en:united-states"', { pageSize: 10 });
   assert.deepEqual(brandsOf(old), brandsOf(us));

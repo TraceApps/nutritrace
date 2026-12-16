@@ -7,7 +7,7 @@
  */
 import { logger } from '../logger.js';
 import { fetchChecked, readBody } from './ssrf-guard.js';
-import { isLocalOffEnabled, isLocalOffOnly, lookupByBarcode, searchByName } from './off-local.js';
+import { airGapEnv, isLocalOffEnabled, isLocalOffOnly, lookupByBarcode, searchByName } from './off-local.js';
 
 // Hosts the proxy answers JSON for. Nothing else is ever asked.
 export const API_ALLOWED = ['world.openfoodfacts.org', 'search.openfoodfacts.org', 'api.nal.usda.gov'];
@@ -98,13 +98,12 @@ export class ExternalApiError extends Error {
 }
 
 /**
- * Air-gapped: OFF_LOCAL_ONLY is set. Stricter than the proxy's test
- * (isLocalOffOnly also wants a working mirror): for the MCP tools the flag
- * alone means nothing leaves the server, even when the mirror is missing or
- * failed to open.
+ * Air-gapped: OFF_LOCAL_ONLY is set, the same test as the proxy's
+ * (isLocalOffOnly): the flag alone means nothing leaves the server, even
+ * when the mirror is missing or failed to open.
  */
 export function isAirGapped() {
-  return !!process.env.OFF_LOCAL_ONLY;
+  return airGapEnv();
 }
 
 /**

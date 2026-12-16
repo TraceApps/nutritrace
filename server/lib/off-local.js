@@ -60,7 +60,9 @@ const DEFAULT_DOWNLOAD_URL = 'https://huggingface.co/datasets/openfoodfacts/prod
 let _conn = null;            // DuckDB connection — created lazily on first use
 let _instance = null;        // DuckDB instance — kept so we can close + reopen on swap
 let _initPromise = null;     // single-flight init guard
-let _disabled = false;       // permanent kill switch after init failure
+let _disabled = false;       // kill switch after init failure (cleared by a refresh or a new file)
+let _openError = '';         // why the file failed to open, for Settings
+let _failedMtime = null;     // the file's mtime when it failed: a new file is tried again
 let _dbPath = null;          // resolved path for log messages
 
 // A DuckDB connection runs one statement at a time. Two at once, a search and
@@ -72,6 +74,11 @@ function _query(conn, sql, params) {
   _queue = run.catch(() => {});
   return run;
 }
+// Searches waiting their turn. Each one scans the whole file, so past this
+// many a search is turned away (the app asks Open Food Facts, or, air-gapped,
+// shows the search as failed) instead of every search waiting behind a flood.
+export const MAX_WAITING_SEARCHES = 64;
+let _searchesWaiting = 0;
 let _isParquet = false;      // true when the mirror is the HF Parquet shape;
                              // controls which SQL + which JS adapter run
 // #186 — set when the parquet mirror carries the OFF popularity_key
@@ -101,11 +108,31 @@ let _refreshLastError = '';
 let _refreshPromise = null;
 
 export function isLocalOffEnabled() {
-  return !!process.env.OFF_LOCAL_DB && !_disabled;
+  return !!process.env.OFF_LOCAL_DB && (!_disabled || _failedFileReplaced());
 }
 
+/** The file that failed to open has been replaced (by hand, or copied over),
+ *  so it is worth opening again. */
+function _failedFileReplaced() {
+  let mtime = null;
+  try { mtime = fs.statSync(process.env.OFF_LOCAL_DB || '').mtimeMs; } catch { /* gone */ }
+  return mtime != null && mtime !== _failedMtime;
+}
+
+/** OFF_LOCAL_ONLY as set: `1`, `true`, `yes` or anything else but empty,
+ *  `0`, `false`, `no` and `off` (any case) means air-gap. */
+export function airGapEnv() {
+  const v = String(process.env.OFF_LOCAL_ONLY ?? '').trim();
+  return !/^(?:|0|false|no|off)$/i.test(v);
+}
+
+/** Air-gap: OFF_LOCAL_ONLY is on. Read from that setting alone, not from
+ *  whether the mirror is set up or opened: a mirror that fails to open (a bad
+ *  file, a missing DuckDB binding) or an OFF_LOCAL_DB lost on the way into
+ *  the container must not quietly send lookups to the public service on an
+ *  air-gapped server. */
 export function isLocalOffOnly() {
-  return !!process.env.OFF_LOCAL_DB && !!process.env.OFF_LOCAL_ONLY && !_disabled;
+  return airGapEnv();
 }
 
 export function getDbPath() {
@@ -145,7 +172,7 @@ export function getDownloadUrl() {
  *  refresh progress). */
 export function getStatus() {
   const enabled = !!process.env.OFF_LOCAL_DB;
-  const only    = !!process.env.OFF_LOCAL_ONLY;
+  const only    = isLocalOffOnly();
   const p       = getDbPath();
   let size_bytes = null;
   let mtime_ms   = null;
@@ -162,8 +189,10 @@ export function getStatus() {
     enabled,
     only,
     disabled: _disabled,
+    // Why the file failed to open; empty while it opens (or isn't there yet).
+    open_error: _disabled ? _openError : '',
     db_path: p,
-    download_url: getDownloadUrl(),
+    download_url: redactUrl(getDownloadUrl()),
     // The countries the mirror file holds (null: every country), and the
     // ones OFF_LOCAL_COUNTRIES asks for, which a refresh brings it to.
     regional_countries: _heldCountries(p),
@@ -185,7 +214,14 @@ export function getStatus() {
 
 async function _init() {
   if (_conn) return _conn;
-  if (_disabled) return null;
+  if (_disabled) {
+    // A file swapped in by hand (or copied over a bad one) is tried again;
+    // the same file that failed is not, until a refresh replaces it.
+    if (!_failedFileReplaced()) return null;
+    _disabled = false;
+    _openError = '';
+    _initPromise = null;
+  }
   if (_initPromise) return _initPromise;
   _initPromise = (async () => {
     _dbPath = process.env.OFF_LOCAL_DB;
@@ -241,11 +277,18 @@ async function _init() {
         const type = String(probe.getRowObjects()[0]?.data_type || '');
         _countriesKind = !type ? null : /\[\]$|^LIST/i.test(type) ? 'list' : /CHAR|TEXT|STRING/i.test(type) ? 'text' : null;
       } catch { _countriesKind = null; }
-      logger.info(`[off-local] ready: mirror at ${_dbPath} (${_isParquet ? 'parquet via in-memory view' : 'native duckdb'})${_hasPopularityKey ? ', popularity_key present' : ''}${_countriesKind ? ', countries_tags present' : ', no countries_tags (Search Country not applied)'}${process.env.OFF_LOCAL_ONLY ? ' (air-gap mode, remote disabled)' : ''}`);
+      logger.info(`[off-local] ready: mirror at ${_dbPath} (${_isParquet ? 'parquet via in-memory view' : 'native duckdb'})${_hasPopularityKey ? ', popularity_key present' : ''}${_countriesKind ? ', countries_tags present' : ', no countries_tags (Search Country not applied)'}${isLocalOffOnly() ? ' (air-gap mode, remote disabled)' : ''}`);
       return _conn;
     } catch (e) {
       _disabled = true;
-      logger.warn(`[off-local] init failed (${e.message}); falling back to remote OFF API for this process. Fix OFF_LOCAL_DB or restart to retry.`);
+      _openError = String(e.message || e).slice(0, 300);
+      try { _failedMtime = fs.statSync(_dbPath).mtimeMs; } catch { _failedMtime = null; }
+      try { _conn?.closeSync?.(); } catch {}
+      try { _instance?.closeSync?.(); } catch {}
+      _conn = null;
+      _instance = null;
+      _initPromise = null;
+      logger.warn(`[off-local] can't open the mirror at ${_dbPath} (${_openError}); ${isLocalOffOnly() ? 'air-gapped, so food lookups fail' : 'using the public Open Food Facts'} until a refresh or a new file replaces it.`);
       return null;
     }
   })();
@@ -270,6 +313,8 @@ async function _closeConnection() {
   _instance = null;
   _initPromise = null;
   _disabled = false;             // clear the kill switch — fresh file may work
+  _openError = '';
+  _failedMtime = null;
 }
 
 /** Force the next lookup to re-open the DuckDB file. Called after an atomic
@@ -307,6 +352,14 @@ export async function lookupByBarcode(code) {
         ['0' + safeCode]
       )).getRowObjects();
     }
+    // And the other way: an app that pads every UPC-A to 13 digits (as
+    // CookTrace's scanner does) still finds an older entry stored with 12.
+    if (!rows.length && /^0\d{12}$/.test(safeCode)) {
+      rows = (await _query(conn,
+        `SELECT * FROM products WHERE code = $1 LIMIT 1`,
+        [safeCode.slice(1)]
+      )).getRowObjects();
+    }
 
     if (!rows.length) {
       return { status: 0, status_verbose: 'product not found', code: safeCode };
@@ -324,9 +377,21 @@ export async function lookupByBarcode(code) {
 }
 
 /** Search by free-text against product_name + brands. */
+// The most a search answers at once, and the deepest page. The proxy passes
+// page and page_size from the request (anyone who can reach it, in
+// CookTrace before sign-in), so an unbounded size could load the whole file.
+export const MAX_PAGE_SIZE = 100;
+export const MAX_PAGE = 100;
+export const MAX_QUERY_WORDS = 8;
+
 export async function searchByName(query, { page = 1, pageSize = 20 } = {}) {
   const conn = await _init();
   if (!conn) return null;
+  pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, Math.floor(Number(pageSize)) || 20));
+  page = Math.max(1, Math.floor(Number(page)) || 1);
+  // Past the last page there is nothing more, rather than the last page
+  // again, so a list that keeps loading stops.
+  if (page > MAX_PAGE) return { hits: [], count: 0, page, page_size: pageSize };
   // The frontend now builds Lucene-syntax queries for search-a-licious
   // ('foo bar +countries:"en:norway"' + backslash-escapes on reserved
   // chars like `+ - ! ( ) { } [ ] ^ " ~ * ? : \ / && ||`). The local mirror
@@ -370,11 +435,13 @@ export async function searchByName(query, { page = 1, pageSize = 20 } = {}) {
   // strip_accents() drops combining marks only, so the needle is folded the
   // same way (stripAccents, not foldText).
   const _escLikeFolded = t => stripAccents(t).replace(/[%_]/g, c => '\\' + c);
-  const words = q.split(/\s+/).filter(Boolean);
+  // A name is a few words; a query of hundreds only makes the scan slower.
+  const words = q.split(/\s+/).filter(Boolean).slice(0, MAX_QUERY_WORDS).map(w => w.slice(0, 64));
   const toks = words.map(t => `%${_escLike(t)}%`);
   const toksFolded = words.map(t => `%${_escLikeFolded(t)}%`);
-  const startPattern = `${_escLike(q)}%`;
-  const startPatternFolded = `${_escLikeFolded(q)}%`;
+  const phrase = words.join(' ');
+  const startPattern = `${_escLike(phrase)}%`;
+  const startPatternFolded = `${_escLikeFolded(phrase)}%`;
   const offset = Math.max(0, (page - 1) * pageSize);
   try {
     // Two SQL shapes — Parquet's product_name is LIST<{lang,text}> so we
@@ -467,13 +534,19 @@ export async function searchByName(query, { page = 1, pageSize = 20 } = {}) {
     const countSqlFor = (folded) => _isParquet
       ? `SELECT COUNT(*) AS n FROM products WHERE ${tokWhereParquetFor(folded)}${countryWhere}`
       : `SELECT COUNT(*) AS n FROM products WHERE ${tokWhereLegacyFor(folded)}${countryWhere}`;
-    const _read = (folded) => {
+    const _read = async (folded) => {
       const pats = folded ? toksFolded : toks;
       const start = folded ? startPatternFolded : startPattern;
-      return Promise.all([
-        _query(conn, sqlFor(folded),      [...pats, start, pageSize, offset]),
-        _query(conn, countSqlFor(folded), [...pats]),
-      ]);
+      if (_searchesWaiting >= MAX_WAITING_SEARCHES) throw new Error(`${_searchesWaiting} searches already waiting; turned away`);
+      _searchesWaiting++;
+      try {
+        return await Promise.all([
+          _query(conn, sqlFor(folded),      [...pats, start, pageSize, offset]),
+          _query(conn, countSqlFor(folded), [...pats]),
+        ]);
+      } finally {
+        _searchesWaiting--;
+      }
     };
     let [reader, countReader] = await _read(false);
     let rows = reader.getRowObjects();
@@ -489,7 +562,10 @@ export async function searchByName(query, { page = 1, pageSize = 20 } = {}) {
       total = Number(countReader.getRowObjects()[0]?.n ?? rows.length);
     }
     return {
-      hits: rows.map(_toOffProduct),
+      // The search's own relevance, as the public search sends it (_score):
+      // a name that starts with the query beats one that only contains it,
+      // and the app's quality and own-barcode order applies within each.
+      hits: rows.map(r => ({ ..._toOffProduct(r), _score: Number(r._rank) === 0 ? 2 : 1 })),
       count: total,
       page,
       page_size: pageSize,
@@ -713,7 +789,10 @@ async function _keepCountries(filePath, countries) {
 /** Called once at server startup. Kicks an initial download in the background
  *  if the feature is enabled and the file is missing. Never blocks startup. */
 export function primeFromStartup() {
-  if (!process.env.OFF_LOCAL_DB) return;
+  if (!process.env.OFF_LOCAL_DB) {
+    if (airGapEnv()) logger.warn('[off-local] OFF_LOCAL_ONLY is on without OFF_LOCAL_DB: nothing is asked of Open Food Facts or USDA, so food lookups fail until a mirror is set up');
+    return;
+  }
   const p = process.env.OFF_LOCAL_DB;
   if (!fs.existsSync(p)) {
     logger.info(`[off-local] initial download — ${p} not present, fetching ${redactUrl(getDownloadUrl())}`);
@@ -818,6 +897,40 @@ function _toOffProduct(row) {
   // the whole search (.split / .trim on a Uint8Array throws and the
   // client's .map(_mapOFFProduct) wraps the lot in [].
   const coerceList = v => Array.isArray(v) ? v.map(_coerceString).filter(Boolean) : [];
+  // Tag lists: under @duckdb/node-api ^1.4 a LIST arrives wrapped (#185),
+  // so unwrap before reading. Undefined when the file has no such column.
+  const tagsOf = k => {
+    const v = row[k];
+    if (v === undefined) return undefined;
+    const list = _asArray(v) || _maybeParseListString(v);
+    if (list) return coerceList(list);
+    // A text column ("en:france,en:united-states"), as older exports have.
+    const str = _coerceString(v);
+    return str ? str.split(',').map(t => t.trim()).filter(Boolean) : [];
+  };
+  // What the label says, for CookTrace's pantry (allergens, traces,
+  // NOVA, Nutri-Score, origin flag) and anyone else reading the full
+  // product: the same fields the live API returns.
+  const labelFields = () => {
+    const ing = row.ingredients_text;
+    const ingList = ing === undefined ? null : (_asArray(ing) || _maybeParseListString(ing));
+    const nova = row.nova_group == null ? NaN : Number(row.nova_group);
+    const grade = row.nutriscore_grade == null ? '' : _coerceString(row.nutriscore_grade);
+    return {
+      allergens_tags: tagsOf('allergens_tags'),
+      traces_tags: tagsOf('traces_tags'),
+      ingredients_tags: tagsOf('ingredients_tags'),
+      // Only entries with text: an all-empty list would otherwise spend the
+      // one-time warning _extractLocalized keeps for product names.
+      ingredients_text: ing === undefined ? undefined
+        : ingList ? _extractLocalized(ingList.filter(x => _coerceString(_readField(x, 'text')))) : _coerceString(ing),
+      origins_tags: tagsOf('origins_tags'),
+      manufacturing_places_tags: tagsOf('manufacturing_places_tags'),
+      countries_tags: tagsOf('countries_tags'),
+      nova_group: Number.isFinite(nova) ? nova : undefined,
+      nutriscore_grade: grade || undefined,
+    };
+  };
   // pnList resolves the LIST<STRUCT> from any of three shapes:
   //   1. Real Array — native parquet LIST → DuckDB Array
   //   2. Iterable list-like — older DuckDB Node API versions
@@ -842,9 +955,9 @@ function _toOffProduct(row) {
       code: _coerceString(row.code),
       product_name: _coerceString(name),
       brands: _coerceString(row.brands),
-      brands_tags: coerceList(row.brands_tags),
+      brands_tags: tagsOf('brands_tags') || [],
       categories: _coerceString(row.categories),
-      categories_tags: coerceList(row.categories_tags),
+      categories_tags: tagsOf('categories_tags') || [],
       ..._buildImageUrls(imgList || [], row.code, _coerceString(row.lang) || 'en'),
       serving_size: _coerceString(row.serving_size),
       serving_quantity: row.serving_quantity != null ? _coerceString(row.serving_quantity) : '',
@@ -858,6 +971,7 @@ function _toOffProduct(row) {
       // presence and absence; undefined here matches "column not in
       // this parquet".
       completeness: typeof row.completeness === 'number' ? row.completeness : undefined,
+      ...labelFields(),
     };
   }
   // Legacy native DuckDB shape (product_name is a plain string column)
@@ -866,9 +980,9 @@ function _toOffProduct(row) {
     code: _coerceString(row.code),
     product_name: _coerceString(row.product_name),
     brands: _coerceString(row.brands),
-    brands_tags: coerceList(row.brands_tags),
+    brands_tags: tagsOf('brands_tags') || [],
     categories: _coerceString(row.categories),
-    categories_tags: coerceList(row.categories_tags),
+    categories_tags: tagsOf('categories_tags') || [],
     image_url: _coerceString(row.image_url),
     image_small_url: _coerceString(row.image_small_url) || _coerceString(row.image_url),
     image_front_url: _coerceString(row.image_front_url) || _coerceString(row.image_url),
@@ -879,6 +993,7 @@ function _toOffProduct(row) {
     // Same #187 passthrough on the legacy .duckdb shape too — undefined
     // when the pre-rc.39 snapshot didn't carry the column.
     completeness: typeof row.completeness === 'number' ? row.completeness : undefined,
+    ...labelFields(),
   };
 }
 

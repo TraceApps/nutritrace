@@ -49,6 +49,9 @@
    *  Used by callers whose "in-flight" state isn't a connection test —
    *  e.g. the OFF mirror banner shows "Syncing" during a refresh. */
   export let testingLabel = '';
+  /** Heading override for the fail branch (default "Not connected"), for a
+   *  banner that isn't about a connection, e.g. the OFF mirror's file. */
+  export let failLabel = '';
   // The defaults, in the app's language.
   $: _okLabel = okLabel || $_('connection_status.connected');
   $: _retestLabel = retestLabel || $_('connection_status.test');
@@ -103,7 +106,7 @@
   <div class="status-pill fail">
     <div class="status-main">
       <span class="material-symbols-rounded">error</span>
-      <span>{error ? $_('connection_status.not_connected_error', { values: { error } }) : $_('connection_status.not_connected')}</span>
+      <span>{error ? $_('connection_status.not_connected_error', { values: { error } }) : failLabel || $_('connection_status.not_connected')}</span>
       <div class="status-actions">
         <slot name="action">
           {#if onRetest}

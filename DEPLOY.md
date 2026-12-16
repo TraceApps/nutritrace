@@ -263,28 +263,30 @@ Self-hosters on air-gapped networks, in strict-egress environments, or just want
 
 3. `docker compose up -d` to recreate the container.
 
-4. **NutriTrace handles the initial download automatically.** On startup, if `OFF_LOCAL_DB` is set and the file is missing, it pulls the full snapshot (~7-8 GB) from `OFF_LOCAL_URL` in the background. Lookups during the initial pull fall through to the public OFF API (or, in air-gap mode, return "not found") until the download completes. Watch the container logs for `[off-local] refresh complete` to confirm readiness, or open Settings → Connected Services → Open Food Facts; the banner shows live download progress.
+4. **NutriTrace handles the initial download automatically.** On startup, if `OFF_LOCAL_DB` is set and the file is missing, it pulls the full snapshot (~7-8 GB) from `OFF_LOCAL_URL` in the background. Lookups during the initial pull fall through to the public OFF API (or, in air-gap mode, fail) until the download completes. Watch the container logs for `[off-local] refresh complete` to confirm readiness, or open Settings > Food Sources > Open Food Facts; the banner shows live download progress.
 
 ### Search Country and regional mirrors
 
-Name search on the mirror keeps to each person's **Search Country** (Settings > Connected Services > Open Food Facts), or the instance default, as the public search does: the stock snapshot lists the countries each product is sold in (`countries_tags`). For the United States and Canada, among equally good matches the country's own packaging comes first, judged by the barcode's GS1 prefix, so a US search shows the US listing of a product before its European packaging tagged as also sold in the US. Other countries keep the usual order: where most shelf products are imported, a local barcode says little about what people buy, and GS1 itself says a prefix doesn't prove where a product is made or sold. A custom or legacy mirror file without `countries_tags` searches every country, and the app says the results are from every country.
+Name search on the mirror keeps to each person's **Search Country** (Settings > Food Sources > Open Food Facts), or the instance default, as the public search does: the stock snapshot lists the countries each product is sold in (`countries_tags`). For the United States and Canada, among equally good matches the country's own packaging comes first, judged by the barcode's GS1 prefix, so a US search shows the US listing of a product before its European packaging tagged as also sold in the US. Other countries keep the usual order: where most shelf products are imported, a local barcode says little about what people buy, and GS1 itself says a prefix doesn't prove where a product is made or sold. A custom or legacy mirror file without `countries_tags` searches every country, and the app says the results are from every country.
 
 `OFF_LOCAL_COUNTRIES` makes a **regional mirror**: each download keeps only the products sold in those countries, for example `OFF_LOCAL_COUNTRIES=United States` or `en:united-states,en:canada`. For one country the file shrinks from about 7-8 GB to well under 1 GB, and name searches and barcode lookups get much faster. Things to know:
 
 - A refresh needs room for the mirror you have, the full download and the filtered copy at the same time; the full download is removed once the filtered copy is made, and the old mirror once the new one is in place.
 - A name that matches no product (a misspelling) fails the refresh and keeps the mirror you had, rather than emptying it.
 - A barcode from another country isn't in a regional mirror. Normally that lookup falls through to the public Open Food Facts API; with `OFF_LOCAL_ONLY=1` it is not found.
-- Changing the countries takes effect at the next refresh (**Refresh Now** applies it right away). Settings > Connected Services > Open Food Facts shows the countries the mirror file holds now, and the ones waiting for the next refresh.
+- Changing the countries takes effect at the next refresh (**Refresh Now** applies it right away). Settings > Food Sources > Open Food Facts shows the countries the mirror file holds now, and the ones waiting for the next refresh.
 - A scheduled refresh that fails, for whatever reason, waits a day before the next try instead of re-downloading every hour. **Refresh Now** tries right away.
 - Filtering uses at most 2 GB of memory and spills the rest to a temporary folder beside the mirror. `OFF_LOCAL_FILTER_MEMORY` changes the cap (for example `1GB` on a small host).
 
 ### Refreshing the mirror
 
-The mirror refreshes itself on a schedule. Open Settings → Connected Services → Open Food Facts (admin only) and pick **Auto-Refresh**: `Off`, `Daily`, `Weekly` (default), or `Monthly`. Refreshes are full re-downloads (OFF does not publish a delta feed), so weekly is a sensible balance for most installs.
+The mirror refreshes itself on a schedule. Open Settings > Food Sources > Open Food Facts (admin only) and pick **Auto-Refresh**: `Off`, `Daily`, `Weekly` (default), or `Monthly`. Refreshes are full re-downloads (OFF does not publish a delta feed), so weekly is a sensible balance for most installs.
 
 You can also click **Refresh Now** in the same panel to force an immediate refresh, regardless of the schedule. Downloads stream to `<path>.new`, validate the DuckDB opens cleanly, then atomically swap into place. A failed mid-flight download never corrupts the running mirror — the previous snapshot keeps serving until the next attempt succeeds.
 
 **No container restart is needed.** The server closes its read-only connection during the swap and reopens against the new file in milliseconds.
+
+If the mirror file won't open (a damaged download, say), **Settings > Food Sources > Open Food Facts** says so with the reason, and **Retry** downloads a fresh copy. Copying a good file over it works too. Neither needs a restart.
 
 Prefer the command line? You can still drop a fresh file in place manually:
 
@@ -302,7 +304,7 @@ docker compose restart
   2. The mirror returns a clean "not found" for a barcode lookup. Auto-heals false negatives from a stale mirror without you noticing.
   3. A name search against the mirror returns zero hits.
   Products that ARE in the mirror return instantly from local without a network round-trip.
-- **`OFF_LOCAL_DB` set, `OFF_LOCAL_ONLY=1`**: true air-gap mode. The mirror is treated as authoritative; the public OFF API is never contacted for reads. Misses return "product not found". OFF account uploads (contributions) are also refused client-side in this mode, with a clear toast, so an air-gapped admin's users can't accidentally leak data outbound by hitting the upload button.
+- **`OFF_LOCAL_DB` set, `OFF_LOCAL_ONLY=1`** (or `true`; empty, `0`, `false`, `no` or `off` is off): true air-gap mode. The mirror is treated as authoritative; the public OFF API is never contacted for reads, including while the mirror is downloading or if it can't be opened, and even if `OFF_LOCAL_DB` is missing (the log warns at startup). USDA lookups are refused the same way. Product photos still load from `images.openfoodfacts.org`; block it at your firewall if nothing may leave. Misses return "product not found". Sharing products to Open Food Facts is also refused in this mode, by the app and the server, so an air-gapped admin's users can't accidentally leak data outbound by hitting the upload button.
 - **`OFF_LOCAL_DB` unset**: original behavior; always hit the public OFF API.
 
 ### Notes for Android users
@@ -311,13 +313,13 @@ The native Android client normally calls `api.openfoodfacts.org` directly (bypas
 
 ### Backups
 
-The mirror file is **deliberately excluded from NutriTrace's full-backup ZIPs**. It's a ~4 GB reproducible snapshot of public OFF data; bundling it would balloon backups for no real benefit. Backups continue to contain only your SQLite database (foods, meals, diary, settings, etc.) and your uploaded photos. Your chosen Auto-Refresh interval is preserved (it's a tiny `app_config` row), so after restoring on a fresh install the schedule comes back automatically; the next refresh cycle (or a manual Refresh Now) re-populates the mirror file itself.
+The mirror file is **deliberately excluded from NutriTrace's full-backup ZIPs**. It's a reproducible snapshot of 7-8 GB (much less for a regional mirror) of public OFF data; bundling it would balloon backups for no real benefit. Keep it outside the uploads folder, which backups include. Backups continue to contain only your SQLite database (foods, meals, diary, settings, etc.) and your uploaded photos. Your chosen Auto-Refresh interval is preserved (it's a tiny `app_config` row), so after restoring on a fresh install the schedule comes back automatically; the next refresh cycle (or a manual Refresh Now) re-populates the mirror file itself.
 
 If you want a mirror snapshot in your own off-site storage, copy the `off.parquet` (or legacy `off.duckdb`) host file directly with whatever tool you already use (rsync, restic, borg, etc.) — separate from NutriTrace's backup flow.
 
 ### Caveats
 
-- Only the public OFF read endpoints are proxied (barcode lookup `/api/v0/product/<code>.json` and name search `https://search.openfoodfacts.org/search`). Product **contributions** (write-back) go to the public OFF API directly when air-gap mode is off; in air-gap mode (`OFF_LOCAL_ONLY=1`) the upload button is disabled. You cannot contribute to a local mirror file itself; the mirror is read-only and updates only via refresh.
+- Only the public OFF read endpoints are proxied (barcode lookup `/api/v0/product/<code>.json` and name search `https://search.openfoodfacts.org/search`). Product **contributions** (write-back) go to the public OFF API directly when air-gap mode is off; in air-gap mode (`OFF_LOCAL_ONLY=1`) sharing is refused with a message. You cannot contribute to a local mirror file itself; the mirror is read-only and updates only via refresh.
 - The mirror's search is a `LIKE` substring match against `product_name` + `brands`, ranked by whether the term appears at the start of the name. It's not a full-text index, so fuzzy and multi-word matching is less generous than the public OFF search. For air-gap use cases this is usually acceptable; for parity with the public search you'd need to build FTS5 indexes after download (out of scope for v1).
 - DuckDB's schema isn't versioned; if OFF rotates field names in their dump, lookups may return empty `nutriments` until the local DB layer is updated. Watch the server logs for `[off-local]` warnings.
 
