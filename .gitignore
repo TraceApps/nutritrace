@@ -48,3 +48,11 @@ android/keystore.properties
 
 # Two-step sign-in key, next to the database (#222)
 two-step.key
+
+# Editor swap files, local notes, linked node_modules
+*.kate-swp
+*~
+CLAUDE.md
+FUTURE.md
+.claude/
+node_modules
