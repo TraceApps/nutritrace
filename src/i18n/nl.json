@@ -1,1 +1,32 @@
-{}
+{
+  "trace": {
+    "setup": {
+      "api_key_desc": "Voeg hier je AI API sleutel in Bij <strong>instellingen → AI Assistent</strong> om een chat te starten.",
+      "supported_providers": "Ondersteunt Anthropic Claude, OpenAI, and Google Gemini.",
+      "open_settings": "open instellingen"
+    }
+  },
+  "goals_page": {
+    "adaptive": {
+      "help_button": "hoe het werkt",
+      "confidence": "Zekerheidt",
+      "help_headline": "Hoe het werkt.",
+      "help_intro": "Adaptive TDEE leerd je dagelijkse energie verbuik, op basis van je gewicht trends van de afgelopen 35 dagen,gepaard met hoeveel daadwerkelijk je gegeten had. de som:",
+      "help_best_intro": "Voor de beste resultaten:",
+      "help_best_weigh": "<strong>weeg jezelf met regelmaat</strong>-dit dagelijks doen is het beste,elk andere dag is ook goed. sparse gewichten zijn geintepolerd."
+    }
+  },
+  "foods": {
+    "usda_key_refused": "USDA heefd de API sleutel geweigerd die opgeslage is Bij Instellingen >Verbonden diensten.",
+    "off_country_dropped": "Open food facts kon niet de resultaate niet filteren bij jouw gekozen land, dus deze resultaaten zijn afkomstig van ieder land.",
+    "looking_up_barcode": "Zoek een Barcode op",
+    "detail": {
+      "edit": "Edit",
+      "add_to_diary": "Voeg toe aan dagboek",
+      "add_to_diary_aria": "Voeg toe aan dagboek",
+      "add_to_which_meal": "Voeg toe aan welke maaltijdt?",
+      "added_to": "Toegevoegd aan {meal}",
+      "delete_aria": "Verwijder eten"
+    }
+  }
+}
