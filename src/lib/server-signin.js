@@ -12,11 +12,12 @@
  */
 import { get, writable } from 'svelte/store';
 import { _ } from 'svelte-i18n';
-import { healthNeedsSetup } from './platform.js';
+import { healthNeedsSetup, setServerUrl, setAuthToken, setNativeMode } from './platform.js';
 import { twoStepChallenge } from './two-step.js';
 
 const WEB_PAGE = "Something other than NutriTrace answered with a web page: often a sign-in proxy (Authentik, Authelia, Cloudflare Access), or this isn't your server's address. Let the app reach /api on your server.";
 const OPTIONS_FAILED = "Couldn't load this server's sign-in options. Retry, or sign in with your password if the server allows it.";
+const CORS = "Your server answered, but the app can't read its answers: usually a reverse proxy in front of it removed the headers the app needs (CORS). Let the proxy pass NutriTrace's Access-Control-Allow-Origin header, or allow https://app.nutritrace.local in its CORS settings.";
 
 /** A translated string, or the English one when i18n isn't loaded. */
 function _say(key, english) {
@@ -105,12 +106,14 @@ export function statusError(status, data) {
 
 /**
  * Why the server couldn't be read, one word every screen turns into its line,
- * so a sign-in page says one reason: 'proxy' (something in front answered
+ * so a sign-in page says one reason: 'cors' (the app's pages can't read a
+ * server the phone reaches, notetrace#48), 'proxy' (something in front answered
  * with a page), 'server_error' (the server's own error), 'unreachable' (no
  * answer, too slow, or a gateway's error page), or 'options' (any other
  * reply that couldn't be read).
  */
 export function serverProblem(e) {
+  if (e?.cors) return 'cors';
   if (e?.webPage) return 'proxy';
   if (e?.serverError) return 'server_error';
   if (e?.unreachable || e instanceof TypeError || e?.name === 'TimeoutError' || e?.name === 'AbortError') return 'unreachable';
@@ -128,6 +131,51 @@ export async function checkServer(url) {
   if (healthNeedsSetup(res)) throw Object.assign(new Error('Server needs setup'), { code: 'needs_setup' });
   serverJson(res);
   if (!_ok(res)) throw _unreachable(res.status);
+}
+
+// ── What the app's own pages can read (TraceApps/notetrace#48) ─────────
+// Sign-in and the server checks above go through Android's HTTP stack,
+// where CORS doesn't apply; everything after goes through the WebView
+// (https://app.nutritrace.local), where it does. A reverse proxy that drops
+// the server's Access-Control-Allow-Origin (Cosmos Cloud's header hardening
+// does by default) lets sign-in through, then refuses every answer after
+// it: the app opened on the sign-in page again, or looked offline for good.
+
+/** The error for a server the app's pages can't read. */
+export function corsError() {
+  return Object.assign(new Error(_say('server_signin.cors', CORS)), { cors: true });
+}
+
+/**
+ * Whether the app's pages can read this server's answers: true, false (the
+ * request was refused, the CORS case), or null (no answer in time: can't
+ * tell). Asks /api/health as the app does, with credentials and a header
+ * that needs the browser's preflight, so a proxy that breaks either is
+ * caught. Only meaningful in the app, after its native request got through.
+ */
+export async function pagesCanRead(url, { waitMs = 5000, fetchImpl = globalThis.fetch } = {}) {
+  try {
+    await fetchImpl(`${url}/api/health`, {
+      credentials: 'include',
+      // Not a simple request, so the browser sends its preflight first; a
+      // header every server version allows (from TraceApps/notetrace#48).
+      headers: { 'Content-Type': 'application/json' },
+      // A WebView older than AbortSignal.timeout waits instead.
+      ...(typeof AbortSignal?.timeout === 'function' ? { signal: AbortSignal.timeout(waitMs) } : {}),
+    });
+    return true;
+  } catch (e) {
+    if (e?.name === 'TimeoutError' || e?.name === 'AbortError') return null;
+    return false;
+  }
+}
+
+/**
+ * The same check, as an error to throw: corsError() when the pages can't
+ * read a server whose native answer just came through.
+ */
+export async function checkPagesCanRead(url, opts) {
+  if (await pagesCanRead(url, opts) === false) throw corsError();
 }
 
 /**
@@ -155,9 +203,9 @@ export async function discoverSignIn(url) {
   };
 }
 
-/** What a sign-in options error says on screen: a web page as such, else that they couldn't be loaded. */
+/** What a sign-in options error says on screen: a web page or a proxy stripping CORS as such, else that they couldn't be loaded. */
 export function optionsErrorText(e) {
-  return e?.webPage ? e.message : _say('server_signin.options_failed', OPTIONS_FAILED);
+  return e?.webPage || e?.cors ? e.message : _say('server_signin.options_failed', OPTIONS_FAILED);
 }
 
 /**
@@ -363,4 +411,37 @@ export function keepSsoLogoutHint(hint) {
     if (hint?.providerId && hint?.idTokenHint) localStorage.setItem(LOGOUT_HINT, JSON.stringify(hint));
     else localStorage.removeItem(LOGOUT_HINT);
   } catch { /* storage unavailable */ }
+}
+
+/**
+ * Stop using this server: the app is local until a server is connected
+ * again in Settings > Server Connection, and what's on the phone becomes
+ * its own (lib/local-account.js). Disconnect there and "Use a different
+ * server" on the sign-in page (notetrace#48) both do this; the caller reloads.
+ */
+export async function leaveServer() {
+  setServerUrl(null);
+  setAuthToken(null);
+  setNativeMode('local');
+  // The cached account and its flags go too, so the local branch of
+  // loadAuthState runs cleanly after the reload.
+  try {
+    localStorage.removeItem('wl:userId');
+    localStorage.removeItem('nt:cachedUser');
+    localStorage.removeItem('nt:cachedUserMgmt');
+    localStorage.removeItem('nt:csrf');
+  } catch { /* storage unavailable */ }
+  keepSsoLogoutHint(null); // this server's SSO session isn't the next one's
+  // Open screens show disconnected before the reload.
+  try {
+    const { currentUser, userMgmtActive } = await import('../stores/auth.js');
+    currentUser.set(null);
+    userMgmtActive.set(false);
+  } catch { /* not loaded */ }
+  // The data on the phone is the phone's own now (local mode), and goes
+  // to whichever account it's connected to next.
+  try {
+    const { setLocalOwner } = await import('./local-account.js');
+    await setLocalOwner();
+  } catch {}
 }

@@ -1,7 +1,7 @@
 <script>
   import { _ } from 'svelte-i18n';
   import { setNativeMode, setServerUrl, setAuthToken, resolveAssetUrl, iconUrl, explainConnectError } from '../lib/platform.js';
-  import { checkServer, discoverSignIn, optionsErrorText, passwordSignIn, openSsoSignIn, keepSsoLogoutHint } from '../lib/server-signin.js';
+  import { checkServer, checkPagesCanRead, discoverSignIn, optionsErrorText, passwordSignIn, openSsoSignIn, keepSsoLogoutHint } from '../lib/server-signin.js';
   import { showError, showSuccess } from '../stores/toast.js';
   import { DB } from '../lib/db.js';
   import { serverAddressCheck, confirmPlainHttp } from '../lib/plain-http.js';
@@ -25,6 +25,7 @@
   let providers = [];            // OIDC providers array from /api/auth/status
   let passwordLoginEnabled = true;
   let optionsError = '';         // why the sign-in options couldn't be read (#36): said, with Retry
+  let corsProblem = '';          // the app's pages can't read this server (notetrace#48), shown under the address
   let username = '';
   let password = '';
   let showPw = false;
@@ -61,15 +62,20 @@
       confirmPlainHttp(url);
     }
     connecting = true;
+    corsProblem = '';
     try {
       // The server is there, set up, and is NutriTrace: a fresh install, or
       // a web page in its place (a sign-in proxy, #36), stops here and says so.
       await checkServer(url);
+      // The app's pages read the server too, after sign-in: a proxy that
+      // strips CORS is said here, before anyone signs in (notetrace#48).
+      await checkPagesCanRead(url);
       validatedUrl = url;
       await loadSignInOptions();
       step = 'server-auth';
     } catch (e) {
-      showError(explainConnectError(e, url, $_));
+      if (e?.cors) corsProblem = e.message;
+      else showError(explainConnectError(e, url, $_));
     } finally {
       connecting = false;
     }
@@ -164,6 +170,7 @@
 
   function backToChoose() {
     step = 'choose';
+    corsProblem = '';
     serverUrl = '';
     validatedUrl = '';
     providers = [];
@@ -217,11 +224,19 @@
             type="url"
             placeholder={$_('native_setup.server_url_placeholder')}
             bind:value={serverUrl}
+            on:input={() => corsProblem = ''}
             autocapitalize="off"
             autocorrect="off"
           />
           <p class="form-hint">{$_('native_setup.server_url_hint')}</p>
         </div>
+
+        {#if corsProblem}
+          <div class="no-auth-warning" role="alert">
+            <span class="material-symbols-rounded">warning</span>
+            <div>{corsProblem}</div>
+          </div>
+        {/if}
 
         <div class="setup-form-actions">
           <button class="btn btn-ghost" on:click={backToChoose} disabled={connecting}>

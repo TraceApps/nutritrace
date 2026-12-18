@@ -10,10 +10,9 @@
     setAuthToken, getAuthToken, apiUrl, explainConnectError, resolveAssetUrl,
   } from '../../lib/platform.js';
   import {
-    checkServer, discoverSignIn, passwordSignIn, accountFor, openSsoSignIn, createSignInOptions,
-    rememberSsoConnect, forgetSsoConnect, ssoConnectResult, keepSsoLogoutHint,
+    checkServer, checkPagesCanRead, discoverSignIn, passwordSignIn, accountFor, openSsoSignIn, createSignInOptions,
+    rememberSsoConnect, forgetSsoConnect, ssoConnectResult, keepSsoLogoutHint, leaveServer,
   } from '../../lib/server-signin.js';
-  import { currentUser, userMgmtActive } from '../../stores/auth.js';
   import { showSuccess, showError } from '../../stores/toast.js';
   import { serverAddressCheck, confirmPlainHttp } from '../../lib/plain-http.js';
   import { classifyServerAddress } from '../../lib/local-address.js';
@@ -93,9 +92,15 @@
   // address before its warning (#194): while typing it isn't looked up.
   //   optionsState: '' (no address yet) | 'checking' | 'ok' | 'failed'
   const _lookupAllowed = (url) => !isNative || ['https', 'confirmed'].includes(serverAddressCheck(url));
-  const signInOptions = createSignInOptions({
-    discover: (url) => _lookupAllowed(url) ? discoverSignIn(url) : Promise.reject(new Error('not asked yet')),
-  });
+  // The app's pages must read the server too (notetrace#48): a proxy that
+  // strips CORS is said with the options, before anyone signs in.
+  async function _discover(url) {
+    if (!_lookupAllowed(url)) throw new Error('not asked yet');
+    const found = await discoverSignIn(url);
+    await checkPagesCanRead(url);
+    return found;
+  }
+  const signInOptions = createSignInOptions({ discover: _discover });
   let ssoProviders = [], passwordEnabled = true, optionsState = '', optionsError = '';
   $: ({ state: optionsState, providers: ssoProviders, passwordLoginEnabled: passwordEnabled, error: optionsError } = $signInOptions);
   let _pendingLogoutHint = null;   // signed in by SSO: lets Log Out end the IdP session too
@@ -161,6 +166,7 @@
     serverConnecting = true;
     try {
       await checkServer(url);
+      await checkPagesCanRead(url); // a proxy that strips CORS (notetrace#48)
       const loginData = await passwordSignIn(url, serverUsername.trim(), serverPassword);
       _pendingLogoutHint = null;
       forgetSsoConnect(); // an SSO sign-in left open in the browser is over
@@ -187,11 +193,12 @@
     serverConnecting = true;
     try {
       await checkServer(url);
+      await checkPagesCanRead(url); // a proxy that strips CORS (notetrace#48)
       rememberSsoConnect(url);
       await openSsoSignIn(url, providerId);
     } catch (e) {
       forgetSsoConnect();
-      showError(e?.code || e?.webPage || e?.unreachable ? explainConnectError(e, url, $_) : $_('native_setup.errors.browser_open_failed'));
+      showError(e?.code || e?.webPage || e?.unreachable || e?.cors ? explainConnectError(e, url, $_) : $_('native_setup.errors.browser_open_failed'));
     } finally {
       serverConnecting = false;
     }
@@ -325,32 +332,9 @@
   }
 
   async function disconnectServer() {
-    // Clear server-mode infrastructure
-    setServerUrl(null);
-    setAuthToken(null);
-    setNativeMode('local');
-
-    // Clear cached auth state so loadAuthState's local branch runs cleanly
-    // after the reload. Without this, the cached user + userMgmtActive flag
-    // survives in localStorage and the UI keeps showing Sign Out / connected
-    // state even though no server is reachable.
-    localStorage.removeItem('wl:userId');
-    localStorage.removeItem('nt:cachedUser');
-    localStorage.removeItem('nt:cachedUserMgmt');
-    localStorage.removeItem('nt:csrf');
-    keepSsoLogoutHint(null); // this server's SSO session isn't the next one's
-
-    // Reset Svelte stores immediately so any open Settings panels
-    // re-render to the disconnected state before the reload kicks in.
-    currentUser.set(null);
-    userMgmtActive.set(false);
-
-    // The data on the phone is the phone's own now (local mode), and goes
-    // to whichever account it's connected to next.
-    try {
-      const { setLocalOwner } = await import('../../lib/local-account.js');
-      await setLocalOwner();
-    } catch {}
+    // Back to local mode, the cached account and stores cleared, and what's
+    // on the phone its own from now on (lib/server-signin.js).
+    await leaveServer();
 
     // Local UI state
     serverMode = 'local';

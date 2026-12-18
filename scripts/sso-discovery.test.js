@@ -179,7 +179,10 @@ test('4. the IdP logout hint is kept only for a finished SSO connect; a password
   assert.match(sc, /keepSsoLogoutHint\(_pendingLogoutHint\);\s*_pendingLogoutHint = null;\s*setServerUrl\(_pendingServerUrl\);/, 'saved when the connect is done');
   assert.match(sc, /const user = await accountFor\(url, token\);\s*_pendingLogoutHint = idTokenHint && providerId \? \{ providerId, idTokenHint \} : null;/, 'only after the account is known');
   assert.match(sc, /function cancelMerge\(\) \{\s*mergeStep = null;\s*_pendingLogoutHint = null;/);
-  assert.match(sc.slice(sc.indexOf('async function disconnectServer')), /keepSsoLogoutHint\(null\);/);
+  // Disconnect (and the sign-in page's "Use a different server", notetrace#48) leave through leaveServer().
+  assert.match(sc.slice(sc.indexOf('async function disconnectServer')), /await leaveServer\(\);/);
+  const lib = read('../src/lib/server-signin.js');
+  assert.match(lib.slice(lib.indexOf('export async function leaveServer')), /keepSsoLogoutHint\(null\);/);
   assert.match(sc, /passwordSignIn\(url, serverUsername\.trim\(\), serverPassword\);\s*_pendingLogoutHint = null;/);
   // The app's own SSO sign-in keeps it as before, and no longer before the hand-off.
   assert.match(read('../src/App.svelte'), /\} else if \(routed\.to === 'app'\) \{[\s\S]{0,500}keepSsoLogoutHint\(\{ providerId: routed\.providerId, idTokenHint: routed\.idTokenHint \}\);/);
@@ -218,7 +221,8 @@ test('6. Settings options: typing clears them at once, an old answer is dropped,
 
   const sc = read('../src/routes/settings/ServerConnection.svelte');
   assert.match(sc, /on:input=\{\(\) => signInOptions\.typed\(serverUrlInput\)\} on:blur=\{addressLeft\}/);
-  assert.match(sc, /discover: \(url\) => _lookupAllowed\(url\) \? discoverSignIn\(url\) : Promise\.reject/, 'nothing goes to a plain-http address before its warning (#194)');
+  assert.match(sc, /async function _discover\(url\) \{\s*if \(!_lookupAllowed\(url\)\) throw new Error\('not asked yet'\);\s*const found = await discoverSignIn\(url\);/, 'nothing goes to a plain-http address before its warning (#194)');
+  assert.match(sc, /createSignInOptions\(\{ discover: _discover \}\)/);
   assert.match(sc, /async function connectWithSso\(providerId\) \{[\s\S]*?if \(serverConnecting\) return;[\s\S]*?serverConnecting = true;[\s\S]*?rememberSsoConnect\(url\);\s*await openSsoSignIn\(url, providerId\);/, 'one browser at a time');
   assert.match(sc, /\{#each ssoProviders as p \(p\.id\)\}[\s\S]*?disabled=\{serverConnecting\}/);
   assert.match(read('../src/routes/Login.svelte'), /if \(ssoOpening\) return;/);
@@ -327,7 +331,7 @@ test('options that couldn\'t be loaded throw, for the screen to say with Retry',
 test('wiring: every connect screen uses the shared discovery and says what it couldn\'t load', () => {
   const setup = read('../src/routes/NativeSetup.svelte');
   assert.doesNotMatch(setup, /catch \{ \/\* leave defaults/, 'no silent password-only fallback');
-  assert.match(setup, /await checkServer\(url\);\s*validatedUrl = url;\s*await loadSignInOptions\(\);/);
+  assert.match(setup, /await checkServer\(url\);[^]*?await checkPagesCanRead\(url\);\s*validatedUrl = url;\s*await loadSignInOptions\(\);/);
   assert.match(setup, /optionsError = optionsErrorText\(e\);/);
   assert.match(setup, /\{#if optionsError\}[\s\S]*?\{optionsError\}[\s\S]*?on:click=\{retryOptions\}/);
   assert.match(setup, /await passwordSignIn\(validatedUrl, username\.trim\(\), password\);\s*passwordSignedIn\(loginData\);/);
@@ -337,7 +341,7 @@ test('wiring: every connect screen uses the shared discovery and says what it co
   const sc = read('../src/routes/settings/ServerConnection.svelte');
   assert.match(sc, /\{:else if optionsState === 'failed'\}[\s\S]*?\{optionsError\}[\s\S]*?signInOptions\.retry\(\)/);
   assert.match(sc, /\{#if passwordEnabled\}/, 'a server with password sign-in off shows no password form');
-  assert.match(sc, /await checkServer\(url\);\s*const loginData = await passwordSignIn/);
+  assert.match(sc, /await checkServer\(url\);\s*await checkPagesCanRead\(url\);[^\n]*\n\s*const loginData = await passwordSignIn/);
   assert.match(sc, /await _afterSignIn\(url, \{ token: loginData\.token, user: loginData\.user \}\);/, 'password');
   assert.match(sc, /await _afterSignIn\(url, \{ token, user \}\);/, 'single sign-on: the same steps after');
   assert.match(sc, /onDestroy\(ssoConnectResult\.subscribe\(\(r\) => \{\s*if \(!r\) return;\s*ssoConnectResult\.set\(null\);\s*_finishSso\(r\);/);
