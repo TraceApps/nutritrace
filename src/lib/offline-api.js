@@ -548,7 +548,7 @@ export async function queueGoalHistory(effectiveDate, snapshot, { changedAt, fie
 // deleted) waits as long as it takes. Whole lists (every food, meal, diary
 // day, fast, activity) get longer, for a small server with years of logging.
 // A change that is sent waits as long as it takes.
-const _SLOW_READS = /^\/api\/(proxy|wellness|ai(?!\/history)|updates|mealie|cooktrace|off|off-local|nutrition-import|data|full-backup|coaching|goals|auth\/users\/\d+\/data-counts)(\/|\?|$)/;
+const _SLOW_READS = /^\/api\/(proxy|wellness|ai(?!\/history)|updates|mealie|cooktrace|off|off-local|extra-food-dbs|nutrition-import|data|full-backup|coaching|goals|auth\/users\/\d+\/data-counts)(\/|\?|$)/;
 const _HEAVY_READS = /^\/api\/(foods|meals|diary|fasts|activity)(\?|$)/;
 /** How long a request may wait for the server, or null to wait as long as it takes. */
 export function offlineDeadlineMs(method, path) {

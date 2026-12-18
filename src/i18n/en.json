@@ -288,6 +288,23 @@
         "interval_error": "Couldn't change Auto-Refresh",
         "odbl_note": "Open Food Facts data is licensed under the {license}. If you serve other people from this instance, share-alike obligations apply to you. See {licenses} for details.",
         "odbl_license": "Open Database License (ODbL)"
+      },
+      "extra_dbs": {
+        "header": "Extra Food Databases",
+        "status_label": "Local Databases",
+        "badge_count": "{ready}/{total} active",
+        "dir_missing": "Configured folder does not exist on the server.",
+        "empty_dir": "No .parquet files found in the configured folder.",
+        "all_failed": "None of the .parquet files in the folder could be opened.",
+        "some_failed": "{ready, plural, one {# database ready} other {# databases ready}} · {failed, plural, one {# file failed to open} other {# files failed to open}}",
+        "ready_summary": "{count, plural, one {# database ready alongside Open Food Facts} other {# databases ready alongside Open Food Facts}}",
+        "scanning_short": "Scanning",
+        "rescan": "Rescan",
+        "folder": "Folder",
+        "file_error": "Could not open file: {error}",
+        "state_ready": "Ready",
+        "state_error": "Error",
+        "host_note": "Drop OFF-schema .parquet files (such as CIQUAL or FRIDA) into this folder to search and scan them automatically alongside Open Food Facts. Replace or delete a file on disk to update or remove its source without restarting."
       }
     },
     "ai": {
