@@ -17,7 +17,7 @@
     }
   },
   "foods": {
-    "usda_key_refused": "USDA heefd de API sleutel geweigerd die opgeslage is Bij Instellingen >Verbonden diensten.",
+    "usda_key_refused": "USDA heefd de API sleutel geweigerd die opgeslagen is Bij Instellingen >Verbonden diensten.",
     "off_country_dropped": "Open food facts kon niet de resultaate niet filteren bij jouw gekozen land, dus deze resultaaten zijn afkomstig van ieder land.",
     "looking_up_barcode": "Zoek een Barcode op",
     "detail": {
@@ -26,7 +26,11 @@
       "add_to_diary_aria": "Voeg toe aan dagboek",
       "add_to_which_meal": "Voeg toe aan welke maaltijdt?",
       "added_to": "Toegevoegd aan {meal}",
-      "delete_aria": "Verwijder eten"
+      "delete_aria": "Verwijder eten",
+      "off_prepared_only": "open food facts voegd aleen dingend to \"als voorbereidt\" voor dit product. Tik edit aan om te,kieze/te zien of je het wil gebruiken",
+      "delete_confirm_title": "Verwijder dit type voedsel?",
+      "deleted": "Eten is Verwijdert",
+      "delete_meal_aria": "Verwijdert Eten"
     }
   }
 }
