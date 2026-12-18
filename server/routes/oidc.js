@@ -19,6 +19,7 @@ import {
 } from '../lib/oidc.js';
 import db from '../db.js';
 import { oidcReturnHash } from '../lib/oidc-return.js';
+import { rememberAppLink, recentAppLink, sendAppLinkPage } from '../lib/oidc-app-link.js';
 
 const router = Router();
 
@@ -150,7 +151,16 @@ async function handleCallback(req, res) {
   if (!state) return res.status(400).send('Missing state');
 
   const stored = consumeState(state);
-  if (!stored) return res.status(400).send('Invalid or expired state');
+  if (!stored) {
+    // The same callback again: a browser that didn't follow the redirect to
+    // the app loads it a second time (Brave, #364). Offer the link it was
+    // sent as a button instead of a dead end.
+    const again = recentAppLink(state);
+    if (again) return sendAppLinkPage(res, again, 'NutriTrace');
+    return res.status(400).send('Invalid or expired state');
+  }
+  // Back to the app, kept for that second load (lib/oidc-app-link.js).
+  const toApp = (link) => { rememberAppLink(state, link); return res.redirect(link); };
   const providerId = req.params.providerId ?? stored.providerId;
   if (Number(stored.providerId) !== Number(providerId)) {
     return res.status(400).send('State / provider mismatch');
@@ -182,7 +192,7 @@ async function handleCallback(req, res) {
     }
   } catch (e) {
     logger.warn(`[oidc] callback failed for provider ${provider.id}: ${e?.message || e}`);
-    if (stored.mobile) return res.redirect(`nutritrace://oidc-callback/?error=callback_failed`);
+    if (stored.mobile) return toApp(`nutritrace://oidc-callback/?error=callback_failed`);
     return _redirectToLogin(res, stored.returnPath, 'callback_failed');
   }
 
@@ -195,17 +205,17 @@ async function handleCallback(req, res) {
     if (!bound) {
       logger.warn(`[oidc] link refused: finished in another browser than the one it started in (provider ${provider.id})`);
       const msg = encodeURIComponent('Linking has to finish in the browser it started in. Start it again from Profile, Linked Accounts.');
-      if (stored.mobile) return res.redirect(`nutritrace://oidc-callback/?error=${msg}`);
+      if (stored.mobile) return toApp(`nutritrace://oidc-callback/?error=${msg}`);
       return _redirectToLogin(res, stored.returnPath, msg);
     }
     try {
       linkUser(stored.linkUserId, provider.id, claims.sub, !!claims.email_verified);
     } catch (e) {
       const msg = encodeURIComponent(e?.message || 'link_failed');
-      if (stored.mobile) return res.redirect(`nutritrace://oidc-callback/?error=${msg}`);
+      if (stored.mobile) return toApp(`nutritrace://oidc-callback/?error=${msg}`);
       return _redirectToLogin(res, stored.returnPath, msg);
     }
-    if (stored.mobile) return res.redirect(`nutritrace://oidc-callback/?linked=1`);
+    if (stored.mobile) return toApp(`nutritrace://oidc-callback/?linked=1`);
     return _redirectToLogin(res, stored.returnPath, null, 'linked');
   }
 
@@ -215,7 +225,7 @@ async function handleCallback(req, res) {
   } catch (e) {
     logger.info(`[oidc] resolveUser rejected for sub=${claims.sub}: ${e.message}`);
     const msg = encodeURIComponent(e.message);
-    if (stored.mobile) return res.redirect(`nutritrace://oidc-callback/?error=${msg}`);
+    if (stored.mobile) return toApp(`nutritrace://oidc-callback/?error=${msg}`);
     return _redirectToLogin(res, stored.returnPath, msg);
   }
   applyAdminMapping(provider, result.user, claims);
@@ -248,14 +258,14 @@ async function handleCallback(req, res) {
         idTokenHint: tokenSet?.id_token,
         providerId: provider.id,
       });
-      return res.redirect(`nutritrace://oidc-callback/?code=${encodeURIComponent(code)}`);
+      return toApp(`nutritrace://oidc-callback/?code=${encodeURIComponent(code)}`);
     }
     // Older app builds (no app_challenge) still get the token in the link,
     // said in the log, unless OIDC_APP_LINK_TOKEN=off (lib/oidc.js).
     if (!appLinkTokenAllowed()) {
       logger.warn(`[oidc] refused an older NutriTrace app's single sign-on for ${result.user.username} (id ${result.user.id}): it takes the session in the sign-in link, and OIDC_APP_LINK_TOKEN is off`);
       const msg = encodeURIComponent('Update NutriTrace to sign in with single sign-on.');
-      return res.redirect(`nutritrace://oidc-callback/?error=${msg}`);
+      return toApp(`nutritrace://oidc-callback/?error=${msg}`);
     }
     logger.warn(`[oidc] an older NutriTrace app signed ${result.user.username} (id ${result.user.id}) in with the session in the sign-in link. Update the app; OIDC_APP_LINK_TOKEN=off refuses this.`);
     const token = signToken(result.user);
