@@ -943,6 +943,24 @@ function _toOffProduct(row) {
   const pnList = _asArray(row.product_name) || _maybeParseListString(row.product_name);
   const nutrList = _asArray(row.nutriments)  || _maybeParseListString(row.nutriments);
   const imgList  = _asArray(row.images)      || _maybeParseListString(row.images);
+  const _collectLocalizedFields = (list, prefix) => {
+    const out = {};
+    if (!Array.isArray(list)) return out;
+    for (const x of list) {
+      const lc = _coerceString(_readField(x, 'lang')
+        ?? _readField(x, 'language')
+        ?? _readField(x, 'language_code')).toLowerCase();
+      if (!/^[a-z]{2}$/.test(lc)) continue;
+      const text = _coerceString(_readField(x, 'text')
+        ?? _readField(x, 'value')
+        ?? _readField(x, 'name')).trim();
+      const key = `${prefix}_${lc}`;
+      if (text && out[key] === undefined) out[key] = text;
+    }
+    return out;
+  };
+  const langCode = _coerceString(row.lang) || undefined;
+  const nutritionDataPer = _coerceString(row.nutrition_data_per) || undefined;
   if (pnList || nutrList || imgList) {
     // Parquet shape: product_name is LIST<{lang, text}>, possibly via
     // string-parse fallback. At least one of the three columns resolved
@@ -954,6 +972,10 @@ function _toOffProduct(row) {
     return {
       code: _coerceString(row.code),
       product_name: _coerceString(name),
+      ..._collectLocalizedFields(pn, 'product_name'),
+      ..._collectLocalizedFields(generic, 'generic_name'),
+      ...(langCode ? { lang: langCode } : {}),
+      ...(nutritionDataPer ? { nutrition_data_per: nutritionDataPer } : {}),
       brands: _coerceString(row.brands),
       brands_tags: tagsOf('brands_tags') || [],
       categories: _coerceString(row.categories),
@@ -979,6 +1001,8 @@ function _toOffProduct(row) {
   return {
     code: _coerceString(row.code),
     product_name: _coerceString(row.product_name),
+    ...(langCode ? { lang: langCode } : {}),
+    ...(nutritionDataPer ? { nutrition_data_per: nutritionDataPer } : {}),
     brands: _coerceString(row.brands),
     brands_tags: tagsOf('brands_tags') || [],
     categories: _coerceString(row.categories),
@@ -1407,3 +1431,6 @@ function _pickNutrimentColumns(row) {
   }
   return out;
 }
+
+export { _toOffProduct as toOffProduct, _sniffParquet as sniffParquet };
+
