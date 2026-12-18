@@ -24,6 +24,9 @@ services:
       # by @duplaja). The file lives inside the mounted directory; set
       # OFF_LOCAL_DB to the in-container path of the file below.
       # - ${OFF_LOCAL_DB_HOST_PATH:-./off-mirror}:/data/off-mirror
+      # Optional — folder of extra OFF-schema .parquet food databases
+      # (e.g. CIQUAL, FRIDA). Mount read-only and set EXTRA_FOOD_DBS_DIR below.
+      # - ${EXTRA_FOOD_DBS_HOST_PATH:-./extra-dbs}:/data/extra-dbs:ro
     # Forward every variable from .env into the container. Without this, only
     # variables explicitly named in the `environment:` block below reach the
     # app, so .env settings like INSECURE_COOKIES were silently ignored (#41).
@@ -134,6 +137,8 @@ services:
       # - OFF_LOCAL_ONLY=${OFF_LOCAL_ONLY:-}                    # 1 = air-gap mode, never call remote OFF
       # - OFF_LOCAL_URL=${OFF_LOCAL_URL:-}                      # override download source (defaults to HF Parquet)
       # - OFF_LOCAL_COUNTRIES=${OFF_LOCAL_COUNTRIES:-}          # regional mirror, e.g. United States (keeps only those countries' products)
+      # Optional — folder of drop-in OFF-schema *.parquet food databases (#193).
+      # - EXTRA_FOOD_DBS_DIR=${EXTRA_FOOD_DBS_DIR:-}            # e.g. /data/extra-dbs
       # Any server env var may also be supplied via <NAME>_FILE, for example:
       # - SMTP_PASS_FILE=/run/secrets/nutritrace_smtp_pass
       # - AI_API_KEY_FILE=/run/secrets/nutritrace_ai_api_key
