@@ -13,6 +13,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Trace renames, translates and tidies your foods** (from [cooktrace#114](https://github.com/TraceApps/cooktrace/issues/114), thanks @Neliel999). Trace could log food but not see or change your Foods library. It can now list it and change the name, brand, notes or categories of many foods in one go; nutrition, portions and photos stay as they are.
 
 
+### Changed
+
+- **A smaller Docker image.** The compiler and download caches used to build the server's parts no longer ship in the image, so it's about 370 MB instead of about 820 MB on amd64. Nothing else changes.
+
 ### Fixed
 
 - **Single sign-on from the Android app works with Brave.** Brave didn't follow the server's redirect back to the app and loaded the sign-in's last step a second time, which said "Invalid or expired state", so the app never signed in. That second load now shows a page with an **Open NutriTrace** button holding the same link; tapping it finishes signing in ([#364](https://github.com/TraceApps/nutritrace/issues/364), thanks @erahhal). Nothing changes in browsers that open the app by themselves.

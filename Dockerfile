@@ -10,7 +10,22 @@ RUN npm install
 COPY . .
 RUN npm run build
 
-# ── Stage 2: Express server + static frontend ────────────────────────────────
+# ── Stage 2: Server dependencies ────────────────────────────────────────────
+# better-sqlite3 and the other native modules build from source when no
+# prebuilt binary fits the platform, which needs python3 and a compiler. They
+# stay in this stage: the server image gets only the finished node_modules,
+# without the compiler (about 250 MB) or npm's download cache. Same base as
+# the server image, so the native modules match its glibc and Node.
+FROM node:24-slim AS deps
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 build-essential \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY server/package*.json ./
+RUN npm install --omit=dev \
+ && npm cache clean --force
+
+# ── Stage 3: Express server + static frontend ────────────────────────────────
 # Debian-slim base (not Alpine) — the @duckdb/node-bindings-linux-* native
 # libraries used by the OFF mirror feature are glibc-linked and won't load
 # on musl-based images. On Alpine, DuckDB fails with "Error loading shared
@@ -25,12 +40,8 @@ RUN npm run build
 # its security fixes without a Dockerfile change (24.22.1 or later carries the
 # CVE-2026-111497 fix, nutritrace#302).
 FROM node:24-slim
-RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 build-essential \
- && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY server/package*.json ./
-RUN npm install --omit=dev
+COPY --from=deps /app/node_modules ./node_modules
 COPY server/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 COPY server/ .
