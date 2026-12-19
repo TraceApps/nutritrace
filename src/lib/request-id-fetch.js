@@ -9,6 +9,7 @@
  * (lib/plain-http.js). The web app is untouched.
  */
 import { requestAllowed, blockedError, logBlocked } from './plain-http.js';
+import { scrubServerMediaBody } from './server-media.js';
 
 const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 let installed = false;
@@ -61,6 +62,8 @@ function _guardXhr() {
     return open.call(this, method, url, ...rest);
   };
   XHR.prototype.send = function (...args) {
+    // The app's own media path never goes out (lib/server-media.js).
+    if (typeof args[0] === 'string') args[0] = scrubServerMediaBody(args[0]);
     if (!this.__ntBlocked) return send.apply(this, args);
     setTimeout(() => {
       this.dispatchEvent(new Event('error'));
@@ -81,6 +84,8 @@ export function installRequestIdFetch({ native = false } = {}) {
       logBlocked(rawUrl);
       throw blockedError(rawUrl);
     }
+    // The app's own media path never goes out (lib/server-media.js).
+    if (native && typeof init?.body === 'string') init = { ...init, body: scrubServerMediaBody(init.body) };
     if (!isNutriTraceApiUrl(rawUrl, window.location.href)) return originalFetch(input, init);
 
     const headers = new Headers(input instanceof Request ? input.headers : undefined);

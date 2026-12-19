@@ -5,6 +5,7 @@ import { APP_VERSION } from './lib/version.js';
 import { installRequestIdFetch } from './lib/request-id-fetch.js';
 import { Capacitor } from '@capacitor/core';
 import { imagePolicy } from './lib/plain-http.js';
+import { shareServerMediaOrigins } from './lib/server-media.js';
 setAppVersion(APP_VERSION);
 const _native = Capacitor.isNativePlatform();
 installRequestIdFetch({ native: _native });
@@ -15,6 +16,7 @@ if (_native) {
   csp.httpEquiv = 'Content-Security-Policy';
   csp.content = imagePolicy();
   document.head.prepend(csp);
+  shareServerMediaOrigins();
 }
 import { startViewportProbe } from './lib/viewport-probe.js';
 startViewportProbe();

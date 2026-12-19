@@ -24,6 +24,7 @@ import {
 } from './platform.js';
 import { schedulePush, flushCompletionOps } from './sync.js';
 import { cleanCategories, storedCategories, foodCategoryFields } from './categories.js';
+import { serverMediaSource } from './server-media.js';
 
 function _headers() {
   const h = { 'Content-Type': 'application/json' };
@@ -62,6 +63,8 @@ const _answered = e => /^API error \d+/.test(String(e?.message || ''));
 // diary item snapshots in stores/diary.js.
 function _stripResolvedImgUrl(url) {
   if (!url) return url;
+  // The app's own path for a plain-HTTP server's picture (lib/server-media.js).
+  url = serverMediaSource(url);
   // Full server-host URL → strip back to relative /uploads/... path. The
   // native client's resolveAssetUrl prepends `<serverUrl>` to relative
   // upload paths for display; without this strip, the full URL gets written

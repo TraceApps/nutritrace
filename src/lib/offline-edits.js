@@ -19,6 +19,7 @@ import { sameValue } from './field-sync.js';
 import { GOAL_HISTORY_FIELDS } from './goal-snapshot.js';
 import { SYNC_FIELDS, SYNC_JSON } from './sync-fields.js';
 import { foodCategoryFields } from './categories.js';
+import { serverMediaSource } from './server-media.js';
 
 /** Was this error the server being unreachable, rather than a real answer? */
 export function isOfflineError(err) {
@@ -269,7 +270,7 @@ const _catalogRow = (op) => {
   const row = op.v >= 2
     ? { ...pushShape(op.table || 'foods', op.data || {}), ...own }
     : { ...own, ...(op.data || {}) };
-  if (row.imgUrl && !row.img_url) row.img_url = row.imgUrl;
+  if (row.imgUrl && !row.img_url) row.img_url = serverMediaSource(row.imgUrl);
   delete row.imgUrl;
   delete row._pending;
   delete row.changed_at;
@@ -293,7 +294,7 @@ const _SYNC_TABLE = { foods: 'foods', meals: 'meals', activity: 'activity_log', 
  *  `category` for a server from before #332. */
 export function pushShape(table, row) {
   const out = { ...(row || {}) };
-  if ('imgUrl' in out) { if (!out.img_url) out.img_url = out.imgUrl || null; delete out.imgUrl; }
+  if ('imgUrl' in out) { if (!out.img_url) out.img_url = serverMediaSource(out.imgUrl) || null; delete out.imgUrl; }
   if (table === 'foods' && ('categories' in out || 'category' in out)) Object.assign(out, foodCategoryFields(out));
   return out;
 }

@@ -46,6 +46,9 @@ function loadClient(file, names, bindings) {
   }, { filename: file });
 }
 
+// Plain-HTTP media rewriting is covered by server-media.test.js.
+const serverMedia = { serverMediaUrl: u => u, serverMediaSource: u => u };
+
 const original = '/uploads/1789925006553-d5692c924146.jpg';
 const cached = 'https://app.nutritrace.local/_capacitor_file_/data/image_cache/9a82x.jpg';
 
@@ -62,10 +65,11 @@ function fixture({ offline = false, useCache = true } = {}) {
   const platform = loadClient('platform.js',
     ['resolveAssetUrl', 'restoreCachedAssetUrl', 'setImageMap'], {
       Capacitor: { isNativePlatform: () => true }, localStorage, originalUrlForCachedImage,
+      ...serverMedia,
     });
   platform.setImageMap(useCache ? { [original]: cached, [base + original]: cached } : {});
   const bindings = {
-    ...platform, localStorage, ...categories,
+    ...platform, localStorage, ...categories, ...serverMedia,
     getServerUrl: () => base, getAuthToken: () => null, apiUrl: path => base + path,
     dbGetMeal: async () => local,
     dbUpdateMeal: async (_id, row) => {

@@ -8,6 +8,7 @@
  */
 
 import { CapacitorSQLite, SQLiteConnection } from '@capacitor-community/sqlite';
+import { scrubDatabaseValues } from './server-media.js';
 import { hydrateWithoutFoods } from './diary-hydration.js';
 import { parseAltUnits } from './units.js';
 import { itemSourceRef, relinkItems, relinkIngredients, itemFoodMatches, relinkedAt } from './item-source.js';
@@ -700,6 +701,9 @@ async function _openUnencrypted() {
   await _closeAny();
   const db = await sqlite.createConnection(DB_NAME, false, 'no-encryption', DB_VERSION, false);
   await db.open();
+  // What's kept is the server's address, never the app's own media path
+  // (lib/server-media.js).
+  scrubDatabaseValues(db);
   await _applySchema(db);
   return db;
 }

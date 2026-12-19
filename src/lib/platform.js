@@ -9,6 +9,7 @@ import { Capacitor } from '@capacitor/core';
 import { originalUrlForCachedImage } from './image-cache-map.js';
 import { classifyServerAddress } from './local-address.js';
 import { mirroredConfirmation, blockedError } from './plain-http.js';
+import { serverMediaUrl, serverMediaSource } from './server-media.js';
 
 /**
  * True when running inside the Capacitor native shell (Android / iOS).
@@ -263,6 +264,9 @@ const _webviewOrigin = typeof window !== 'undefined' ? window.location.origin : 
 
 export function resolveAssetUrl(path) {
   if (!path) return path;
+  // Resolved once already: start again from the server's address, so the
+  // offline copy is found when there is one (lib/server-media.js).
+  if (isNative) path = serverMediaSource(path);
   if (path.startsWith('data:') || path.startsWith('file:')) return path;
   if (_webviewOrigin && path.startsWith(_webviewOrigin)) return path;
   if (isNative) {
@@ -284,9 +288,10 @@ export function resolveAssetUrl(path) {
     // what makes a pasted URL from an arbitrary site render broken after
     // save. See feedback_proxy_images.md for the full write-up.
     if (path.startsWith('https://')) return path;
-    // Server-hosted images
-    if (url && !path.startsWith('http')) return url + path;
-    if (path.startsWith('http')) return path;
+    // Server-hosted images. A plain-HTTP server's go through the app's own
+    // origin (lib/server-media.js).
+    if (url && !path.startsWith('http')) return serverMediaUrl(url + path);
+    if (path.startsWith('http')) return serverMediaUrl(path);
   }
   // PWA: prefix server-relative paths with base path so they resolve under
   // the configured subpath instead of the document root.

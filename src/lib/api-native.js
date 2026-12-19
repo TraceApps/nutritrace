@@ -21,6 +21,7 @@ import { Filesystem, Directory } from '@capacitor/filesystem';
 // ── Field mapping helpers (mirror server-side NtApi in api.js) ─────────────
 
 import { resolveAssetUrl } from './platform.js';
+import { serverMediaSource } from './server-media.js';
 import { cleanCategories, storedCategories, foodCategoryFields } from './categories.js';
 
 function _foodFromDb(row) {
@@ -33,7 +34,7 @@ function _foodToDb(food) {
   const { imgUrl, img_url, categories, category, ...rest } = food;
   return {
     ...rest,
-    img_url: imgUrl || img_url || null,
+    img_url: serverMediaSource(imgUrl || img_url) || null,
     ...foodCategoryFields({ categories, category }),
   };
 }
@@ -46,7 +47,7 @@ function _mealFromDb(row) {
 
 function _mealToDb(meal) {
   const { imgUrl, img_url, ...rest } = meal;
-  return { ...rest, img_url: imgUrl || img_url || null, ...('categories' in meal ? { categories: cleanCategories(meal.categories) } : {}) };
+  return { ...rest, img_url: serverMediaSource(imgUrl || img_url) || null, ...('categories' in meal ? { categories: cleanCategories(meal.categories) } : {}) };
 }
 
 // ── NtApi native implementation ────────────────────────────────────────────

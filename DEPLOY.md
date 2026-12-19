@@ -405,6 +405,8 @@ The Android app connects to your NutriTrace server over HTTPS, or over plain HTT
 
 Enter the `http://` address, such as `http://192.168.1.20:3001`. The app first asks **Connect Without Encryption?**: the connection isn't encrypted, and anyone on the same network can read and change what's sent, including your password. Use it only on your home network or over a VPN. Choose **Connect Anyway** and the app remembers the answer for that server. Settings > Server Connection then shows **Not Encrypted** under the address.
 
+Pictures, avatars, audio and video from the server show whether you entered it by IP address or by name: Android's web view won't load them from a plain-HTTP IP address itself, so the app fetches them from your confirmed server.
+
 Plain HTTP works only with a server at one of these addresses:
 
 - a private IPv4 address: `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, `192.168.x.x`;

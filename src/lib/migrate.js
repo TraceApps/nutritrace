@@ -36,6 +36,7 @@ import { dbGetFoods, dbGetMeals, dbGetAllDiary, getDb, dbInstallId, dbOwnInstall
 import { relinkItems, relinkIngredients } from './item-source.js';
 import { DB } from './db.js';
 import { isNative, getServerUrl, getAuthToken } from './platform.js';
+import { serverMediaSource } from './server-media.js';
 import { foodCategoryFields } from './categories.js';
 
 /**
@@ -146,7 +147,7 @@ export async function uploadLocalToServer({ serverUrl, authToken, onProgress } =
       const { id, user_id, sync_status, server_id, created_at, updated_at, deleted_at, imgUrl, categories, ...rest } = food;
       const made = await _post(`${serverUrl}/api/foods`, headers, {
         ...rest,
-        img_url: imgUrl || null,
+        img_url: serverMediaSource(imgUrl) || null,
         ...foodCategoryFields({ categories }),
         client_key: key('foods', food),
       });
@@ -174,7 +175,7 @@ export async function uploadLocalToServer({ serverUrl, authToken, onProgress } =
       const made = await _post(`${serverUrl}/api/meals`, headers, {
         ...rest,
         items: linkIngredients(rest.items),
-        img_url: imgUrl || null,
+        img_url: serverMediaSource(imgUrl) || null,
         client_key: key('meals', meal),
       });
       if (made?.id != null) { mealIds.set(id, made.id); sent.push({ meal, made }); }

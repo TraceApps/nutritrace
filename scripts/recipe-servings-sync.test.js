@@ -33,6 +33,9 @@ after(async () => {
 // Execute the client modules with native SQLite and Capacitor boundaries
 // supplied by the fixture. Only module syntax/Vite's build flag are removed;
 // the production API mapping and complete pushChanges implementation run here.
+// Plain-HTTP media rewriting is covered by server-media.test.js.
+const serverMedia = { serverMediaUrl: u => u, serverMediaSource: u => u };
+
 function loadClient(file, names, bindings) {
   const source = readFileSync(new URL(`../src/lib/${file}`, import.meta.url), 'utf8')
     .replace(/^import\s+[\s\S]*?\s+from\s+['"][^'"]+['"];\r?\n/gm, '')
@@ -58,11 +61,11 @@ function fixture({ offline = false, useCache = true } = {}) {
   const localStorage = { getItem: key => storage.get(key) ?? null };
   const platform = loadClient('platform.js',
     ['resolveAssetUrl', 'setImageMap'], {
-      Capacitor: { isNativePlatform: () => true }, localStorage,
+      Capacitor: { isNativePlatform: () => true }, localStorage, ...serverMedia,
     });
   platform.setImageMap(useCache ? { [original]: cached, [base + original]: cached } : {});
   const bindings = {
-    ...platform, localStorage, ...categories,
+    ...platform, localStorage, ...categories, ...serverMedia,
     getServerUrl: () => base, getAuthToken: () => null, apiUrl: path => base + path,
     dbGetMeal: async () => local,
     dbUpdateMeal: async (_id, row) => {

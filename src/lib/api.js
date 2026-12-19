@@ -545,6 +545,7 @@ const USDA = {
 // from the local SQLite database via NtApiNative. In all other cases (web PWA,
 // or native with a server URL configured) this HTTP implementation is used.
 import { isNative, getServerUrl, getAuthToken, resolveAssetUrl, apiUrl } from './platform.js';
+import { serverMediaSource } from './server-media.js';
 import { Nutrition } from './nutrition.js';
 import { mapUsdaFood, rankUsdaResults, usdaSearchUrl, usdaBarcodeSearchUrl, usdaFoodUrl, usdaBarcodeMatch } from './usda-map.js';
 
@@ -605,7 +606,7 @@ const _NtApiHttp = {
   },
   _foodToApi(food) {
     const { imgUrl, img_url, categories, category, ...rest } = food;
-    return { ...rest, img_url: imgUrl || img_url || null, ...foodCategoryFields({ categories, category }) };
+    return { ...rest, img_url: serverMediaSource(imgUrl || img_url) || null, ...foodCategoryFields({ categories, category }) };
   },
 
   // Foods
@@ -627,7 +628,7 @@ const _NtApiHttp = {
   },
   _mealToApi(meal) {
     const { imgUrl, img_url, ...rest } = meal;
-    return { ...rest, img_url: imgUrl || img_url || null, ...('categories' in meal ? { categories: cleanCategories(meal.categories) } : {}) };
+    return { ...rest, img_url: serverMediaSource(imgUrl || img_url) || null, ...('categories' in meal ? { categories: cleanCategories(meal.categories) } : {}) };
   },
 
   // Meals & Recipes

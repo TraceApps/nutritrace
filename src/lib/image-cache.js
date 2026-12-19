@@ -9,6 +9,7 @@
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Capacitor } from '@capacitor/core';
 import { getServerUrl, getAuthToken, setImageMap } from './platform.js';
+import { serverMediaSource } from './server-media.js';
 
 const CACHE_DIR = 'image_cache';
 // Bump when the cache key derivation changes so existing users invalidate
@@ -198,7 +199,7 @@ export async function cacheAllImages(onProgress) {
     const diary = await fetch(`${serverUrl}/api/diary`, { headers }).then(r => r.json());
     for (const d of diary) {
       const items = typeof d.items === 'string' ? JSON.parse(d.items) : (d.items || []);
-      for (const item of items) addUrl(item.imgUrl || item.img_url);
+      for (const item of items) addUrl(serverMediaSource(item.imgUrl || item.img_url));
     }
   } catch {}
 

@@ -12,6 +12,7 @@
  * cleartext before #194.
  */
 import { requestAllowed, blockedError, logBlocked } from './plain-http.js';
+import { serverMediaSource, scrubServerMedia } from './server-media.js';
 
 /** The URL to hand to CapacitorHttp, or a thrown network error. */
 export function nativeRequestUrl(raw) {
@@ -25,6 +26,10 @@ export function nativeRequestUrl(raw) {
 
 /** The options CapacitorHttp gets: the checked URL, and no redirects over plain HTTP. */
 export function nativeRequestOptions(options = {}) {
+  // The app's own media path means nothing outside the WebView: the server's
+  // own address goes instead, in the URL and the body (lib/server-media.js).
+  options = { ...options, url: serverMediaSource(options.url) };
+  if ('data' in options) options.data = scrubServerMedia(options.data);
   const url = nativeRequestUrl(options.url);
   return url.startsWith('http:') ? { ...options, url, disableRedirects: true } : { ...options, url };
 }

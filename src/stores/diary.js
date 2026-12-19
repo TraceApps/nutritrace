@@ -4,6 +4,7 @@ import { Nutrition } from '../lib/nutrition.js';
 import { localDateStr, DB } from '../lib/db.js';
 import { regionalSetting } from './settings.js';
 import { resolveAssetUrl, isNative } from '../lib/platform.js';
+import { serverMediaSource } from '../lib/server-media.js';
 import { itemSourceRef } from '../lib/item-source.js';
 import { markCatalogItemUsed, countsUseHere } from '../lib/catalog-kind.js';
 import { foodServerIdFor, copyOfDiaryItem, copyToDays, moveItemsToMeal } from '../lib/diary-copy.js';
@@ -42,6 +43,8 @@ function _stripCachedPaths(items) {
   if (!items || !Array.isArray(items)) return items;
   return items.map(i => {
     if (!i.imgUrl) return i;
+    // The app's own path for a plain-HTTP server's picture (lib/server-media.js).
+    i = { ...i, imgUrl: serverMediaSource(i.imgUrl) };
     // Full server-host URL → strip back to relative /uploads/... path. See
     // _stripResolvedImgUrl in src/lib/api-cached.js for the same logic; both
     // strip functions need to keep full URLs OUT of the persisted snapshot,
