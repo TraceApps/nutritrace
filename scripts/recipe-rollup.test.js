@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { sourceRollup, recipeSaveNutrition, ingredientsKey } from '../src/lib/recipe-rollup.js';
+import { sourceRollup, recipeSaveNutrition, ingredientsKey, recipeSaveFields, importedRecipeToSave } from '../src/lib/recipe-rollup.js';
 
 const rice = { name: 'Rice', portion: 200, unit: 'g', quantity: 1, nutrition: { calories: 260 } };
 const oil  = { name: 'Oil',  portion: 10,  unit: 'g', quantity: 1, nutrition: { calories: 90 } };
@@ -94,4 +94,42 @@ test('the editor builds the rollup on open and on a CookTrace refresh', () => {
   assert.match(src, /if \(isRecipe\) _rollup = sourceRollup\(\{ sourceApp: row\.source_app, nutrition: row\.nutrition, items: row\.items, servings: row\.servings, perServing: true \}\)/);
   assert.match(src, /_rollup = isRecipe \? sourceRollup\(\{ sourceApp: m\.source_app, nutrition: m\.nutrition, items: m\.items, servings: m\.servings, perServing: m\.id != null \}\) : null;/);
   assert.doesNotMatch(src, /_itemsMatchSourceCount/);
+});
+
+test('a recipe saves its size and values per serving from the editor\'s fields', () => {
+  const rollup = sourceRollup({ sourceApp: 'cooktrace', nutrition: { calories: 400 }, items });
+  // Total weight blank: the ingredients' grams (210), over 2 servings.
+  assert.deepEqual(recipeSaveFields({ items, amount: '', yields: 2, unit: 'g', rollup, totals: sum(items) }),
+    { portion: 105, unit: 'g', servings: 2, nutrition: { calories: 200 } });
+  // Servings blank (a recipe from before them): saved as null, counted as 1.
+  const blank = recipeSaveFields({ items, amount: '500', yields: '', unit: 'g', rollup: null, totals: sum(items) });
+  assert.equal(blank.servings, null);
+  assert.equal(blank.portion, 500);
+  assert.equal(blank.nutrition.calories, 350);
+});
+
+test('an amount CookTrace couldn\'t convert, set in the editor, saves the editor\'s sum', () => {
+  const fixed = [{ ...rice, ct_scaled: false }, oil];
+  const rollup = sourceRollup({ sourceApp: 'cooktrace', nutrition: { calories: 400 }, items: fixed });
+  assert.equal(recipeSaveFields({ items: fixed, yields: 1, rollup, totals: sum(fixed) }).nutrition.calories, 350);
+});
+
+test('an untouched import is saved as the editor saves it', () => {
+  const mapped = {
+    name: 'Stir fry', imgUrl: 'https://ct.example/a.jpg', items, nutrition: { calories: 400 },
+    servings: 2, portion: null, unit: 'g',
+    source_app: 'cooktrace', source_external_id: 'recipe:7', source_url: 'https://ct.example/#/recipes/7', _source: 'cooktrace',
+  };
+  const row = importedRecipeToSave(mapped);
+  assert.equal(row.is_recipe, true);
+  assert.equal(row.servings, 2);
+  assert.equal(row.portion, 105);
+  assert.equal(row.unit, 'g');
+  // The source's rollup, per serving: its ingredients are the ones it was worked out for.
+  assert.equal(row.nutrition.calories, 200);
+  assert.equal(row.source_external_id, 'recipe:7');
+  assert.equal(row.imgUrl, 'https://ct.example/a.jpg');
+  assert.deepEqual(row.items, items);
+  // No servings from the source: one, as the editor fills it in.
+  assert.equal(importedRecipeToSave({ ...mapped, servings: null }).servings, 1);
 });
