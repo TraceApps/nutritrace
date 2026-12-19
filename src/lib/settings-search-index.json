@@ -547,8 +547,14 @@
    "settings_integrations.cooktrace_section",
    "settings_integrations.enable_cooktrace",
    "settings_integrations.enable_mealie",
+   "settings_integrations.enable_tandoor",
    "settings_integrations.enable_usda",
    "settings_integrations.mealie_section",
+   "settings_integrations.tandoor_check",
+   "settings_integrations.tandoor_desc",
+   "settings_integrations.tandoor_section",
+   "settings_integrations.tandoor_token",
+   "settings_integrations.tandoor_token_hint",
    "settings_main_deep.bearer_ph",
    "wizard_deep.usda_key_ph"
   ],
@@ -620,6 +626,7 @@
    "ct_pat_...",
    "https://cooktrace.example.com",
    "https://mealie.example.com",
+   "https://tandoor.example.com",
    "read:pantry",
    "read:recipes",
    "scope on your CookTrace token."

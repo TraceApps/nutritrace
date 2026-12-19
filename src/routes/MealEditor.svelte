@@ -1127,7 +1127,7 @@
           <span class="material-symbols-rounded ct-source-icon">restaurant_menu</span>
           <div class="ct-source-text">
             <span class="ct-source-label">
-              {meal.source_app === 'cooktrace' ? 'From CookTrace' : meal.source_app === 'coach' ? $_('coaching.send.from_coach') : `From ${meal.source_app}`}
+              {meal.source_app === 'cooktrace' ? 'From CookTrace' : meal.source_app === 'tandoor' ? 'From Tandoor' : meal.source_app === 'coach' ? $_('coaching.send.from_coach') : `From ${meal.source_app}`}
             </span>
             {#if meal.source_url}
               <a class="ct-source-link" href={meal.source_url} target="_blank" rel="noopener noreferrer">
