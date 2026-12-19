@@ -133,8 +133,26 @@ function _mealFromApi(row) {
   return { ...rest, imgUrl: resolveAssetUrl(img_url) || '', categories: storedCategories(row) };
 }
 
+// An ingredient's picture as the meal keeps it. The meal editor copies the
+// whole food into the row, its picture as the screen showed it: the
+// phone's offline copy, this server's full address, or the app's own path
+// for a plain-HTTP server. Those go back to the picture's own address, as
+// the meal's own picture does (_stripResolvedImgUrl). Any other address is
+// kept: an ingredient brought from CookTrace is stored with CookTrace's
+// own http://.../uploads/... address, never shown-and-copied, and must
+// not be read as this server's.
+function _itemImg(url) {
+  if (!url || typeof url !== 'string') return url;
+  url = serverMediaSource(url);
+  if (url.includes('_capacitor_file_') || url.includes('/image_cache/')) return restoreCachedAssetUrl(url) || '';
+  const server = getServerUrl();
+  if (server && url.startsWith(server + '/uploads/')) return url.slice(server.length);
+  return url;
+}
+
 function _mealToApi(meal) {
   const { imgUrl, img_url, ...rest } = meal;
+  if (Array.isArray(rest.items)) rest.items = rest.items.map(i => (i && i.imgUrl ? { ...i, imgUrl: _itemImg(i.imgUrl) } : i));
   return { ...rest, img_url: _stripResolvedImgUrl(imgUrl || img_url) || null, ...('categories' in meal ? { categories: cleanCategories(meal.categories) } : {}) };
 }
 

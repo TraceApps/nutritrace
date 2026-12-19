@@ -150,3 +150,25 @@ test('a recipe photo supplied inline on edit is stored as a file and visible in 
   assert.deepEqual(readFileSync(join(temp, image)), bytes);
   assert.equal(freshenItemImages([{ id: f.id, name: 'Bread test', is_recipe: true }])[0].imgUrl, image);
 });
+
+test("an ingredient shown by its offline copy is saved by its own address, never the phone's", async () => {
+  const f = fixture();
+  const meal = await f.api.getMeal(f.id);
+  // The meal editor copies the food into the row, picture as shown: here
+  // the offline copy. One brought from CookTrace keeps CookTrace's address.
+  const fromCookTrace = 'http://cooktrace.example:3003/uploads/pantry-1.png';
+  await f.api.updateMeal(f.id, { ...meal, items: [
+    { name: 'Flour', portion: 100, unit: 'g', quantity: 1, nutrition: {}, imgUrl: cached },
+    { name: 'Egg', portion: 1, unit: '', quantity: 1, nutrition: {}, imgUrl: fromCookTrace },
+    { name: 'Salt', portion: 1, unit: 'g', quantity: 1, nutrition: {} },
+    // Not cached yet: shown by this server's full address.
+    { name: 'Oats', portion: 40, unit: 'g', quantity: 1, nutrition: {}, imgUrl: base + '/uploads/oats.jpg' },
+    // A copy the map doesn't know: dropped, as the meal's own picture is.
+    { name: 'Milk', portion: 1, unit: 'cup', quantity: 1, nutrition: {}, imgUrl: cached.replace('9a82x', 'zzzz') },
+  ] });
+  await f.requests[0].promise;
+  await f.pushChanges();
+  const items = JSON.parse(db.prepare('SELECT items FROM meals WHERE id=?').get(f.id).items);
+  assert.deepEqual(items.map(i => i.imgUrl), [original, fromCookTrace, undefined, '/uploads/oats.jpg', '']);
+  assert.ok(!JSON.stringify(items).includes('_capacitor_file_'), 'no phone-only path on the server');
+});
