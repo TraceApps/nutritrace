@@ -340,10 +340,15 @@ test('a change stamped on the server clock is not offset again, and field times 
       writer.prepare('DELETE FROM goal_history WHERE user_id = (SELECT id FROM users WHERE username = ?)').run('fay');
     } finally { writer.close(); }
   }
-  const today = new Date().toISOString().slice(0, 10);
-  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
   const marked = new Date(Date.now() - 3600_000).toISOString().replace(/Z$/, '+00:00');
   const plain = new Date(Date.now() - 3600_000).toISOString();
+  // The days come from the corrected edit time (an hour ago, less the two
+  // hours below), not from the wall clock: in the first hours after
+  // midnight UTC, "tomorrow" by the clock is two days after these edits,
+  // and the server rightly files such a row under the edit's own day.
+  const day0 = Date.parse(plain) - 2 * 3600_000;
+  const today = new Date(day0).toISOString().slice(0, 10);
+  const tomorrow = new Date(day0 + 86400000).toISOString().slice(0, 10);
   // The phone's clock is two hours fast at push time, so an edit time on it
   // is set back by two hours; one already on the server clock isn't.
   const clientNow = new Date(Date.now() + 2 * 3600_000).toISOString();
