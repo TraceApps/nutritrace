@@ -8,6 +8,7 @@ import { getAiConfig, isAiEnvLocked } from '../ai.js';
 import { sentModel } from './ai.js';
 import { getInstanceDefaults, setInstanceDefaults } from '../lib/instance-defaults.js';
 import { airGapEnv } from '../lib/off-local.js';
+import { isExtraDbsConfigured, getActiveSources } from '../lib/extra-food-dbs.js';
 
 const router = Router();
 
@@ -75,6 +76,8 @@ router.get('/env-locks', requireAuth, wrap(async (req, res) => {
   // this to keep admins from editing what their compose file controls.
   const { isBackupEnvLocked } = await import('./full-backup.js').catch(() => ({}));
   const backup_locked = typeof isBackupEnvLocked === 'function' ? isBackupEnvLocked() : false;
+  const extra_food_dbs = isExtraDbsConfigured();
+  const extra_food_sources = extra_food_dbs ? getActiveSources() : [];
   res.json({
     smtp: isSmtpEnvLocked(),
     ai: aiLocked,
@@ -83,6 +86,8 @@ router.get('/env-locks', requireAuth, wrap(async (req, res) => {
     ai_model,
     off_local,
     off_local_only,
+    extra_food_dbs,
+    extra_food_sources,
     oidc_provider_ids: getEnvLockedProviderIds(),
     // True when OIDC_ENABLE_EMAIL_PASSWORD_LOGIN is set at boot. Admin UI
     // uses this to disable the "Enable password login" toggle with a note

@@ -325,6 +325,40 @@ If you want a mirror snapshot in your own off-site storage, copy the `off.parque
 
 ---
 
+## Extra local food databases
+
+Besides the Open Food Facts mirror, you can drop one or more Open Food Facts-compatible `.parquet` files into a folder and have NutriTrace serve each file as its own food database alongside OFF ([#193](https://github.com/TraceApps/nutritrace/issues/193)). Common uses include national reference tables such as ANSES CIQUAL (France) or DTU FRIDA (Denmark), or curated regional exports.
+
+### Setup
+
+1. Create a folder on the host (for example `./extra-dbs`) and drop your `.parquet` files into it.
+2. Mount that folder into the container (read-only `:ro` is recommended because NutriTrace never writes into it) and set `EXTRA_FOOD_DBS_DIR`:
+   ```yaml
+   volumes:
+     - ${EXTRA_FOOD_DBS_HOST_PATH:-./extra-dbs}:/data/extra-dbs:ro
+   environment:
+     - EXTRA_FOOD_DBS_DIR=/data/extra-dbs
+   ```
+3. Recreate the container (`docker compose up -d`).
+
+Each `.parquet` file becomes a searchable source chip on the **Foods** tab named after the filename (for instance, `CIQUAL.parquet` becomes **CIQUAL**, `Local_Bakery.parquet` becomes **Local Bakery**). Sources appear in **All** mode, single-source tabs, and barcode scans, with each row labeled by its source. Replacing a file on the host updates its database automatically on the next query, and deleting a file removes the source with no container restart required.
+
+Files inside `EXTRA_FOOD_DBS_DIR` stay outside NutriTrace's backup ZIPs, the same as `OFF_LOCAL_DB`. **Settings > Food Sources > Extra Food Databases** shows the detected `.parquet` files, their sizes, timestamps, and any open errors.
+
+### Generating a CIQUAL database on the host
+
+NutriTrace keeps build scripts out of the server runtime by design. To generate an OFF-compatible `CIQUAL.parquet` from the official ANSES Table de composition nutritionnelle des aliments CIQUAL (Etalab 2.0, [doi:10.57745/RDMHWY](https://doi.org/10.57745/RDMHWY)), run the bundled converter script on the host (or via cron) and point `--output` at your mounted folder:
+
+```bash
+# Download the official CIQUAL XML files directly and build CIQUAL.parquet:
+node scripts/ciqual-to-parquet.mjs --download --output /path/on/host/extra-dbs/CIQUAL.parquet
+
+# Or convert an offline directory containing alim_*.xml, compo_*.xml and alim_grp_*.xml:
+node scripts/ciqual-to-parquet.mjs --input-dir ./ciqual-xml --output /path/on/host/extra-dbs/CIQUAL.parquet
+```
+
+---
+
 ## Cloudflare Tunnel (optional)
 
 If you use Cloudflare Tunnel for external access, no special NutriTrace configuration is needed. Just set your OAuth redirect URIs to the tunnel's public URL (e.g. `https://nutritrace.example.com/api/wellness/fitbit/callback`).
