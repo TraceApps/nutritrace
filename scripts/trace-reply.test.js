@@ -47,6 +47,10 @@ const openaiReply = (b) => {
   const n = Math.min(max, need);
   const finish_reason = n < need ? 'length' : 'stop';
   if (shape === 'reasoning') return [200, { choices: [{ index: 0, finish_reason, message: { role: 'assistant', content: null, reasoning_content: 'Let me think about this note.' } }] }];
+  if (shape === 'blocks') return [200, { choices: [{ index: 0, finish_reason, message: { role: 'assistant', content: [
+    { type: 'thinking', thinking: [{ type: 'text', text: 'Let me think about this note.' }] },
+    { type: 'text', text: 'Logged your lunch.' },
+  ] } }] }];
   if (shape === 'tool') return [200, { choices: [{ index: 0, finish_reason, message: { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'search_notes', arguments: '{"q":"tom' } }] } }] }];
   return [200, { choices: [{ index: 0, finish_reason, message: { role: 'assistant', content: `words:${n}` } }] }];
 };
@@ -122,6 +126,20 @@ test("own server: a reply longer than 4,096 tokens arrives whole (the report's c
   fresh({ need: 6000 });
   assert.equal(await ask(), 'words:6000');
   assert.deepEqual(asked(), [16384]);
+});
+
+test('OpenAI content blocks: thinking is ignored and the visible text is the answer', async () => {
+  fresh({ shape: 'blocks' });
+  assert.equal(await ask(), 'Logged your lunch.');
+  assert.equal(seen.length, 1, 'a reply with words is not asked again');
+});
+
+test("the server's own chat: OpenAI content blocks answer with their visible text", async (t) => {
+  if (!db) return t.skip('better-sqlite3 is not built for this Node');
+  envLock('oai-compat');
+  fresh({ shape: 'blocks' });
+  assert.equal(await client.callAIProxy({ messages: [{ role: 'user', content: 'Log my lunch.' }], systemPrompt: 'You are Trace.' }), 'Logged your lunch.');
+  assert.equal(seen.length, 1, 'a reply with words is not asked again');
 });
 
 test('own server that refuses that many (vLLM before 0.32): asked again with 4,096, as before', async () => {
