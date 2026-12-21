@@ -9,6 +9,7 @@ register('de', () => import('./de.json'));
 register('es', () => import('./es.json'));
 register('ru', () => import('./ru.json'));
 register('nb', () => import('./nb.json'));
+register('sv', () => import('./sv.json'));
 
 export const AVAILABLE_LOCALES = [
   { code: 'en', label: 'English' },
@@ -17,6 +18,7 @@ export const AVAILABLE_LOCALES = [
   { code: 'es', label: 'Español' },
   { code: 'ru', label: 'Русский' },
   { code: 'nb', label: 'Norsk bokmål' },
+  { code: 'sv', label: 'Svenska' },
 ];
 
 export function initI18n(initialLocale) {
