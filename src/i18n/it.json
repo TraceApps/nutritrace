@@ -345,7 +345,37 @@
         "auto_refresh_off": "Disattivato",
         "auto_refresh_daily": "Ogni giorno",
         "auto_refresh_weekly": "Ogni settimana",
-        "auto_refresh_monthly": "Ogni mese"
+        "auto_refresh_monthly": "Ogni mese",
+        "regional_filtering": "Conservo i prodotti venduti in {countries}…",
+        "regional_ready": "prodotti venduti in {countries}",
+        "regional_next": "il prossimo aggiornamento conserva i prodotti venduti in {countries}",
+        "regional_next_world": "il prossimo aggiornamento conserva tutti i paesi",
+        "regional_filtering_short": "Filtraggio",
+        "mirror_label": "Copia locale",
+        "badge_air_gap": "Air-Gap",
+        "badge_refresh_failed": "Aggiornamento non riuscito",
+        "badge_stale": "Non aggiornata",
+        "downloading_update": "Download dell'aggiornamento… {percent}% ({done} / {total})",
+        "first_download": "Primo download… {percent}% ({done} / {total})",
+        "refresh_failed": "Ultimo aggiornamento non riuscito: {error}",
+        "refresh_failed_serving": "Ultimo aggiornamento non riuscito: {error}; si usano ancora i {size} di prima",
+        "unknown_error": "errore sconosciuto",
+        "updated_recent": "Aggiornata meno di un'ora fa",
+        "updated_hours": "{count, plural, one {Aggiornata # ora fa} other {Aggiornata # ore fa}}",
+        "updated_days": "{count, plural, one {Aggiornata # giorno fa} other {Aggiornata # giorni fa}}",
+        "remote_disabled": "Open Food Facts pubblico disattivato",
+        "not_ready": "Le ricerche usano Open Food Facts pubblico finché la copia non è pronta",
+        "not_ready_air_gap": "Ricerche e scansioni non funzionano finché la copia non è pronta",
+        "open_failed": "Impossibile aprire il file della copia ({error}). Le ricerche usano Open Food Facts pubblico finché un aggiornamento non lo sostituisce.",
+        "open_failed_air_gap": "Impossibile aprire il file della copia ({error}). Ricerche e scansioni non funzionano finché un aggiornamento non lo sostituisce.",
+        "refresh_now": "Aggiorna ora",
+        "retry": "Riprova",
+        "downloading_short": "Download",
+        "syncing_short": "Aggiornamento",
+        "refresh_error": "Aggiornamento non riuscito",
+        "interval_error": "Impossibile cambiare l'aggiornamento automatico",
+        "odbl_note": "I dati di Open Food Facts sono concessi con la licenza {license}. Se offri questa istanza ad altre persone, ti si applicano gli obblighi di condivisione con la stessa licenza. Dettagli in {licenses}.",
+        "odbl_license": "Open Database License (ODbL)"
       }
     },
     "ai": {
@@ -1209,6 +1239,12 @@
     "sso_sign_in_with": "Accedi con {provider}",
     "sso_or": "oppure",
     "no_signin_methods": "Nessun metodo di accesso disponibile. Chiedi all'amministratore.",
+    "other_server": {
+      "action": "Usa un altro server",
+      "title": "Usare un altro server?",
+      "message": "Scollega l'app da questo server. Tutto ciò che è su questo telefono resta qui, e puoi collegarti di nuovo a un server in Impostazioni > Connessione al server.",
+      "confirm": "Scollega"
+    },
     "biometric": {
       "sign_in_button": "Accedi con biometria",
       "prompt": "Accedi a NutriTrace",
@@ -1273,7 +1309,8 @@
     "checking": "Verifica delle opzioni di accesso…",
     "unreachable": "Al momento non è possibile raggiungere il server. Controlla che sia in funzione, poi Riprova.",
     "proxy_web": "Qualcosa davanti al tuo server ti chiede di accedere. Accedi lì, poi ricarica questa pagina.",
-    "server_error": "Il server ha risposto con un errore. Riprova tra poco."
+    "server_error": "Il server ha risposto con un errore. Riprova tra poco.",
+    "cors": "Il tuo server ha risposto, ma l'app non riesce a leggere le sue risposte: di solito un reverse proxy davanti al server ha rimosso le intestazioni di cui l'app ha bisogno (CORS). Lascia passare al proxy l'intestazione Access-Control-Allow-Origin di NutriTrace, oppure consenti https://app.nutritrace.local nelle sue impostazioni CORS."
   },
   "native_setup": {
     "subtitle": "Traccia ogni boccone",
@@ -1725,6 +1762,10 @@
     "search_in": "Cerca in {source}",
     "searching_in": "Ricerca in {source}…",
     "no_results_in": "Nessun risultato in {source}",
+    "search_failed": "Impossibile cercare in {source}. Controlla la connessione e riprova.",
+    "source_failed": "impossibile cercare",
+    "usda_key_refused": "USDA ha rifiutato la chiave API salvata in Impostazioni > Servizi collegati.",
+    "off_country_dropped": "Open Food Facts non ha potuto filtrare per il tuo Paese di ricerca, quindi questi risultati arrivano da tutti i paesi.",
     "looking_up_barcode": "Ricerca del codice a barre",
     "detail": {
       "edit": "Modifica",
@@ -1764,6 +1805,7 @@
       "search_hint": "Cerca in tutte le fonti attive",
       "searching": "Ricerca in tutte le fonti…",
       "no_matches": "Nessun risultato per \"{q}\"",
+      "not_searched": "Impossibile cercare in {sources}, quindi lì potrebbero esserci altri risultati.",
       "loading_more": "Caricamento…",
       "still_searching_others": "Ricerca ancora in corso nelle altre fonti…"
     },
@@ -3308,5 +3350,38 @@
       "confirmed": "Email confermata"
     },
     "reset_password_done": "La password è stata cambiata. La verifica in due passaggi è attiva per questo account, quindi accedi con la nuova password e il codice."
+  },
+  "trace_turn": {
+    "printed_only": "Il modello ha scritto un passaggio con uno strumento invece di eseguirlo, quindi non è stato fatto nulla. Riprova, oppure scegli un modello che supporti gli strumenti in Impostazioni > Assistente AI.",
+    "printed_some": "Omesso un passaggio con uno strumento che il modello ha scritto come testo: non ha eseguito nulla.",
+    "count": "{count}",
+    "some_failed": "{count} non riusciti",
+    "failed": "non riuscito"
+  },
+  "trace_steps": {
+    "get_wellness_data": "Ha guardato i tuoi dati di benessere",
+    "get_body_composition": "Ha guardato la tua composizione corporea",
+    "get_diary": "Ha guardato il tuo diario",
+    "get_meals": "Ha guardato i tuoi pasti",
+    "get_foods": "Ha guardato i tuoi alimenti",
+    "update_foods": "Ha modificato degli alimenti",
+    "get_workouts": "Ha guardato i tuoi allenamenti",
+    "get_goals": "Ha guardato i tuoi obiettivi",
+    "add_activity_entry": "Ha registrato un'attività",
+    "get_diary_averages": "Ha calcolato le tue medie",
+    "get_logging_streak": "Ha guardato la tua serie di registrazioni",
+    "get_fasting_history": "Ha guardato i tuoi digiuni",
+    "get_adaptive_tdee": "Ha guardato il tuo TDEE adattivo",
+    "log_food": "Ha registrato un alimento",
+    "log_quick_calories": "Ha registrato calorie rapide",
+    "propose_quick_calories": "Ha preparato delle calorie rapide",
+    "propose_food": "Ha preparato un alimento",
+    "get_activity_log": "Ha guardato il tuo registro attività",
+    "get_coaching_clients": "Ha guardato i tuoi clienti",
+    "get_client_summary": "Ha guardato il riepilogo di un cliente",
+    "get_client_foods": "Ha guardato gli alimenti di un cliente",
+    "draft_targets": "Ha preparato degli obiettivi",
+    "draft_day_plan": "Ha preparato un piano giornaliero",
+    "get_coach_recommendations": "Ha guardato i consigli"
   }
 }
