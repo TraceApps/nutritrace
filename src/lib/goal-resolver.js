@@ -182,8 +182,8 @@ export function describeGoals(goals, dateStr, { calories } = {}) {
 /**
  * A goal's lower and upper targets for one date, in the units the day's
  * totals use (grams for macros, even when saved "As percent"). Per-weekday
- * goals use that weekday's value for both bounds instead of the weekly peak
- * cached in min/max. Used by the goal-reached celebrations (#375).
+ * goals put that weekday's value in min (a minimum goal) or max, instead of
+ * the weekly peak cached there. Used by the goal-reached celebrations (#375).
  *
  * @param {object|null|undefined} g  Goal entry from the goals store.
  * @param {string} dateStr           YYYY-MM-DD.
@@ -195,13 +195,22 @@ export function goalBoundsFor(g, dateStr, calGoal, density) {
   let min = g?.min ?? null, max = g?.max ?? null;
   if (g && g.sharedGoal === false) {
     const day = resolveGoalFor(g, dateStr);
-    if (day != null) { min = null; max = day; }
+    if (day != null) [min, max] = g.isMin ? [day, null] : [null, day];
   }
   if (g?.isPercent && density) {
     if (min != null) min = percentGoalToGrams(min, calGoal, density) ?? min;
     if (max != null) max = percentGoalToGrams(max, calGoal, density) ?? max;
   }
   return { min, max };
+}
+
+/**
+ * The calorie goal in effect: with Dynamic (yesterday's burn) or Adaptive
+ * (TDEE) that figure times the factor, else (or with no figure) the fixed one.
+ */
+export function effectiveCalorieGoal(fixed, { mode, factor, caloriesOut, tdee }) {
+  const base = mode === 'dynamic' ? caloriesOut : mode === 'adaptive' ? tdee : null;
+  return base != null ? Math.round(base * factor) : fixed;
 }
 
 export const MACRO_DENSITY = { fat: 9, 'saturated-fat': 9, carbohydrates: 4, sugars: 4, proteins: 4 };

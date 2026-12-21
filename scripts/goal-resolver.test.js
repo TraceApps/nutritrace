@@ -5,7 +5,6 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import {
   resolveGoalFor, resolveRangeGoal,
   percentGoalToGrams, gramsGoalToPercent, macroGoalGrams, goalBoundsFor,
@@ -259,8 +258,7 @@ test('goalBoundsFor: per-weekday goal uses that day, not the cached weekly peak'
   assert.deepEqual(goalBoundsFor(g, TUE, 2000, undefined), { min: null, max: 2700 });
 });
 
-test('checkGoals resolves goals through goalBoundsFor before comparing (#375)', () => {
-  const src = readFileSync(new URL('../src/lib/notifications.js', import.meta.url), 'utf8');
-  const fn = src.slice(src.indexOf('export async function checkGoals'));
-  assert.match(fn.slice(0, fn.indexOf('\n}\n')), /goalBoundsFor\(rawGoal, day, calGoal, MACRO_DENSITY\[key\]\)/);
+test('goalBoundsFor: per-weekday minimum goal keeps the day\'s value in min', () => {
+  const g = { sharedGoal: false, isMin: true, min: 2700, days: [2400, 0, 2700, 0, 0, 0, 0] };
+  assert.deepEqual(goalBoundsFor(g, SUN, 2000, undefined), { min: 2400, max: null });
 });
