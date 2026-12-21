@@ -8,6 +8,7 @@
 import { settingPrefix } from './setting-key.js';
 import { isNative, resolveAssetUrl } from './platform.js';
 import { SECRET_SET } from './secret-set.js';
+import { resolveGoalFor, goalBoundsFor, MACRO_DENSITY } from './goal-resolver.js';
 import { LocalNotifications } from '@capacitor/local-notifications';
 
 // Verbose notification logs gated on dev OR opt-in verbose mode
@@ -337,15 +338,21 @@ export async function checkGoals(goals, values) {
   _resetCelebrations();
   _dlog('[notifications] checkGoals:', { goals: Object.keys(goals), values: Object.keys(values) });
 
-  for (const [key, goal] of Object.entries(goals)) {
-    if (!goal) continue;
+  const day = new Date().toLocaleDateString('sv-SE');
+  const calGoal = resolveGoalFor(goals.calories, day) ?? 2000;
+
+  for (const [key, rawGoal] of Object.entries(goals)) {
+    if (!rawGoal) continue;
     const val = values[key];
     if (val == null) continue;
 
+    // Percent macros and per-weekday goals resolve to today's target in the
+    // same units as `val` (#375); `goal` has min/max already converted.
+    const goal = { ...rawGoal, ...goalBoundsFor(rawGoal, day, calGoal, MACRO_DENSITY[key]) };
     const target = goal.min ?? goal.max;
     if (target == null) continue;
 
-    const celebKey = `${key}_${new Date().toLocaleDateString('sv-SE')}`;
+    const celebKey = `${key}_${day}`;
     if (_celebratedToday.has(celebKey)) { _dlog(`[notifications] ${key} already celebrated`); continue; }
 
     _dlog(`[notifications] checking ${key}: val=${val}, min=${goal.min}, max=${goal.max}`);

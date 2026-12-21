@@ -178,3 +178,30 @@ export function describeGoals(goals, dateStr, { calories } = {}) {
     today: weekday ? { date: dateStr, weekday, targets: dayTargets(g, dateStr, { calories }) } : null,
   };
 }
+
+/**
+ * A goal's lower and upper targets for one date, in the units the day's
+ * totals use (grams for macros, even when saved "As percent"). Per-weekday
+ * goals use that weekday's value for both bounds instead of the weekly peak
+ * cached in min/max. Used by the goal-reached celebrations (#375).
+ *
+ * @param {object|null|undefined} g  Goal entry from the goals store.
+ * @param {string} dateStr           YYYY-MM-DD.
+ * @param {number} calGoal           Calorie goal percent goals convert against.
+ * @param {number|undefined} density kcal per gram (4 or 9), if the stat has one.
+ * @returns {{min: number|null, max: number|null}}
+ */
+export function goalBoundsFor(g, dateStr, calGoal, density) {
+  let min = g?.min ?? null, max = g?.max ?? null;
+  if (g && g.sharedGoal === false) {
+    const day = resolveGoalFor(g, dateStr);
+    if (day != null) { min = null; max = day; }
+  }
+  if (g?.isPercent && density) {
+    if (min != null) min = percentGoalToGrams(min, calGoal, density) ?? min;
+    if (max != null) max = percentGoalToGrams(max, calGoal, density) ?? max;
+  }
+  return { min, max };
+}
+
+export const MACRO_DENSITY = { fat: 9, 'saturated-fat': 9, carbohydrates: 4, sugars: 4, proteins: 4 };

@@ -5,9 +5,10 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   resolveGoalFor, resolveRangeGoal,
-  percentGoalToGrams, gramsGoalToPercent, macroGoalGrams,
+  percentGoalToGrams, gramsGoalToPercent, macroGoalGrams, goalBoundsFor,
 } from '../src/lib/goal-resolver.js';
 
 // 2026-09-06 is a Sunday. Chosen deliberately: the bug report uses
@@ -237,3 +238,29 @@ test('macroGoalGrams: everything that is not a percent goal is returned exactly 
   assert.equal(macroGoalGrams({ max: 30, isPercent: true }, 1828, undefined), 30);
 });
 
+
+// ── goalBoundsFor: celebrations compared raw percent/peak values (#375) ──
+
+test('goalBoundsFor: percent macro goal becomes grams (40% of 2200 kcal protein = 220 g)', () => {
+  const g = { max: 40, isPercent: true, sharedGoal: true };
+  assert.deepEqual(goalBoundsFor(g, SUN, 2200, 4), { min: null, max: 220 });
+  assert.deepEqual(goalBoundsFor({ max: 30, isPercent: true }, SUN, 2200, 9), { min: null, max: 73 });
+});
+
+test('goalBoundsFor: gram goals pass through, percent without a density is left alone', () => {
+  assert.deepEqual(goalBoundsFor({ max: 150 }, SUN, 2200, 4), { min: null, max: 150 });
+  assert.deepEqual(goalBoundsFor({ min: 25, max: 30, isPercent: true }, SUN, 2200, undefined), { min: 25, max: 30 });
+  assert.deepEqual(goalBoundsFor(null, SUN, 2200, 4), { min: null, max: null });
+});
+
+test('goalBoundsFor: per-weekday goal uses that day, not the cached weekly peak', () => {
+  const g = { sharedGoal: false, max: 2700, days: [2400, 0, 2700, 0, 0, 0, 0] };
+  assert.deepEqual(goalBoundsFor(g, SUN, 2000, undefined), { min: null, max: 2400 });
+  assert.deepEqual(goalBoundsFor(g, TUE, 2000, undefined), { min: null, max: 2700 });
+});
+
+test('checkGoals resolves goals through goalBoundsFor before comparing (#375)', () => {
+  const src = readFileSync(new URL('../src/lib/notifications.js', import.meta.url), 'utf8');
+  const fn = src.slice(src.indexOf('export async function checkGoals'));
+  assert.match(fn.slice(0, fn.indexOf('\n}\n')), /goalBoundsFor\(rawGoal, day, calGoal, MACRO_DENSITY\[key\]\)/);
+});
