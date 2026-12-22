@@ -40,20 +40,22 @@ const goals = {
 let run = 0;
 
 // A fresh module each time, so one case's "already celebrated" doesn't carry over.
-async function check(protein) {
+async function check(protein, { values = { proteins: protein }, use = goals } = {}) {
   set('notifGoalCelebrations', true);
-  const { checkGoals } = await import(`../src/lib/notifications.js?run=${++run}`);
   store.delete('_celebratedToday');
+  const { checkGoals } = await import(`../src/lib/notifications.js?run=${++run}`);
   sent.length = 0;
-  await checkGoals(goals, { proteins: protein });
+  await checkGoals(use, values);
   return sent;
 }
 
 test('fixed mode: 40% of 2200 kcal fires at 220 g protein, not at 40 g', async () => {
-  globalThis.apiGet = () => assert.fail('nothing to read in fixed mode');
+  let reads = 0;
+  globalThis.apiGet = () => { reads++; };
   assert.deepEqual(await check(40), []);
   assert.deepEqual(await check(219), []);
   assert.match((await check(220))[0], /target: 220\)/);
+  assert.equal(reads, 0, 'nothing to read in fixed mode');
 });
 
 for (const [mode, factor, reply, grams] of [
@@ -69,3 +71,50 @@ for (const [mode, factor, reply, grams] of [
     assert.match((await check(grams))[0], new RegExp(`target: ${grams}\\)`));
   });
 }
+
+for (const [mode, factor, reply, kcal] of [
+  ['adaptive', 1, { ready: true, tdee: 3000 }, 3000],
+  ['adaptive', 0.8, { ready: true, tdee: 2000 }, 1600],
+  ['dynamic', 1.2, { calories_out: 2500 }, 3000],
+  ['adaptive', 1, { ready: false }, 2200],
+  ['fixed', 1, null, 2200],
+]) {
+  test(`${mode} mode (${JSON.stringify(reply)}): calories fire at ${kcal}, both notifications`, async () => {
+    set('calorieGoalMode', mode);
+    set('calorieGoalFactor', factor);
+    set('notifCalorieGoal', true);
+    let reads = 0;
+    globalThis.apiGet = async () => { reads++; return reply; };
+    const target = kcal.toLocaleString();
+    assert.deepEqual(await check(0, { values: { calories: kcal - 1 } }), []);
+    const said = await check(0, { values: { calories: kcal } });
+    assert.equal(said.length, 2);
+    assert.ok(said[0].includes(`target: ${target})`), said[0]);
+    assert.ok(said[1].includes(`daily target is ${target} kcal`), said[1]);
+    if (mode === 'fixed') assert.equal(reads, 0, 'nothing to read in fixed mode');
+    // Saved as a minimum: the same figure, one notification.
+    const min = await check(0, { values: { calories: kcal }, use: { calories: { sharedGoal: true, isMin: true, min: 2200 } } });
+    assert.equal(min.length, 1);
+    assert.ok(min[0].includes(`target: ${target})`), min[0]);
+  });
+}
+
+test('dynamic mode after a day with no burn: a figure of 0 is no goal, so nothing fires', async () => {
+  set('calorieGoalMode', 'dynamic');
+  set('notifCalorieGoal', true);
+  globalThis.apiGet = async () => ({ calories_out: 0 });
+  assert.deepEqual(await check(0, { values: { calories: 300, proteins: 20 } }), []);
+});
+
+test('once calories are celebrated, a save reads no figure for them', async () => {
+  set('calorieGoalMode', 'adaptive');
+  set('notifGoalCelebrations', true);
+  let reads = 0;
+  globalThis.apiGet = async () => { reads++; return { ready: true, tdee: 2000 }; };
+  const { checkGoals } = await import(`../src/lib/notifications.js?run=${++run}`);
+  const use = { calories: goals.calories };
+  await checkGoals(use, { calories: 2000 });
+  await checkGoals(use, { calories: 2100 });
+  assert.equal(reads, 1);
+  assert.equal(sent.length, 1);
+});

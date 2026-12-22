@@ -315,7 +315,7 @@ const GOAL_UNITS = {
   active_minutes: 'min', distance_km: 'km', calories_out: 'kcal',
 };
 
-/** The calorie goal percent macros convert against: the Diary's, Dynamic and Adaptive included (#375). */
+/** The day's calorie goal, for calories and for percent macros: the Diary's, Dynamic and Adaptive included (#375). */
 async function _calorieGoalFor(goals, day) {
   const fixed = resolveGoalFor(goals.calories, day) ?? 2000;
   const mode = _getSetting('calorieGoalMode', 'fixed');
@@ -355,8 +355,9 @@ export async function checkGoals(goals, values) {
   _dlog('[notifications] checkGoals:', { goals: Object.keys(goals), values: Object.keys(values) });
 
   const day = new Date().toLocaleDateString('sv-SE');
-  const needsCalGoal = Object.entries(goals)
-    .some(([key, g]) => g?.isPercent && MACRO_DENSITY[key] && values[key] != null);
+  const movingCalGoal = _getSetting('calorieGoalMode', 'fixed') !== 'fixed';
+  const needsCalGoal = Object.entries(goals).some(([key, g]) => g && values[key] != null && !_celebratedToday.has(`${key}_${day}`)
+    && (key === 'calories' ? movingCalGoal : g.isPercent && MACRO_DENSITY[key]));
   const calGoal = needsCalGoal ? await _calorieGoalFor(goals, day) : null;
 
   for (const [key, rawGoal] of Object.entries(goals)) {
@@ -367,8 +368,16 @@ export async function checkGoals(goals, values) {
     // Percent macros and per-weekday goals resolve to today's target in the
     // same units as `val` (#375); `goal` has min/max already converted.
     const goal = { ...rawGoal, ...goalBoundsFor(rawGoal, day, calGoal, MACRO_DENSITY[key]) };
+    // With Dynamic or Adaptive, the calorie goal is that day's figure, as in
+    // the Diary and the goal.achieved webhook, not the fixed one saved.
+    if (key === 'calories' && movingCalGoal) {
+      if (goal.max != null) { goal.max = calGoal; goal.min = null; }
+      else if (goal.min != null) goal.min = calGoal;
+    }
     const target = goal.min ?? goal.max;
-    if (target == null) continue;
+    // No target, or a figure of 0 (Dynamic after a day with no burn recorded):
+    // nothing to reach, as for the goal.achieved webhook.
+    if (!(target > 0)) continue;
 
     const celebKey = `${key}_${day}`;
     if (_celebratedToday.has(celebKey)) { _dlog(`[notifications] ${key} already celebrated`); continue; }
