@@ -508,6 +508,12 @@ app.listen(PORT, async () => {
     logger.warn(`[img-url-migration] failed to start: ${e.message}`);
   });
 
+  // Meals saved by Android app versions before the fix can hold ingredient
+  // pictures only that phone could open; idempotent, until none are left.
+  import('./lib/meal-item-images.js').then(({ repairStoredMealItems }) => repairStoredMealItems()).catch(e => {
+    logger.warn(`[meal-item-images] failed to start: ${e.message}`);
+  });
+
   // Local OFF mirror: kick initial download if file is missing, then start
   // the periodic refresh tick. Both no-op when OFF_LOCAL_DB is unset.
   import('./lib/off-local.js').then(({ primeFromStartup }) => primeFromStartup()).catch(e => {

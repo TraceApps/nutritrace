@@ -13,6 +13,7 @@ import { onlyChanged, deletedSave } from './rest-merge.js';
 import { resolveNewItemVisibility } from './default-visibility.js';
 import { cleanCreateKey, findByCreateKey, setCreateKey } from './create-keys.js';
 import { categoriesFromSave } from './categories.js';
+import { repairItemImages } from './meal-item-images.js';
 
 const _has = (o, k) => o != null && Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined;
 
@@ -22,8 +23,10 @@ const _has = (o, k) => o != null && Object.prototype.hasOwnProperty.call(o, k) &
  * 201 for a new row, 200 for the row a retry or a re-import lands on.
  */
 export function createMeal(u, body, img) {
-  const { name, nutrition, items, notes, is_recipe, portion, unit, servings, visibility, source_id,
+  const { name, nutrition, items: sentItems, notes, is_recipe, portion, unit, servings, visibility, source_id,
           source_app, source_external_id, source_url, import_warnings } = body;
+  // An ingredient picture only the sending phone could open (lib/meal-item-images.js).
+  const items = repairItemImages(sentItems, u);
   // Sent again (a retry, or the answer was lost): the meal made the first time.
   const createKey = cleanCreateKey(body.client_key);
   const made = findByCreateKey('meals', u, createKey);
@@ -96,7 +99,7 @@ export function updateMeal(existing, body, img) {
   // Only the fields a save says it changed, when it says (lib/rest-merge.js).
   const next = onlyChanged('meals', existing, {
     name: name ?? existing.name, nutrition: JSON.stringify(nutrition ?? JSON.parse(existing.nutrition || '{}')),
-    items: JSON.stringify(items ?? JSON.parse(existing.items || '[]')), img_url: img,
+    items: JSON.stringify(items != null ? repairItemImages(items, existing.user_id ?? null) : JSON.parse(existing.items || '[]')), img_url: img,
     notes: notes ?? existing.notes,
     // Kept since #332; a save that doesn't send them leaves them.
     categories: _has(body, 'categories') ? categoriesFromSave({ categories: body.categories }, existing).categories : existing.categories,

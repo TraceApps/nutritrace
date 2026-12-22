@@ -28,6 +28,7 @@ import { mirrorWeightToBodyStats } from '../lib/wellness-mirror.js';
 import { GOAL_HISTORY_FIELDS, GOAL_HISTORY_FIELD_OF_SETTING, GOAL_HISTORY_SETTING_KEYS, boundGoalDate, captureGoalSnapshot, currentGoalSnapshot, isGoalHistoryDate } from '../lib/goal-history.js';
 import { cleanCreateKey, findByCreateKey, setCreateKey } from '../lib/create-keys.js';
 import { clientClock, parseUtc, editMs, resolveNote, sqlTime, onServerClock } from '../lib/sync-clock.js';
+import { repairItemImages } from '../lib/meal-item-images.js';
 import { mergeEdit, deleteLoses, editRevives, rowTimes, readTimes, instantMs, stampTimes, createdTimes, isoTime, valueKey, laterThan } from '../lib/field-sync.js';
 import { writeSetting } from '../lib/setting-merge.js';
 import { SYNC_FIELDS, SYNC_GROUPS, SYNC_JSON } from '../lib/sync-fields.js';
@@ -536,6 +537,9 @@ router.post('/push', wrap(async (req, res) => {
 
     // ── Meals ────────────────────────────────────────────────────────────
     for (const m of meals) {
+      // An ingredient picture only this phone could open (an app from
+      // before the fix still sends them): lib/meal-item-images.js.
+      if (Array.isArray(m.items)) m.items = repairItemImages(m.items, u);
       const existing = m.server_id
         ? db.prepare('SELECT * FROM meals WHERE id = ?').get(m.server_id)
         : null;
