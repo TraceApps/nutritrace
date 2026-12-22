@@ -174,9 +174,10 @@ test('wiring: start, Connect Anyway, the shared resolver and the hand-built addr
 test('what is kept or sent on gets the real address back', () => {
   assert.match(read('../src/lib/api.js'), /_foodToApi[\s\S]*?img_url: serverMediaSource\(imgUrl \|\| img_url\) \|\| null/);
   assert.match(read('../src/lib/api.js'), /_mealToApi[\s\S]*?img_url: serverMediaSource\(imgUrl \|\| img_url\) \|\| null/);
-  assert.match(read('../src/lib/api-native.js'), /_foodToDb[\s\S]*?img_url: serverMediaSource\(imgUrl \|\| img_url\) \|\| null/);
-  assert.match(read('../src/lib/api-native.js'), /_mealToDb[\s\S]*?img_url: serverMediaSource\(imgUrl \|\| img_url\) \|\| null/);
-  assert.match(read('../src/lib/api-cached.js'), /function _stripResolvedImgUrl\(url\) \{\n  if \(!url\) return url;\n[^\n]*\n  url = serverMediaSource\(url\);/);
+  assert.match(read('../src/lib/api-native.js'), /_foodToDb[\s\S]*?img_url: _kept\(imgUrl \|\| img_url\) \|\| null/);
+  assert.match(read('../src/lib/image-address.js'), /const url = serverMediaSource\(shown\);/);
+  assert.match(read('../src/lib/api-native.js'), /_mealToDb[\s\S]*?img_url: _kept\(imgUrl \|\| img_url\) \|\| null/);
+  assert.match(read('../src/lib/api-cached.js'), /function _stripResolvedImgUrl\(url\) \{\n  if \(!url\) return url;\n(\s*\/\/[^\n]*\n)*  url = keptImageAddress\(url, /);
   assert.match(read('../src/stores/diary.js'), /i = \{ \.\.\.i, imgUrl: serverMediaSource\(i\.imgUrl\) \};/);
   assert.match(read('../src/lib/offline-edits.js'), /row\.img_url = serverMediaSource\(row\.imgUrl\)/);
   assert.match(read('../src/lib/offline-edits.js'), /out\.img_url = serverMediaSource\(out\.imgUrl\) \|\| null/);
@@ -184,7 +185,7 @@ test('what is kept or sent on gets the real address back', () => {
   assert.match(read('../src/lib/image-cache.js'), /addUrl\(serverMediaSource\(item\.imgUrl \|\| item\.img_url\)\)/);
   // No new round trip that keeps the app's own path.
   for (const f of ['src/lib/api.js', 'src/lib/api-native.js', 'src/lib/offline-edits.js', 'src/lib/migrate.js']) {
-    const bare = read(`../${f}`).split('\n').filter(l => /img_url\s*[:=]\s*[^,;]*\bimgUrl\s*(\|\||\?\?)/.test(l) && !/serverMediaSource/.test(l));
+    const bare = read(`../${f}`).split('\n').filter(l => /img_url\s*[:=]\s*[^,;]*\bimgUrl\s*(\|\||\?\?)/.test(l) && !/serverMediaSource|_kept\(|keptImageAddress/.test(l));
     assert.deepEqual(bare, [], `${f}: wrap with serverMediaSource()`);
   }
 });

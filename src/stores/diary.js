@@ -3,8 +3,9 @@ import { NtApi } from '../lib/api.js';
 import { Nutrition } from '../lib/nutrition.js';
 import { localDateStr, DB } from '../lib/db.js';
 import { regionalSetting } from './settings.js';
-import { resolveAssetUrl, isNative } from '../lib/platform.js';
+import { resolveAssetUrl, isNative, getServerUrl } from '../lib/platform.js';
 import { serverMediaSource } from '../lib/server-media.js';
+import { ownUploadPath } from '../lib/image-address.js';
 import { itemSourceRef } from '../lib/item-source.js';
 import { markCatalogItemUsed, countsUseHere } from '../lib/catalog-kind.js';
 import { foodServerIdFor, copyOfDiaryItem, copyToDays, moveItemsToMeal } from '../lib/diary-copy.js';
@@ -45,17 +46,15 @@ function _stripCachedPaths(items) {
     if (!i.imgUrl) return i;
     // The app's own path for a plain-HTTP server's picture (lib/server-media.js).
     i = { ...i, imgUrl: serverMediaSource(i.imgUrl) };
-    // Full server-host URL → strip back to relative /uploads/... path. See
-    // _stripResolvedImgUrl in src/lib/api-cached.js for the same logic; both
-    // strip functions need to keep full URLs OUT of the persisted snapshot,
+    // This server's full address → its relative /uploads/... path (see
+    // lib/image-address.js): full URLs stay OUT of the persisted snapshot,
     // since they'd otherwise round-trip through the diary table and trigger
-    // bad re-resolution on read.
-    try {
-      const idx = i.imgUrl.indexOf('/uploads/');
-      if (i.imgUrl.startsWith('http') && idx >= 0) {
-        return { ...i, imgUrl: i.imgUrl.slice(idx) };
-      }
-    } catch {}
+    // bad re-resolution on read. Only this server's: an item from a
+    // CookTrace recipe keeps CookTrace's own address.
+    if (/^https?:/i.test(i.imgUrl)) {
+      const path = ownUploadPath(i.imgUrl, getServerUrl() || localStorage.getItem('nt:lastServerUrl') || '');
+      if (path !== i.imgUrl) return { ...i, imgUrl: path };
+    }
     // Capacitor cached path → only restore to /uploads/<filename> when the basename
     // matches the server's localized image-naming pattern (timestamp-md5.ext, see
     // server/lib/image-localizer.js). Externally-proxied images get cached under

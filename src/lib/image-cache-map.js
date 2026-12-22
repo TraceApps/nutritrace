@@ -18,14 +18,9 @@ export function originalUrlForCachedImage(localUrl, imageMap) {
   const relativeUpload = originals.find(url => url.startsWith('/uploads/'));
   if (relativeUpload) return relativeUpload;
 
-  const absoluteUpload = originals.find(url => {
-    if (!/^https?:\/\//i.test(url)) return false;
-    try { return new URL(url).pathname.includes('/uploads/'); } catch { return false; }
-  });
-  if (absoluteUpload) {
-    const pathname = new URL(absoluteUpload).pathname;
-    return pathname.slice(pathname.indexOf('/uploads/'));
-  }
+  // Any other address is returned whole: a picture from another app's
+  // server (CookTrace's API gives full addresses) is not a path on this
+  // one. The caller shortens this server's own (image-address.js).
 
   // External images are also stored under a pathname-only key and their full
   // URL. The full URL retains the host and is therefore the useful one.

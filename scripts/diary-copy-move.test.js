@@ -236,8 +236,9 @@ async function loadStore() {
     "'../lib/nutrition.js'": stub('export const Nutrition = { sum: () => ({}), calculate: () => ({}) };'),
     "'../lib/db.js'": stub(`export const DB = { getSetting: (k, d) => d };
       export function localDateStr(d = new Date()) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }`),
-    "'../lib/platform.js'": stub('export const isNative = false; export const resolveAssetUrl = u => u;'),
+    "'../lib/platform.js'": stub('export const isNative = false; export const resolveAssetUrl = u => u; export const getServerUrl = () => \'\';'),
     "'../lib/server-media.js'": stub('export const serverMediaSource = u => u;'),
+    "'../lib/image-address.js'": stub('export const ownUploadPath = u => u;'),
     "'./settings.js'": stub('export const regionalSetting = (k, d) => d;'),
     "'../lib/item-source.js'": stub('export const itemSourceRef = () => null;'),
     "'../lib/catalog-kind.js'": stub('export const countsUseHere = () => true; export const markCatalogItemUsed = async (api, kind, item, date) => { globalThis.__ntCopyTest.used.push(date); };'),

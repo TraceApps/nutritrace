@@ -8,6 +8,7 @@ import test, { after } from 'node:test';
 import { originalUrlForCachedImage } from '../src/lib/image-cache-map.js';
 import { baseOf, changesOf, statsBase, statsChanges } from '../src/lib/sync-base.js';
 import * as categories from '../src/lib/categories.js';
+import { keptImageAddress } from '../src/lib/image-address.js';
 
 const temp = mkdtempSync(join(tmpdir(), 'nutritrace-recipe-sync-'));
 process.env.DB_PATH = join(temp, 'test.db');
@@ -47,7 +48,7 @@ function loadClient(file, names, bindings) {
 }
 
 // Plain-HTTP media rewriting is covered by server-media.test.js.
-const serverMedia = { serverMediaUrl: u => u, serverMediaSource: u => u };
+const serverMedia = { serverMediaUrl: u => u, serverMediaSource: u => u, keptImageAddress, };
 
 const original = '/uploads/1789925006553-d5692c924146.jpg';
 const cached = 'https://app.nutritrace.local/_capacitor_file_/data/image_cache/9a82x.jpg';
@@ -171,4 +172,21 @@ test("an ingredient shown by its offline copy is saved by its own address, never
   const items = JSON.parse(db.prepare('SELECT items FROM meals WHERE id=?').get(f.id).items);
   assert.deepEqual(items.map(i => i.imgUrl), [original, fromCookTrace, undefined, '/uploads/oats.jpg', '']);
   assert.ok(!JSON.stringify(items).includes('_capacitor_file_'), 'no phone-only path on the server');
+});
+
+test("a recipe brought from CookTrace keeps CookTrace's picture address when saved", async () => {
+  const f = fixture({ useCache: false });
+  const meal = await f.api.getMeal(f.id);
+  // CookTrace's API gives its pictures by full address; this server's
+  // /uploads/ has no such file.
+  const fromCookTrace = 'http://cooktrace.example:3003/uploads/1789000000000-abc.png';
+  await f.api.updateMeal(f.id, { ...meal, imgUrl: fromCookTrace, source_app: 'cooktrace' });
+  await f.requests[0].promise;
+  await f.pushChanges();
+  assert.equal(f.row().img_url, fromCookTrace);
+  // This server's own full address is still shortened.
+  await f.api.updateMeal(f.id, { ...meal, imgUrl: base + '/uploads/own.jpg' });
+  await f.requests[1].promise;
+  await f.pushChanges();
+  assert.equal(f.row().img_url, '/uploads/own.jpg');
 });

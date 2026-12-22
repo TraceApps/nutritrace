@@ -10,6 +10,7 @@ import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Capacitor } from '@capacitor/core';
 import { getServerUrl, getAuthToken, setImageMap } from './platform.js';
 import { serverMediaSource } from './server-media.js';
+import { ownUploadPath } from './image-address.js';
 
 const CACHE_DIR = 'image_cache';
 // Bump when the cache key derivation changes so existing users invalidate
@@ -162,15 +163,26 @@ export async function cacheAllImages(onProgress) {
 
   // Fetch image URLs from server
   const urlPairs = []; // [{ relative, full }]
+  // Paths used as such, and full addresses on another server, to drop the
+  // path-only key older versions wrote for those (below).
+  const usedPaths = new Set(), foreign = [];
 
   function addUrl(imgUrl) {
     if (!imgUrl) return;
     // Skip Capacitor cached paths and data URIs
     if (imgUrl.includes('_capacitor_file_') || imgUrl.startsWith('data:') || imgUrl.startsWith('file:')) return;
     try {
-      const rel = imgUrl.startsWith('http') ? new URL(imgUrl).pathname : imgUrl;
-      const full = imgUrl.startsWith('http') ? imgUrl : serverUrl + imgUrl;
-      urlPairs.push({ relative: rel, full });
+      if (!imgUrl.startsWith('http')) {
+        usedPaths.add(imgUrl);
+        urlPairs.push({ relative: imgUrl, full: serverUrl + imgUrl });
+        return;
+      }
+      // Only this server's pictures get a path-only key: a picture from
+      // another server (CookTrace's /uploads/...) is not a path on this one,
+      // and its key would stand for a picture of ours with the same name.
+      const own = ownUploadPath(imgUrl, serverUrl);
+      if (own === imgUrl) foreign.push({ path: new URL(imgUrl).pathname, full: imgUrl });
+      urlPairs.push({ relative: own, full: imgUrl });
     } catch {
       // Invalid URL — skip
     }
@@ -202,6 +214,10 @@ export async function cacheAllImages(onProgress) {
       for (const item of items) addUrl(serverMediaSource(item.imgUrl || item.img_url));
     }
   } catch {}
+
+  for (const { path, full } of foreign) {
+    if (!usedPaths.has(path) && imageMap[path] && imageMap[path] === imageMap[full]) delete imageMap[path];
+  }
 
   // Deduplicate and filter out already-cached
   const seen = new Set();

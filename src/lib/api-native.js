@@ -20,8 +20,8 @@ import { Filesystem, Directory } from '@capacitor/filesystem';
 
 // ── Field mapping helpers (mirror server-side NtApi in api.js) ─────────────
 
-import { resolveAssetUrl } from './platform.js';
-import { serverMediaSource } from './server-media.js';
+import { resolveAssetUrl, restoreCachedAssetUrl, getServerUrl } from './platform.js';
+import { keptImageAddress } from './image-address.js';
 import { cleanCategories, storedCategories, foodCategoryFields } from './categories.js';
 
 function _foodFromDb(row) {
@@ -30,11 +30,20 @@ function _foodFromDb(row) {
   return { ...rest, imgUrl: resolveAssetUrl(img_url) || '', categories: storedCategories(row) };
 }
 
+// A picture as this phone keeps it, from the address a screen showed: back
+// to its own address (lib/image-address.js), a picture only this phone has
+// kept as it is. Use Locally reads pictures from the last server used.
+const _kept = url => keptImageAddress(url, {
+  restore: restoreCachedAssetUrl,
+  server: getServerUrl() || localStorage.getItem('nt:lastServerUrl') || '',
+  onPhone: true,
+});
+
 function _foodToDb(food) {
   const { imgUrl, img_url, categories, category, ...rest } = food;
   return {
     ...rest,
-    img_url: serverMediaSource(imgUrl || img_url) || null,
+    img_url: _kept(imgUrl || img_url) || null,
     ...foodCategoryFields({ categories, category }),
   };
 }
@@ -47,7 +56,10 @@ function _mealFromDb(row) {
 
 function _mealToDb(meal) {
   const { imgUrl, img_url, ...rest } = meal;
-  return { ...rest, img_url: serverMediaSource(imgUrl || img_url) || null, ...('categories' in meal ? { categories: cleanCategories(meal.categories) } : {}) };
+  // The ingredients too: the meal editor copies each food in with its
+  // picture as the screen showed it.
+  if (Array.isArray(rest.items)) rest.items = rest.items.map(i => (i && i.imgUrl ? { ...i, imgUrl: _kept(i.imgUrl) } : i));
+  return { ...rest, img_url: _kept(imgUrl || img_url) || null, ...('categories' in meal ? { categories: cleanCategories(meal.categories) } : {}) };
 }
 
 // ── NtApi native implementation ────────────────────────────────────────────

@@ -7,6 +7,7 @@ import { once } from 'node:events';
 import test, { after } from 'node:test';
 import { baseOf, changesOf, statsBase, statsChanges } from '../src/lib/sync-base.js';
 import * as categories from '../src/lib/categories.js';
+import { keptImageAddress } from '../src/lib/image-address.js';
 
 const temp = mkdtempSync(join(tmpdir(), 'nutritrace-recipe-sync-'));
 process.env.DB_PATH = join(temp, 'test.db');
@@ -34,7 +35,7 @@ after(async () => {
 // supplied by the fixture. Only module syntax/Vite's build flag are removed;
 // the production API mapping and complete pushChanges implementation run here.
 // Plain-HTTP media rewriting is covered by server-media.test.js.
-const serverMedia = { serverMediaUrl: u => u, serverMediaSource: u => u };
+const serverMedia = { serverMediaUrl: u => u, serverMediaSource: u => u, keptImageAddress, restoreCachedAssetUrl: () => null, };
 
 function loadClient(file, names, bindings) {
   const source = readFileSync(new URL(`../src/lib/${file}`, import.meta.url), 'utf8')

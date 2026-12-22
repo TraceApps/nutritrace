@@ -24,7 +24,7 @@ import {
 } from './platform.js';
 import { schedulePush, flushCompletionOps } from './sync.js';
 import { cleanCategories, storedCategories, foodCategoryFields } from './categories.js';
-import { serverMediaSource } from './server-media.js';
+import { keptImageAddress } from './image-address.js';
 
 function _headers() {
   const h = { 'Content-Type': 'application/json' };
@@ -63,26 +63,13 @@ const _answered = e => /^API error \d+/.test(String(e?.message || ''));
 // diary item snapshots in stores/diary.js.
 function _stripResolvedImgUrl(url) {
   if (!url) return url;
-  // The app's own path for a plain-HTTP server's picture (lib/server-media.js).
-  url = serverMediaSource(url);
-  // Full server-host URL → strip back to relative /uploads/... path. The
-  // native client's resolveAssetUrl prepends `<serverUrl>` to relative
-  // upload paths for display; without this strip, the full URL gets written
-  // back to the foods table on save, and then the (pre-removal) boot-time
-  // image-localizer loop on the server would re-download from itself on
-  // every restart, giving the row a fresh filename and orphaning every
-  // diary snapshot that still pointed at the previous name.
-  try {
-    const idx = url.indexOf('/uploads/');
-    if (url.startsWith('http') && idx >= 0) {
-      return url.slice(idx);
-    }
-  } catch {}
-  // Capacitor cache filenames are hashes and cannot be converted back by
-  // inspecting their basename. Recover the exact source from the cache map.
-  if (url.includes('_capacitor_file_') || url.includes('/image_cache/')) {
-    return restoreCachedAssetUrl(url) || '';
-  }
+  // The offline copy, this server's full address (written back to the
+  // foods table, it once sent the server's image localizer round in
+  // circles), the app's own path for a plain-HTTP server: back to the
+  // picture's own address (lib/image-address.js). Only this server's
+  // /uploads/ is shortened; a recipe from CookTrace keeps CookTrace's.
+  url = keptImageAddress(url, { restore: restoreCachedAssetUrl, server: _imageServer() });
+  if (!url) return url;
   // Proxy URL (`/api/proxy?url=https://...`) → restore the inner URL.
   if (url.includes('/api/proxy?url=')) {
     try {
@@ -134,21 +121,14 @@ function _mealFromApi(row) {
 }
 
 // An ingredient's picture as the meal keeps it. The meal editor copies the
-// whole food into the row, its picture as the screen showed it: the
-// phone's offline copy, this server's full address, or the app's own path
-// for a plain-HTTP server. Those go back to the picture's own address, as
-// the meal's own picture does (_stripResolvedImgUrl). Any other address is
-// kept: an ingredient brought from CookTrace is stored with CookTrace's
-// own http://.../uploads/... address, never shown-and-copied, and must
-// not be read as this server's.
-function _itemImg(url) {
-  if (!url || typeof url !== 'string') return url;
-  url = serverMediaSource(url);
-  if (url.includes('_capacitor_file_') || url.includes('/image_cache/')) return restoreCachedAssetUrl(url) || '';
-  const server = getServerUrl();
-  if (server && url.startsWith(server + '/uploads/')) return url.slice(server.length);
-  return url;
-}
+// whole food into the row, its picture as the screen showed it: back to the
+// picture's own address, as the meal's own picture (lib/image-address.js).
+// An ingredient brought from CookTrace keeps CookTrace's address.
+const _itemImg = url => keptImageAddress(url, { restore: restoreCachedAssetUrl, server: _imageServer() });
+
+// The server pictures are placed on: the saved one, or the last one used
+// (as platform.js resolveAssetUrl reads it).
+const _imageServer = () => getServerUrl() || localStorage.getItem('nt:lastServerUrl') || '';
 
 function _mealToApi(meal) {
   const { imgUrl, img_url, ...rest } = meal;
