@@ -30,6 +30,7 @@ test('contentText: OpenAI content blocks keep only the visible text', () => {
   ]), 'OK');
   assert.equal(contentText([{ type: 'text', text: 'Line one' }, { type: 'text', text: 'Line two' }]), 'Line one\nLine two');
   assert.equal(contentText([{ type: 'refusal', refusal: 'No.' }]), '');
+  assert.equal(contentText([null, { type: 'text', text: 'OK' }]), 'OK');
 });
 
 test('stoppedShort: no words and no tool call is empty, in every format', () => {

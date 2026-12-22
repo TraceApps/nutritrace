@@ -149,7 +149,7 @@ export function contentText(content) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content
-    .map(part => typeof part === 'string' ? part : (!part?.type || part.type === 'text') && typeof part.text === 'string' ? part.text : '')
+    .map(part => typeof part === 'string' ? part : (!part?.type || part.type === 'text') && typeof part?.text === 'string' ? part.text : '')
     .filter(Boolean)
     .join('\n');
 }
