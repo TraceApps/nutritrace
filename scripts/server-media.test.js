@@ -168,7 +168,7 @@ test('wiring: start, Connect Anyway, the shared resolver and the hand-built addr
   assert.match(platform, /if \(path\.startsWith\('http'\)\) return serverMediaUrl\(path\);/);
   // The app's icons come from the app, not the server (as before).
   assert.match(platform, /if \(_isBundledAssetPath\(path\)\) return path;/);
-  assert.match(read('../src/routes/settings/ServerConnection.svelte'), /<img src=\{serverMediaUrl\(/);
+  assert.match(read('../src/routes/settings/ServerConnection.svelte'), /<img src=\{providerLogo\(/);
 });
 
 test('what is kept or sent on gets the real address back', () => {

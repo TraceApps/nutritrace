@@ -1,6 +1,7 @@
 <script>
   import { _ } from 'svelte-i18n';
   import { setNativeMode, setServerUrl, setAuthToken, resolveAssetUrl, iconUrl, explainConnectError } from '../lib/platform.js';
+  import { providerLogo } from '../lib/provider-logo.js';
   import { checkServer, checkPagesCanRead, discoverSignIn, optionsErrorText, passwordSignIn, openSsoSignIn, keepSsoLogoutHint } from '../lib/server-signin.js';
   import { showError, showSuccess } from '../stores/toast.js';
   import { DB } from '../lib/db.js';
@@ -285,7 +286,7 @@
                      providers) or the image fails to load. Same pattern
                      Login.svelte uses for consistency. -->
                 {#if p.logo_url}
-                  <img src={resolveAssetUrl(p.logo_url)} alt="" class="oidc-logo" on:error={e => e.target.style.display='none'} />
+                  <img src={providerLogo(validatedUrl, p.logo_url)} alt="" class="oidc-logo" on:error={e => e.target.style.display='none'} />
                 {:else}
                   <span class="material-symbols-rounded" style="font-size:20px">login</span>
                 {/if}
