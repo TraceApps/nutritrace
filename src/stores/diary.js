@@ -283,7 +283,9 @@ async function _save(entry, statsChanged = null) {
       // Add water goal from waterGoalMl setting (it's separate from the goals object)
       const waterGoal = DB.getSetting('waterGoalMl', 0);
       if (waterGoal > 0) goals.water_ml = { min: waterGoal };
-      await checkGoals(goals, { ...totals, water_ml: waterMl });
+      // Not awaited: it may read the Dynamic/Adaptive figure, and a save mustn't wait on that.
+      checkGoals(goals, { ...totals, water_ml: waterMl })
+        .catch(e => console.debug('[diary] goal check failed:', e.message));
     } catch (e) {
       console.debug('[diary] goal check failed:', e.message);
     }
