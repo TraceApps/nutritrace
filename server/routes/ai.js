@@ -4,7 +4,7 @@ import { wrap } from '../logger.js';
 import { AI_DEFAULT_MODELS, getAiConfig } from '../ai.js';
 import { makeRateLimiter } from '../middleware/rate-limit.js';
 import { getOpenAIChatParams, openAIBase } from '../lib/openai-chat-params.js';
-import { REPLY_MAX_TOKENS, sendForReply, stoppedShort, stoppedShortError } from '../lib/trace-reply.js';
+import { REPLY_MAX_TOKENS, sendForReply, stoppedShort, stoppedShortError, contentText } from '../lib/trace-reply.js';
 import { toolMessagesForOpenAI, toolNameFor, rememberToolCalls } from '../lib/tool-messages.js';
 import { geminiToolResponse } from '../lib/gemini-tool-response.js';
 import { createToolSupportMemory, sendWithToolFallback } from '../lib/tool-support.js';
@@ -369,20 +369,21 @@ async function _callOpenAI(apiKey, model, messages, systemPrompt, tools, baseUrl
   if (short && !(toolsOff && short === 'empty')) throw stoppedShortError(short);
 
   const msg = data.choices?.[0]?.message || {};
+  const text = contentText(msg.content);
   if (toolsOff || !msg.tool_calls || msg.tool_calls.length === 0) {
-    if (!toolsDropped) return { text: msg.content || '' };
+    if (!toolsDropped) return { text };
     // toolsRouted: the refusal named another model than the one asked for
     // (a gateway that routes one name to many models).
     return toolsRouted
-      ? { text: msg.content || '', toolsUnsupported: true, toolsRouted: true }
-      : { text: msg.content || '', toolsUnsupported: true };
+      ? { text, toolsUnsupported: true, toolsRouted: true }
+      : { text, toolsUnsupported: true };
   }
   const toolCalls = msg.tool_calls.map(tc => ({
     id:   tc.id,
     name: tc.function?.name,
     args: _safeJsonParse(tc.function?.arguments, {}),
   }));
-  return { assistantMessage: msg, toolCalls };
+  return { assistantMessage: Array.isArray(msg.content) ? { ...msg, content: text || null } : msg, toolCalls };
 }
 
 async function _callGemini(apiKey, model, messages, systemPrompt, tools, toolsOff = false) {

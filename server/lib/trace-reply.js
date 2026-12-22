@@ -139,9 +139,21 @@ export function createRepeatGuard(readOnly) {
 
 // Words, not just spaces: OpenAI's content is a string, or a list of parts.
 const hasWords = (text) => typeof text === 'string' && text.trim() !== '';
-const contentWords = (content) => Array.isArray(content)
-  ? content.some(p => hasWords(typeof p === 'string' ? p : p?.text))
-  : hasWords(content);
+
+/**
+ * The visible text of OpenAI's `message.content`: a string as it is, or the
+ * text parts of a list. Some OpenAI-compatible models answer with a list of
+ * typed blocks, including a `thinking` block that is not part of the answer.
+ */
+export function contentText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map(part => typeof part === 'string' ? part : (!part?.type || part.type === 'text') && typeof part.text === 'string' ? part.text : '')
+    .filter(Boolean)
+    .join('\n');
+}
+const contentWords = (content) => hasWords(contentText(content));
 
 /**
  * Why a reply stopped short, or null: 'length' when it reached its limit

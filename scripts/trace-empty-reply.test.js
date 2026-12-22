@@ -17,9 +17,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import test from 'node:test';
-import { stoppedShort, stoppedShortError, resendIfEmpty } from '../src/lib/trace-reply.js';
+import { stoppedShort, stoppedShortError, resendIfEmpty, contentText } from '../src/lib/trace-reply.js';
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
+
+test('contentText: OpenAI content blocks keep only the visible text', () => {
+  assert.equal(contentText('Logged.'), 'Logged.');
+  assert.equal(contentText(null), '');
+  assert.equal(contentText([
+    { type: 'thinking', thinking: [{ type: 'text', text: 'Need to answer OK.' }] },
+    { type: 'text', text: 'OK' },
+  ]), 'OK');
+  assert.equal(contentText([{ type: 'text', text: 'Line one' }, { type: 'text', text: 'Line two' }]), 'Line one\nLine two');
+  assert.equal(contentText([{ type: 'refusal', refusal: 'No.' }]), '');
+});
 
 test('stoppedShort: no words and no tool call is empty, in every format', () => {
   const openai = (message, finish_reason = 'stop') => ({ choices: [{ index: 0, finish_reason, message: { role: 'assistant', ...message } }] });
