@@ -8,7 +8,7 @@
   import DatePicker from '../components/ui/DatePicker.svelte';
   import DayPicker  from '../components/ui/DayPicker.svelte';
   import { resolveAssetUrl, isNative, getServerUrl } from '../lib/platform.js';
-  import { resolveGoalFor } from '../lib/goal-resolver.js';
+  import { resolveGoalFor, effectiveCalorieGoal } from '../lib/goal-resolver.js';
   import { recommendedTargets } from '../lib/daily-targets.js';
   import { currentUser } from '../stores/auth.js';
   import { fade, slide, fly } from 'svelte/transition';
@@ -533,12 +533,10 @@
   // weekday" turned on. See src/lib/goal-resolver.js for the full
   // rationale and the shared behavior with Statistics.
   $: _fixedGoal = resolveGoalFor($goals?.calories, $currentDate) ?? 2000;
-  $: caloriesGoal =
-       ($calorieGoalMode === 'dynamic' && _dynamicCaloriesOut != null)
-         ? Math.round(_dynamicCaloriesOut * $calorieGoalFactor)
-       : ($calorieGoalMode === 'adaptive' && _adaptiveTdee != null)
-         ? Math.round(_adaptiveTdee * $calorieGoalFactor)
-       : _fixedGoal;
+  $: caloriesGoal = effectiveCalorieGoal(_fixedGoal, {
+       mode: $calorieGoalMode, factor: $calorieGoalFactor,
+       caloriesOut: _dynamicCaloriesOut, tdee: _adaptiveTdee,
+     });
   // `quiet`: read again after a sync; a failed read keeps what is shown.
   async function _loadDynamicGoal(date, { quiet = false } = {}) {
     if ($calorieGoalMode !== 'dynamic') return;

@@ -8,6 +8,7 @@
 import { settingPrefix } from './setting-key.js';
 import { isNative, resolveAssetUrl } from './platform.js';
 import { SECRET_SET } from './secret-set.js';
+import { resolveGoalFor, goalBoundsFor, effectiveCalorieGoal, MACRO_DENSITY } from './goal-resolver.js';
 import { LocalNotifications } from '@capacitor/local-notifications';
 
 // Verbose notification logs gated on dev OR opt-in verbose mode
@@ -314,6 +315,22 @@ const GOAL_UNITS = {
   active_minutes: 'min', distance_km: 'km', calories_out: 'kcal',
 };
 
+/** The calorie goal percent macros convert against: the Diary's, Dynamic and Adaptive included (#375). */
+async function _calorieGoalFor(goals, day) {
+  const fixed = resolveGoalFor(goals.calories, day) ?? 2000;
+  const mode = _getSetting('calorieGoalMode', 'fixed');
+  let caloriesOut, tdee;
+  try {
+    const { NtApi } = await import('./api.js');
+    if (mode === 'dynamic') caloriesOut = (await NtApi.get(`/api/wellness/calories-out?date=${day}`)).calories_out;
+    if (mode === 'adaptive') {
+      const r = await NtApi.get('/api/goals/adaptive-tdee');
+      if (r?.ready) tdee = r.tdee;
+    }
+  } catch { /* no figure: the fixed goal, as in the Diary */ }
+  return effectiveCalorieGoal(fixed, { mode, factor: _getSetting('calorieGoalFactor', 1), caloriesOut, tdee });
+}
+
 /**
  * Check all goals against current values and fire notifications for any that are met.
  * @param {Object} goals — the user's goals object { calories: { min, max }, proteins: { min }, ... }
@@ -337,15 +354,23 @@ export async function checkGoals(goals, values) {
   _resetCelebrations();
   _dlog('[notifications] checkGoals:', { goals: Object.keys(goals), values: Object.keys(values) });
 
-  for (const [key, goal] of Object.entries(goals)) {
-    if (!goal) continue;
+  const day = new Date().toLocaleDateString('sv-SE');
+  const needsCalGoal = Object.entries(goals)
+    .some(([key, g]) => g?.isPercent && MACRO_DENSITY[key] && values[key] != null);
+  const calGoal = needsCalGoal ? await _calorieGoalFor(goals, day) : null;
+
+  for (const [key, rawGoal] of Object.entries(goals)) {
+    if (!rawGoal) continue;
     const val = values[key];
     if (val == null) continue;
 
+    // Percent macros and per-weekday goals resolve to today's target in the
+    // same units as `val` (#375); `goal` has min/max already converted.
+    const goal = { ...rawGoal, ...goalBoundsFor(rawGoal, day, calGoal, MACRO_DENSITY[key]) };
     const target = goal.min ?? goal.max;
     if (target == null) continue;
 
-    const celebKey = `${key}_${new Date().toLocaleDateString('sv-SE')}`;
+    const celebKey = `${key}_${day}`;
     if (_celebratedToday.has(celebKey)) { _dlog(`[notifications] ${key} already celebrated`); continue; }
 
     _dlog(`[notifications] checking ${key}: val=${val}, min=${goal.min}, max=${goal.max}`);

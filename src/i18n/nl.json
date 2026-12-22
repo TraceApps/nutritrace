@@ -30,7 +30,25 @@
       "off_prepared_only": "open food facts voegd aleen dingend to \"als voorbereidt\" voor dit product. Tik edit aan om te,kieze/te zien of je het wil gebruiken",
       "delete_confirm_title": "Verwijder dit type voedsel?",
       "deleted": "Eten is Verwijdert",
-      "delete_meal_aria": "Verwijdert Eten"
+      "delete_meal_aria": "Verwijdert Eten",
+      "delete_meal_confirm_body": "\"{name}\" Zal verwijdert worden van je maaltijde. bestaande maaltijd entrees zullen behouden worden.",
+      "meal_deleted": "maaltijd verwijdert",
+      "delete_recipe_aria": "verwijder recept",
+      "delete_recipe_confirm_title": "Will je dit recept verwijderen?"
     }
+  },
+  "trace_turn": {
+    "failed": "gefaald"
+  },
+  "trace_steps": {
+    "get_diary": "bekijk je dagboek",
+    "add_activity_entry": "log een activiteidt",
+    "get_diary_averages": "verneem je gemiddelde",
+    "get_logging_streak": "kijk  naar je langste logging streak",
+    "get_fasting_history": "bekijk hoe vaak je gevast heb",
+    "get_adaptive_tdee": "bekijk naar je adative TDEE",
+    "log_food": "gelogde voedsel/eten",
+    "log_quick_calories": "gelogde calorien",
+    "get_coaching_clients": "bekeek je clienten"
   }
 }
