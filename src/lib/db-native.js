@@ -1004,9 +1004,21 @@ export async function dbGetMeal(id) {
 
 export async function dbCreateMeal(data) {
   const db = await getDb();
+  // Imported again from the same source (a CookTrace recipe): that copy is
+  // updated and keeps its categories, as on the server (lib/meal-save.js).
+  if (data.source_app && data.source_external_id) {
+    const had = _row(await db.query(
+      `SELECT id FROM meals WHERE user_id = ? AND source_app = ? AND source_external_id = ? AND deleted_at IS NULL`,
+      [LOCAL_USER_ID, data.source_app, data.source_external_id]));
+    if (had) {
+      const { categories } = await dbGetMeal(had.id);
+      const { _changed, ...row } = await dbUpdateMeal(had.id, { ...data, categories });
+      return row;
+    }
+  }
   const r = await db.run(
-    `INSERT INTO meals (user_id, name, nutrition, items, img_url, notes, categories, is_recipe, portion, unit, servings, updated_at, sync_status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+    `INSERT INTO meals (user_id, name, nutrition, items, img_url, notes, categories, is_recipe, portion, unit, servings, source_app, source_external_id, source_url, updated_at, sync_status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
     [
       LOCAL_USER_ID,
       data.name,
@@ -1019,6 +1031,10 @@ export async function dbCreateMeal(data) {
       data.portion ?? 100,
       data.unit || 'g',
       data.servings != null ? Math.max(1, parseInt(data.servings) || 1) : null,
+      // Where it came from (a CookTrace recipe).
+      data.source_app || null,
+      data.source_external_id || null,
+      data.source_url || null,
       _editNow(),
     ]
   );
@@ -1074,7 +1090,8 @@ export async function dbBumpMealUsage(id, date) {
 export async function dbCopyMeal(id) {
   const original = await dbGetMeal(id);
   if (!original) throw new Error('Meal not found');
-  const { id: _id, created_at: _ca, ...rest } = original;
+  // A copy is its own recipe, not the source's.
+  const { id: _id, created_at: _ca, source_app: _sa, source_external_id: _se, source_url: _su, ...rest } = original;
   return dbCreateMeal({ ...rest, name: original.name + ' (copy)' });
 }
 

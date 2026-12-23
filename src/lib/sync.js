@@ -426,6 +426,10 @@ async function pushChanges({ token = getAuthToken(), signal = null, gen = accoun
       is_recipe: m.is_recipe,
       portion: m.portion, unit: m.unit,
       servings: m.servings ?? null,
+      // Where a recipe came from (CookTrace), for a new row.
+      source_app: m.source_app || null,
+      source_external_id: m.source_external_id || null,
+      source_url: m.source_url || null,
       favorite: m.favorite || 0,
       usage_count: m.usage_count || 0,
       last_used_at: m.last_used_at || null,

@@ -1081,8 +1081,11 @@
   // editor opens, and its Save makes or updates the copy.
   async function _pickExternalRecipe(mapped) {
     if (!pickMode) return openMealEditor(mapped, true);
-    let mine = localRecipes.find(r => r.source_app === mapped.source_app
+    const copyIn = list => list.find(r => r.source_app === mapped.source_app
       && r.source_external_id === mapped.source_external_id);
+    // Not in the list on screen: read it again before making a copy, since
+    // saving over one made meanwhile would undo changes made to it.
+    let mine = copyIn(localRecipes) || copyIn(await NtApi.getRecipes());
     if (!mine) {
       mine = await NtApi.createMeal(importedRecipeToSave(mapped));
       localRecipes = [mine, ...localRecipes];

@@ -16,10 +16,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- **Adding a CookTrace recipe to the diary adds it** ([#370](https://github.com/TraceApps/nutritrace/pull/370), thanks @erahhal). Picking one from the diary's + opened the import editor, and saving it logged nothing. It's now saved to your recipes and logged in one go, using your own copy if you have one. All lists a recipe you've imported once.
 - **A smaller Docker image.** The compiler and download caches used to build the server's parts no longer ship in the image, so it's about 370 MB instead of about 820 MB on amd64. Nothing else changes.
 
 ### Fixed
 
+- **A CookTrace recipe imported in the Android app keeps its link to CookTrace.** The app dropped it, so importing the recipe again made a second copy instead of updating the first.
 - **Profile photos and pictures from a restored backup show in Use Locally, and go up when you connect to a server.** They are files on the phone, which Android's web view refused to open, so they never showed, and Connect sent the server a path only the phone has. A phone that already connected sends the imported pictures it still has with its next syncs; ones that came from a restored backup need adding again there. Restoring a second backup no longer replaces the first one's pictures.
 - **Pictures saved under an earlier address of your server show again.** Some were saved by the server's full address (`http://192.168.1.20:3001/uploads/...`) and disappeared once the address changed. The server now recognizes its own files whatever address they were saved under, on every save and once when it starts, with no change to edit times.
 - **A photo copied into a meal's ingredients is stored as a file**, not embedded whole in the meal.

@@ -565,14 +565,21 @@ router.post('/push', wrap(async (req, res) => {
         const mKey = cleanCreateKey(m.client_key);
         const mMade = findByCreateKey('meals', u, mKey);
         if (mMade) { result.meals.push({ client_id: m.client_id, server_id: mMade.id, ...madeAnswer('meals', mMade) }); continue; }
+        // The same source's recipe is already here, as for foods above.
+        if (m.source_app && m.source_external_id) {
+          const same = db.prepare(`SELECT id, deleted_at FROM meals WHERE user_id IS ? AND source_app = ? AND source_external_id = ?`).get(u ?? null, m.source_app, m.source_external_id);
+          if (same && !same.deleted_at) { result.meals.push({ client_id: m.client_id, server_id: same.id, row: _out(winner('meals', same.id)) }); continue; }
+          if (same) db.prepare(`UPDATE meals SET source_app = NULL, source_external_id = NULL WHERE id = ?`).run(same.id);
+        }
         const vis = resolveNewItemVisibility(u);
         const r = db.prepare(
-          `INSERT INTO meals (user_id, name, nutrition, items, img_url, notes, categories, is_recipe, portion, unit, servings, favorite, usage_count, last_used_at, visibility, field_times, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+          `INSERT INTO meals (user_id, name, nutrition, items, img_url, notes, categories, is_recipe, portion, unit, servings, favorite, usage_count, last_used_at, source_app, source_external_id, source_url, visibility, field_times, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
         ).run(u, m.name, JSON.stringify(m.nutrition || {}), JSON.stringify(m.items || []),
           m.img_url || null, m.notes || null, PUSH_VALUES.meals.categories(m), m.is_recipe ? 1 : 0, m.portion ?? 100, m.unit || 'g',
           Math.max(1, parseInt(m.servings) || 1),
           m.favorite ? 1 : 0, m.usage_count || 0, m.last_used_at || null,
+          m.source_app || null, m.source_external_id || null, m.source_url || null,
           vis, madeTimes(m.updated_at));
         setCreateKey('meals', r.lastInsertRowid, mKey);
         result.meals.push({ client_id: m.client_id, server_id: r.lastInsertRowid });

@@ -2822,6 +2822,38 @@ test('a recipe saved on the phone, online, after it was deleted on the web comes
   assert.deepEqual(q('SELECT deleted_at, notes FROM meals WHERE id = ?', m.id)[0], { deleted_at: null, notes: 'Saved while online' }, 'and the server has the recipe back with it');
 });
 
+test('a CookTrace recipe made on the phone keeps its source: imported again it is the same recipe, there and on the server', async (t) => {
+  if (skip(t)) return;
+  const ct = `{ name: 'CT Chili', is_recipe: true, portion: 200, unit: 'g', servings: 2, items: [], nutrition: { calories: 300 },
+    source_app: 'cooktrace', source_external_id: 'recipe:71', source_url: 'https://ct.example/#/recipes/71' }`;
+  const r = phone('ct-recipe', A, `
+    await p.sync();
+    const a = await p.api.createMeal({ ...${ct}, categories: ['Dinner'] });
+    const b = await p.api.createMeal({ ...${ct}, name: 'CT Chili 2', categories: [] });
+    const copy = await p.api.copyMeal(a.id).catch(() => null);
+    await p.sync(); await p.sync();
+    const c = await p.api.createMeal({ ...${ct}, name: 'CT Chili 3' });
+    await p.sync();
+    const mine = (await p.api.getRecipes()).filter(x => x.source_external_id === 'recipe:71');
+    p.done({ same: a.id === b.id && b.id === c.id, n: mine.length, name: mine[0]?.name, cats: mine[0]?.categories });`);
+  assert.deepEqual(r, { same: true, n: 1, name: 'CT Chili 3', cats: ['Dinner'] });
+  assert.deepEqual(q(`SELECT name, source_app, source_url FROM meals WHERE source_external_id = 'recipe:71' AND deleted_at IS NULL`),
+    [{ name: 'CT Chili 3', source_app: 'cooktrace', source_url: 'https://ct.example/#/recipes/71' }]);
+});
+
+test("a CookTrace recipe already on the server, which the phone hasn't heard of, isn't doubled or written over by the phone's", async (t) => {
+  if (skip(t)) return;
+  const src = { is_recipe: true, portion: 200, unit: 'g', servings: 2, items: [], source_app: 'cooktrace', source_external_id: 'recipe:72' };
+  phone('ct-recipe-web', A, `await p.sync(); p.done();`);
+  const web = await http(A, 'POST', '/api/meals', { ...src, name: 'Edited on the web', nutrition: { calories: 250 } });
+  const r = phone('ct-recipe-web', A, `
+    await p.offline(async () => { await p.api.createMeal({ ...${JSON.stringify(src)}, name: 'From CookTrace', nutrition: { calories: 300 } }); });
+    await p.sync(); await p.sync();
+    p.done((await p.api.getRecipes()).filter(x => x.source_external_id === 'recipe:72').map(x => [x.server_id, x.name]));`);
+  assert.deepEqual(r, [[web.id, 'Edited on the web']]);
+  assert.deepEqual(q(`SELECT id, name FROM meals WHERE name IN ('Edited on the web', 'From CookTrace') AND deleted_at IS NULL`), [{ id: web.id, name: 'Edited on the web' }]);
+});
+
 // Filling in a link (an ingredient's food, a diary item's food, now it has a
 // server id) is not a change anyone makes, so it can't be stamped as one made
 // now. The server judges a pushed row by its edit time: a link made now

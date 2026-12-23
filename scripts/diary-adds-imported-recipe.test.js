@@ -18,7 +18,9 @@ const fn = src.slice(src.indexOf('async function _pickExternalRecipe('), src.ind
 test('in the diary, an external recipe is added; elsewhere the import editor opens', () => {
   assert.match(fn, /if \(!pickMode\) return openMealEditor\(mapped, true\);/);
   // The copy imported before, by its source, else a new one saved as the editor would.
-  assert.match(fn, /localRecipes\.find\(r => r\.source_app === mapped\.source_app\s*&& r\.source_external_id === mapped\.source_external_id\)/);
+  assert.match(fn, /list\.find\(r => r\.source_app === mapped\.source_app\s*&& r\.source_external_id === mapped\.source_external_id\)/);
+  // Read again before a copy is made: saving over one the screen didn't know of would undo its changes.
+  assert.match(fn, /let mine = copyIn\(localRecipes\) \|\| copyIn\(await NtApi\.getRecipes\(\)\);/);
   assert.match(fn, /await NtApi\.createMeal\(importedRecipeToSave\(mapped\)\)/);
   // Then logged as a saved recipe is: one serving, or the quantity prompt.
   assert.match(fn, /return pickFood\(mine\);/);
