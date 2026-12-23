@@ -48,6 +48,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Security
 
+- **Updated packages with known security problems**: hono and semver on the server, and vite, cross-spawn, tar and others in the tools that build the app, which aren't in the Docker image.
 - **cross-spawn** 7.1.2 closes [GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m). It only affects Windows, and only the MCP library brings it in, so NutriTrace in Docker was never exposed.
 
 ### Translations
