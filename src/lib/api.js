@@ -539,6 +539,71 @@ const USDA = {
   }
 };
 
+// ── Extra local Parquet food databases (#193) ──────────────────────────────
+// Read-only server endpoints exposing drop-in *.parquet databases from
+// EXTRA_FOOD_DBS_DIR. Maps hits with mapOffProduct directly so they stay out
+// of _offInfo (never triggering live OFF hydration or OFF-missing notices).
+const ExtraFoodDbs = {
+  _mapProduct(p, source) {
+    const mapped = mapOffProduct(p, {
+      lang: _getOffSearchLanguage(),
+      importPortion: _getOffImportPortion(),
+    });
+    if (!mapped) return null;
+    if (source?.id) mapped._source = 'extra:' + source.id;
+    if (source?.name) mapped._sourceName = source.name;
+    mapped._offHydrated = true;
+    return mapped;
+  },
+
+  async listSources() {
+    if (isNative && !getServerUrl()) {
+      return { enabled: false, dir_missing: false, sources: [] };
+    }
+    try {
+      return await NtApi.get('/api/extra-food-dbs/sources');
+    } catch {
+      return { enabled: false, dir_missing: false, sources: [] };
+    }
+  },
+
+  async searchByNameWithMeta(sourceId, query, page = 1, pageSize = 50) {
+    page = page || 1;
+    if (!sourceId || (isNative && !getServerUrl())) {
+      return { items: [], totalHits: 0, page, hasMore: false };
+    }
+    try {
+      const qs = new URLSearchParams({
+        source: String(sourceId),
+        q: String(query || ''),
+        page: String(page),
+        page_size: String(pageSize),
+      });
+      const data = await NtApi.get(`/api/extra-food-dbs/search?${qs.toString()}`);
+      const source = data?.source || { id: sourceId, name: sourceId };
+      const { items, count } = rankOffSearch(data, p => this._mapProduct(p, source), { country: null });
+      const totalHits = typeof data?.count === 'number' ? data.count : count;
+      const hasMore = page * pageSize < totalHits;
+      return { items, totalHits, page, hasMore, source };
+    } catch (e) {
+      console.error('[ExtraFoodDbs] Search failed:', e);
+      return { items: [], totalHits: 0, page, hasMore: false, failed: true };
+    }
+  },
+
+  async lookupBarcode(code) {
+    if (!code || (isNative && !getServerUrl())) return null;
+    try {
+      const data = await NtApi.get(`/api/extra-food-dbs/barcode/${encodeURIComponent(String(code).trim())}`);
+      if (!data || data.status !== 1 || !data.product) return null;
+      return this._mapProduct(data.product, data.source);
+    } catch (e) {
+      console.error('[ExtraFoodDbs] Barcode lookup failed:', e);
+      return null;
+    }
+  },
+};
+
 // ── NutriTrace Server API ──────────────────────────────────────────────────
 
 // In native standalone mode (Capacitor + no server URL), requests are served
@@ -745,4 +810,4 @@ export const NtApi = new Proxy({}, {
     };
   }
 });
-export { API, USDA };
+export { API, USDA, ExtraFoodDbs };

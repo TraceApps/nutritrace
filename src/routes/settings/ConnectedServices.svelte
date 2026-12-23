@@ -9,11 +9,12 @@
   import Toggle from '../../components/settings/Toggle.svelte';
   import ConnectionStatus from '../../components/settings/ConnectionStatus.svelte';
   import OffMirrorPanel from '../../components/settings/OffMirrorPanel.svelte';
+  import ExtraFoodDbsPanel from '../../components/settings/ExtraFoodDbsPanel.svelte';
   import { DB } from '../../lib/db.js';
   import { NtApi } from '../../lib/api.js';
   import { isNative, getServerUrl, getAuthToken, apiUrl } from '../../lib/platform.js';
   import { showSuccess, showError, showInfo } from '../../stores/toast.js';
-  import { scheduleSave, offSearchLanguage, offSearchCountry } from '../../stores/settings.js';
+  import { scheduleSave, offSearchLanguage, offSearchCountry, envLocks } from '../../stores/settings.js';
 
   function set(key, value) { DB.setSetting(key, value); scheduleSave(key, value); }
 
@@ -588,6 +589,13 @@
       </div>
     {/if}
   </div>
+
+  {#if $envLocks.extra_food_dbs}
+    <p class="sub-label">{$_('settings.connected_services.extra_dbs.header')}</p>
+    <div class="card settings-card">
+      <ExtraFoodDbsPanel />
+    </div>
+  {/if}
 
   <p class="sub-label">USDA FoodData Central</p>
   <div class="card settings-card">

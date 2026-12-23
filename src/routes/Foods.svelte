@@ -26,7 +26,7 @@
   import { DB, localDateStr } from '../lib/db.js';
   import { loadEntry, currentDate as diaryDate } from '../stores/diary.js';
   import { dayValues } from '../lib/day-label.js';
-  import { API, USDA, NtApi } from '../lib/api.js';
+  import { API, USDA, ExtraFoodDbs, NtApi } from '../lib/api.js';
   import { Nutrition } from '../lib/nutrition.js';
   import { Mealie } from '../lib/mealieApi.js';
   import { CookTrace } from '../lib/cooktraceApi.js';
@@ -38,7 +38,7 @@
   import { dayBefore, dayName } from '../lib/prev-day.js';
   import { formatDay } from '../lib/coaching-view.js';
   import { offCountryTagToFlag, offCountryTagToName } from '../lib/off-country-flag.js';
-  import { dateFormat, foodsShowThumbnails, foodsShowCategories, foodsShowLabels, foodsShowNotes, foodsSort, mealsSort, recipesSort, foodCategories, foodsShowYesterdayMeals, foodsYesterdayCollapsed, foodsSavedCollapsed, mealNames, usdaEnabled, usdaApiKey, offEnabled, offSearchCountry, offSearchLanguage, foodsDefaultSource, diaryDefaultField, catName as _catName, catDisplay as _catDisplay, pageBanners, bannerStyle, energyUnit } from '../stores/settings.js';
+  import { dateFormat, foodsShowThumbnails, foodsShowCategories, foodsShowLabels, foodsShowNotes, foodsSort, mealsSort, recipesSort, foodCategories, foodsShowYesterdayMeals, foodsYesterdayCollapsed, foodsSavedCollapsed, mealNames, usdaEnabled, usdaApiKey, offEnabled, offSearchCountry, offSearchLanguage, foodsDefaultSource, diaryDefaultField, catName as _catName, catDisplay as _catDisplay, pageBanners, bannerStyle, energyUnit, envLocks } from '../stores/settings.js';
   import { mealIcon } from '../lib/mealIcon.js';
   import { cloneOf } from '../lib/clone-item.js';
   import { focusDefaultField } from '../lib/default-field.js';
@@ -123,7 +123,48 @@
   // tab (activeTab === 2). Mirrors Mealie's Foods-tab-only gate: an
   // external source only shows up where its content type matches.
   const _cooktraceEnabled = DB.getSetting('cooktraceEnabled', false);
-  // OFF / USDA / Mealie are food databases, only meaningful on the Foods tab.
+  function isExtraSource(v) {
+    return typeof v === 'string' && v.startsWith('extra:');
+  }
+  function extraSourceId(v) {
+    return isExtraSource(v) ? v.slice(6) : '';
+  }
+  function extraSourceLabel(v) {
+    const id = extraSourceId(v);
+    return extraSources.find(s => s.id === id)?.name || id || '';
+  }
+
+  let extraSources = [];
+  let _extraSynced = false;
+  async function refreshExtraSources() {
+    if ($offlineState.online === false) return;
+    if (!$envLocks?.extra_food_dbs) {
+      extraSources = [];
+      return;
+    }
+    try {
+      const res = await ExtraFoodDbs.listSources();
+      if (res && Array.isArray(res.sources)) {
+        extraSources = res.sources.filter(s => s.status === 'ready').map(({ id, name }) => ({ id, name }));
+        _extraSynced = true;
+      }
+    } catch {}
+  }
+  $: if (!_extraSynced) {
+    extraSources = ($envLocks?.extra_food_sources || []).map(({ id, name }) => ({ id, name }));
+  }
+  $: if ($envLocks?.extra_food_dbs && !_extraSynced) {
+    refreshExtraSources();
+  }
+  $: if (!$envLocks?.extra_food_dbs && _extraSynced) {
+    extraSources = [];
+    _extraSynced = false;
+  }
+  $: if (isExtraSource(searchSource) && !extraSources.some(s => ('extra:' + s.id) === searchSource)) {
+    searchSource = 'local';
+  }
+
+  // OFF / USDA / extra DBs / Mealie are food databases, only meaningful on the Foods tab.
   // CookTrace is a recipe source, only meaningful on the Recipes tab.
   // Meals tab gets Local + From Others only.
   // 'all' (issue #96) is prepended once there are >= 2 sources so the option
@@ -133,6 +174,7 @@
     { value: 'local',  label: $_('foods.sources.local')  },
     ...(activeTab === 0 && $offEnabled    ? [{ value: 'off',    label: 'OFF' }] : []),
     ...(activeTab === 0 && $usdaEnabled   ? [{ value: 'usda',   label: 'USDA' }] : []),
+    ...(activeTab === 0 ? extraSources.map(s => ({ value: 'extra:' + s.id, label: s.name })) : []),
     ...(activeTab === 0 && _mealieEnabled ? [{ value: 'mealie', label: 'Mealie' }] : []),
     // CookTrace appears on both content tabs, backed by different
     // endpoints: pantry rows on Foods, recipes on Recipes. Distinct
@@ -257,6 +299,10 @@
     local:  pinnedSources.size > 0 ? pinnedSources.has('local')  : searchSource === 'local',
     off:    pinnedSources.size > 0 ? pinnedSources.has('off')    : searchSource === 'off',
     usda:   pinnedSources.size > 0 ? pinnedSources.has('usda')   : searchSource === 'usda',
+    ...Object.fromEntries(extraSources.map(s => {
+      const k = 'extra:' + s.id;
+      return [k, pinnedSources.size > 0 ? pinnedSources.has(k) : searchSource === k];
+    })),
     mealie: pinnedSources.size > 0 ? pinnedSources.has('mealie') : searchSource === 'mealie',
     cooktrace: pinnedSources.size > 0 ? pinnedSources.has('cooktrace') : searchSource === 'cooktrace',
     ctpantry: pinnedSources.size > 0 ? pinnedSources.has('ctpantry') : searchSource === 'ctpantry',
@@ -419,8 +465,12 @@
   $: _sourcesOffline = $offlineState.online === false;
   // #241: an Open Food Facts product with no "as sold" values would show and
   // add as 0 kcal. The sheets say so instead; see off-nutrition.js.
-  $: _detailOffStatus = offNutritionStatus(detailSheetFood, detailSheetFood ? API.offNutritionInfo(detailSheetFood.barcode) : null);
-  $: _paneOffStatus = offNutritionStatus(_paneFood, _paneFood ? API.offNutritionInfo(_paneFood.barcode) : null);
+  $: _detailOffStatus = isExtraSource(detailSheetFood?._source)
+    ? 'ok'
+    : offNutritionStatus(detailSheetFood, detailSheetFood ? API.offNutritionInfo(detailSheetFood.barcode) : null);
+  $: _paneOffStatus = isExtraSource(_paneFood?._source)
+    ? 'ok'
+    : offNutritionStatus(_paneFood, _paneFood ? API.offNutritionInfo(_paneFood.barcode) : null);
   // A search result with no "as sold" values says so rather than 0 kcal. The
   // search index leaves values out, so the full product may still have some:
   // "listed" is what is true of the result itself.
@@ -439,7 +489,7 @@
   async function _resolveOffPicks(foods) {
     const keep = [], skipped = [];
     for (let food of foods) {
-      if (typeof food.id !== 'number' && food.barcode) {
+      if (typeof food.id !== 'number' && food.barcode && !food._offHydrated && !isExtraSource(food._source)) {
         let info = API.offNutritionInfo(food.barcode);
         if (needsFullLookup(info) && offNutritionStatus(food, info) !== 'ok') {
           const full = await API.fetchProductByCode(food.barcode).catch(() => null);
@@ -455,6 +505,9 @@
   }
   let cooktraceResults = [];
   let ctPantryResults = [];
+  let extraResults = {};
+  let _allExtraMeta = {};
+  let extraLoading = false;
   let loading = false;
   let loadError = false;
   // #178 — true while the initial getFoods/getMeals/getRecipes batch is in
@@ -667,6 +720,10 @@
     ...(_isSourceActive('ctpantry') ? (ctPantryResults || []).map(item => ({ source: 'ctpantry', item })) : []),
     ...(_isSourceActive('off')    ? (offResults    || []).filter(f => !offTiersFiltered  || offTiersActive.has(_bucketOff(f.completeness))).map(item => ({ source: 'off',    item })) : []),
     ...(_isSourceActive('usda')   ? (usdaResults   || []).filter(f => !usdaTiersFiltered || usdaTiersActive.has(f.dataType || 'unknown')).map(item => ({ source: 'usda',   item })) : []),
+    ...(activeTab === 0 ? extraSources.flatMap(s => {
+      const k = 'extra:' + s.id;
+      return _isSourceActive(k) ? (extraResults[s.id] || []).map(item => ({ source: k, item })) : [];
+    }) : []),
   ];
 
   function _pickBySource(source, item) {
@@ -675,7 +732,7 @@
     if (source === 'ctpantry') return pickCtPantryItem(item);
     // Pass source through so pickFood can trigger the OFF v3 hydration
     // step (search-a-licious hits lack serving_size + _serving nutriments).
-    return pickFood(item, source);  // local + shared + off + usda all go through pickFood
+    return pickFood(item, source);  // local + shared + off + usda + extra:* all go through pickFood
   }
 
   // Fetch the next page of the currently-active external source and append
@@ -685,14 +742,16 @@
   // source so the merged list stays scannable.
   async function loadMoreExternal() {
     if (apiLoadingMore || !apiHasMore || !search.trim()) return;
-    if (searchSource !== 'off' && searchSource !== 'usda') return;
+    if (searchSource !== 'off' && searchSource !== 'usda' && !isExtraSource(searchSource)) return;
     apiLoadingMore = true;
     const nextPage = apiPage + 1;
     try {
       const seq = _searchSeq;
       const r = searchSource === 'off'
         ? await API.searchByNameWithMeta(search, nextPage)
-        : await USDA.searchByNameWithMeta(search, nextPage, usdaApiKey.get());
+        : searchSource === 'usda'
+          ? await USDA.searchByNameWithMeta(search, nextPage, usdaApiKey.get())
+          : await ExtraFoodDbs.searchByNameWithMeta(extraSourceId(searchSource), search, nextPage);
       if (seq !== _searchSeq) return;
       // A later page found without the Search Country says so too (#355).
       if (r.countryDropped) _offCountryDropped = true;
@@ -730,8 +789,9 @@
   // the search term). #96.
   async function loadMoreAll() {
     if (_allLoadingMore || !search.trim() || searchSource !== 'all') return;
+    const anyExtraMore = Object.values(_allExtraMeta).some(m => m?.hasMore);
     // The pantry's pages count too: with only them left, nothing loaded more.
-    if (!_allOffHasMore && !_allUsdaHasMore && !_allMealieHasMore && !_allCooktraceHasMore && !_allCtPantryHasMore) return;
+    if (!_allOffHasMore && !_allUsdaHasMore && !anyExtraMore && !_allMealieHasMore && !_allCooktraceHasMore && !_allCtPantryHasMore) return;
     _allLoadingMore = true;
     const seq = _searchSeq;
     const jobs = [];
@@ -758,6 +818,25 @@
           _allUsdaPage = r.page; _allUsdaHasMore = r.hasMore; _allUsdaTotal = r.totalHits;
         })
         .catch(() => {}));
+    }
+    if (activeTab === 0) {
+      for (const s of extraSources) {
+        const meta = _allExtraMeta[s.id];
+        if (!meta?.hasMore) continue;
+        jobs.push(ExtraFoodDbs.searchByNameWithMeta(s.id, search, meta.page + 1, ALL_MODE_PAGE_SIZE)
+          .then(r => {
+            if (seq !== _searchSeq) return;
+            extraResults = {
+              ...extraResults,
+              [s.id]: dedupAppend(extraResults[s.id] || [], r.items || [], x => x.id ?? x.barcode ?? x.name),
+            };
+            _allExtraMeta = {
+              ..._allExtraMeta,
+              [s.id]: { page: r.page, hasMore: r.hasMore, total: r.totalHits },
+            };
+          })
+          .catch(() => {}));
+      }
     }
     if (_allMealieHasMore) {
       jobs.push(Mealie.searchWithMeta(search, _allMealiePage + 1, ALL_MODE_PAGE_SIZE)
@@ -792,7 +871,7 @@
 
   // Aggregate hasMore across ALL-mode external sources — sentinel + footer
   // only render while at least one source still has pages left.
-  $: _allHasMoreAny = _allOffHasMore || _allUsdaHasMore || _allMealieHasMore || _allCooktraceHasMore || _allCtPantryHasMore;
+  $: _allHasMoreAny = _allOffHasMore || _allUsdaHasMore || Object.values(_allExtraMeta).some(m => m?.hasMore) || _allMealieHasMore || _allCooktraceHasMore || _allCtPantryHasMore;
   $: filteredBySearch = search
     ? displayList.filter(f => _fuzzyMatch(f, search))
     : displayList;
@@ -868,7 +947,7 @@
   // pinned, the others are fetched but not shown, so not named either.
   $: _failedNames = [...new Set(Object.keys(_failedSources)
     .filter(k => _failedSources[k] && (searchSource !== 'all' || (pinnedSources, _isSourceActive(k))))
-    .map(k => _FAILED_LABEL[k]))];
+    .map(k => _FAILED_LABEL[k] || extraSourceLabel(k) || k))];
   $: _offCountryNote = _offCountryDropped && (searchSource !== 'all' || (pinnedSources, _isSourceActive('off')));
   // The search the screen shows: an older one that answers late (a retry
   // without the country takes two requests) leaves it alone.
@@ -882,6 +961,9 @@
     apiResults = [];
     offResults = [];
     usdaResults = [];
+    extraResults = {};
+    _allExtraMeta = {};
+    extraLoading = false;
     mealieResults = [];
     cooktraceResults = [];
     ctPantryResults = [];
@@ -901,8 +983,9 @@
         // Offline: your own foods still answer, the rest are left empty and
         // the chips below say why.
         apiResults = []; apiTotalHits = 0; apiHasMore = false;
-        offResults = []; usdaResults = []; mealieResults = []; cooktraceResults = []; ctPantryResults = [];
-        loading = false; mealieLoading = false; cooktraceLoading = false; ctPantryLoading = false;
+        offResults = []; usdaResults = []; extraResults = {}; _allExtraMeta = {};
+        mealieResults = []; cooktraceResults = []; ctPantryResults = [];
+        loading = false; extraLoading = false; mealieLoading = false; cooktraceLoading = false; ctPantryLoading = false;
         return;
       }
       if (src === 'off') {
@@ -930,6 +1013,18 @@
           apiPage = r.page;
           _failedSources = { usda: r.failed || false };
         } catch { if (seq !== _searchSeq) return; apiResults = []; apiTotalHits = 0; apiHasMore = false; _failedSources = { usda: true }; }
+        finally { if (seq === _searchSeq) loading = false; }
+      } else if (isExtraSource(src)) {
+        try {
+          loading = true;
+          const r = await ExtraFoodDbs.searchByNameWithMeta(extraSourceId(src), search, 1);
+          if (seq !== _searchSeq) return;
+          apiResults = r.items;
+          apiTotalHits = r.totalHits;
+          apiHasMore = r.hasMore;
+          apiPage = r.page;
+          _failedSources = { [src]: !!r.failed };
+        } catch { if (seq !== _searchSeq) return; apiResults = []; apiTotalHits = 0; apiHasMore = false; _failedSources = { [src]: true }; }
         finally { if (seq === _searchSeq) loading = false; }
       } else if (src === 'mealie') {
         try {
@@ -977,6 +1072,7 @@
         // Skip the food-source jobs on tab 2 so an "all" search there merges
         // Local recipes + CookTrace, not a stray food-source spew.
         loading = usesOffOrUsda && activeTab === 0;
+        extraLoading = extraSources.length > 0 && activeTab === 0;
         mealieLoading = _mealieEnabled && activeTab === 0;
         cooktraceLoading = _cooktraceEnabled && activeTab === 2;
         ctPantryLoading = _cooktraceEnabled && activeTab === 0;
@@ -1001,6 +1097,19 @@
               _failedSources = { ..._failedSources, usda: r.failed || false };
             })
             .catch(() => { if (seq !== _searchSeq) return; usdaResults = []; _failedSources = { ..._failedSources, usda: true }; }));
+        }
+        if (extraSources.length > 0 && activeTab === 0) {
+          for (const s of extraSources) {
+            const key = 'extra:' + s.id;
+            jobs.push(ExtraFoodDbs.searchByNameWithMeta(s.id, search, 1, ALL_MODE_PAGE_SIZE)
+              .then(r => {
+                if (seq !== _searchSeq) return;
+                extraResults = { ...extraResults, [s.id]: r.items || [] };
+                _allExtraMeta = { ..._allExtraMeta, [s.id]: { page: r.page, hasMore: r.hasMore, total: r.totalHits } };
+                _failedSources = { ..._failedSources, [key]: !!r.failed };
+              })
+              .catch(() => { if (seq !== _searchSeq) return; extraResults = { ...extraResults, [s.id]: [] }; _failedSources = { ..._failedSources, [key]: true }; }));
+          }
         }
         if (_mealieEnabled && activeTab === 0) {
           jobs.push(Mealie.searchWithMeta(search, 1, ALL_MODE_PAGE_SIZE)
@@ -1033,7 +1142,7 @@
             .catch(() => { if (seq !== _searchSeq) return; ctPantryResults = []; _failedSources = { ..._failedSources, ctpantry: true }; }));
         }
         try { await Promise.all(jobs); }
-        finally { if (seq === _searchSeq) { loading = false; mealieLoading = false; cooktraceLoading = false; ctPantryLoading = false; } }
+        finally { if (seq === _searchSeq) { loading = false; extraLoading = false; mealieLoading = false; cooktraceLoading = false; ctPantryLoading = false; } }
       }
     }, 400);
   }
@@ -1773,6 +1882,19 @@
       _scanLookupCode   = code;
       _scanLookupActive = true;
       _armScanIndicator();
+      if (extraSources.length > 0 || $envLocks?.extra_food_dbs) {
+        const extraResult = await ExtraFoodDbs.lookupBarcode(code);
+        if (extraResult) {
+          scannerOpen = false;
+          if (pickMode) {
+            await pickFood(extraResult, extraResult._source);
+          } else {
+            detailSheetFood = extraResult;
+            detailSheetOpen = true;
+          }
+          return;
+        }
+      }
       const { API } = await import('../lib/api.js');
       const result = await API.lookupBarcode(code);
       if (result) {
@@ -2060,11 +2182,17 @@
     // After the load, so a scan finds a food already saved (#278).
     if (_scanOnOpen) { _scanOnOpen = false; scannerOpen = true; }
     await loadYesterdayMeals();
-    // Sharing status from server — non-blocking, updates UI when ready
+    // Sharing + extra Parquet sources status from server — non-blocking, updates UI when ready
     refreshSharingStatus();
+    refreshExtraSources();
     // Refresh whenever the page becomes visible again (covers "someone shared
-    // with me while the app was backgrounded") and on tab switch within Foods.
-    _onVis = () => { if (document.visibilityState === 'visible') refreshSharingStatus(); };
+    // with me while the app was backgrounded" and newly dropped *.parquet files).
+    _onVis = () => {
+      if (document.visibilityState === 'visible') {
+        refreshSharingStatus();
+        refreshExtraSources();
+      }
+    };
     document.addEventListener('visibilitychange', _onVis);
     // Restore scroll position after Svelte has flushed the list to the DOM
     if (editorState.foodsScrollY != null) {
@@ -2374,7 +2502,7 @@
           <span class="material-symbols-rounded empty-icon">search</span>
           <p>{$_('foods.all_mode.search_hint')}</p>
         </div>
-      {:else if (loading || mealieLoading || cooktraceLoading || ctPantryLoading) && _allModeItems.length === 0}
+      {:else if (loading || extraLoading || mealieLoading || cooktraceLoading || ctPantryLoading) && _allModeItems.length === 0}
         <div class="loading-row">
           <span class="material-symbols-rounded spin">refresh</span>
           <span class="text-2 text-sm">{$_('foods.all_mode.searching')}</span>
@@ -2400,7 +2528,8 @@
             {@const isMealie = source === 'mealie'}
             {@const isCookTrace = source === 'cooktrace'}
             {@const isCtPantry = source === 'ctpantry'}
-            {@const isExternal = source === 'off' || source === 'usda'}
+            {@const isExtra = isExtraSource(source)}
+            {@const isExternal = source === 'off' || source === 'usda' || isExtra}
             {@const _foodEnergy = isMealie
               ? null
               : Nutrition.displayEnergy(item.nutrition?.calories || item.calories || 0, $energyUnit)}
@@ -2422,7 +2551,7 @@
                 {:else}
                   <div class="food-thumb-placeholder">
                     <span class="material-symbols-rounded">
-                      {#if isMealie || isCookTrace}menu_book{:else if source === 'usda'}science{:else if source === 'off'}public{:else}{_tabIcon}{/if}
+                      {#if isMealie || isCookTrace}menu_book{:else if source === 'usda'}science{:else if source === 'off'}public{:else if isExtra}database{:else}{_tabIcon}{/if}
                     </span>
                   </div>
                 {/if}
@@ -2474,12 +2603,13 @@
                     {#if source === 'shared' && item._shared_by}<span class="food-kcal text-sm" style="color:var(--accent)">by {item._shared_by}</span>{/if}
                   {/if}
                 </div>
-                <span class="source-badge source-badge-{source}">
+                <span class="source-badge source-badge-{isExtra ? 'extra' : source}">
                   {#if source === 'local'}{$_('foods.sources.local')}
                   {:else if source === 'shared'}{$_('foods.sources.shared')}
                   {:else if source === 'mealie'}{$_('foods.sources.mealie')}
                   {:else if source === 'cooktrace' || source === 'ctpantry'}CookTrace
                   {:else if source === 'usda'}USDA
+                  {:else if isExtra}{extraSourceLabel(source)}
                   {:else}OFF{/if}
                 </span>
               </button>
@@ -2490,7 +2620,7 @@
              turn silent 0s into visible signals (e.g. "OFF · 0" tells the
              user OFF didn't return anything, not that ALL is broken).
              Sentinel fires loadMoreAll() when it scrolls into view. #96. -->
-        {#if _sourcesOffline || _failedNames.length || _allModeItems.length > 0 || _allOffTotal > 0 || _allUsdaTotal > 0 || _allMealieTotal > 0 || _allCooktraceTotal > 0 || _allCtPantryTotal > 0}
+        {#if _sourcesOffline || _failedNames.length || _allModeItems.length > 0 || _allOffTotal > 0 || _allUsdaTotal > 0 || Object.values(_allExtraMeta).some(m => (m?.total || 0) > 0) || _allMealieTotal > 0 || _allCooktraceTotal > 0 || _allCtPantryTotal > 0}
           {@const _localCount = (_ownList || []).filter(f => search.trim() ? _fuzzyMatch(f, search) : false).length}
           {@const _sharedCount = _tabHasShared ? (_groupList || []).filter(f => search.trim() ? _fuzzyMatch(f, search) : false).length : 0}
           <div class="all-source-counts">
@@ -2513,6 +2643,13 @@
             {#if $usdaEnabled}
               <span class="asc-chip"><span class="asc-dot asc-usda"></span>USDA · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.usda}{$_('foods.source_failed')}{:else}{usdaResults.length}{#if _allUsdaTotal > usdaResults.length} of {_allUsdaTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
+            {#if activeTab === 0}
+              {#each extraSources as ex}
+                {@const _exRows = extraResults[ex.id] || []}
+                {@const _exTotal = _allExtraMeta[ex.id]?.total || 0}
+                <span class="asc-chip"><span class="asc-dot asc-extra"></span>{ex.name} · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources['extra:' + ex.id]}{$_('foods.source_failed')}{:else}{_exRows.length}{#if _exTotal > _exRows.length} of {_exTotal.toLocaleString()}{/if}{/if}</span>
+              {/each}
+            {/if}
           </div>
         {/if}
         {#if _allLoadingMore}
@@ -2520,7 +2657,7 @@
             <span class="material-symbols-rounded spin">refresh</span>
             <span class="text-2 text-sm">{$_('foods.all_mode.loading_more')}</span>
           </div>
-        {:else if loading || mealieLoading || cooktraceLoading || ctPantryLoading}
+        {:else if loading || extraLoading || mealieLoading || cooktraceLoading || ctPantryLoading}
           <div class="loading-row" style="margin-top:8px">
             <span class="material-symbols-rounded spin">refresh</span>
             <span class="text-2 text-sm">{$_('foods.all_mode.still_searching_others')}</span>
@@ -2710,7 +2847,7 @@
                     <img class="food-thumb" src={food.imgUrl} alt="" loading="lazy" referrerpolicy="no-referrer" on:error={e => e.target.style.display='none'} />
                   {:else}
                     <div class="food-thumb-placeholder">
-                      <span class="material-symbols-rounded">{searchSource === 'usda' ? 'science' : 'public'}</span>
+                      <span class="material-symbols-rounded">{searchSource === 'usda' ? 'science' : isExtraSource(searchSource) ? 'database' : 'public'}</span>
                     </div>
                   {/if}
                   <div class="food-info">
@@ -3597,6 +3734,7 @@
   .source-badge-shared { background: rgba(168, 85, 247, 0.14); color: rgb(168, 85, 247); }
   .source-badge-mealie { background: rgba(251, 146, 60, 0.14); color: rgb(234, 128, 42); }
   .source-badge-usda   { background: rgba(59, 130, 246, 0.14); color: rgb(59, 130, 246); }
+  .source-badge-extra  { background: rgba(99, 102, 241, 0.15); color: rgb(99, 102, 241); }
   .source-badge-off    { background: rgba(148, 163, 184, 0.18); color: rgb(148, 163, 184); }
   /* Both CookTrace surfaces (recipes on the Recipes tab, pantry rows on
      the Foods tab) share one badge colour: same upstream app, and the
@@ -3665,6 +3803,7 @@
   .asc-shared { background: rgb(168, 85, 247); }
   .asc-mealie { background: rgb(234, 128, 42); }
   .asc-usda   { background: rgb(59, 130, 246); }
+  .asc-extra  { background: rgb(99, 102, 241); }
   .asc-off    { background: rgb(148, 163, 184); }
   .asc-cooktrace { background: rgb(13, 148, 136); }
 

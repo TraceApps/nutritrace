@@ -85,7 +85,7 @@ const en = JSON.parse(read('../src/i18n/en.json'));
 test('every source reports a search that got no answer', () => {
   const api = read('../src/lib/api.js');
   assert.match(api, /return \{ items: \[\], totalHits: 0, page, hasMore: false, failed: true \};\n    \}\n  \},\n\n  async contributeToOFF/, 'Open Food Facts');
-  assert.equal((api.match(/hasMore: false, failed: true \}/g) || []).length, 2, 'OFF, and USDA thrown');
+  assert.equal((api.match(/hasMore: false, failed: true \}/g) || []).length, 3, 'OFF, USDA, and ExtraFoodDbs thrown');
   assert.match(api, /failed: res\.status === 401 \|\| res\.status === 403 \? 'key' : true \}/, 'USDA refusing the key says which');
   const mealie = read('../src/lib/mealieApi.js');
   assert.match(mealie, /if \(data == null\) return \{ items: \[\], totalHits: 0, page, hasMore: false, failed: this\.isConfigured\(\) \};/);
@@ -117,11 +117,11 @@ test('a search that answers late leaves the newer one alone', () => {
   const fn = foods.match(/async function onSearch\(\) \{[\s\S]*?\n  async function pickMealieRecipe/)[0];
   assert.match(fn, /const seq = \+\+_searchSeq;/);
   // Every write after a request waits for its answer is behind the check.
-  const awaits = (fn.match(/const r = await (API|USDA|Mealie|CookTrace)\./g) || []).length;
-  const guarded = (fn.match(/const r = await (API|USDA|Mealie|CookTrace)\.[^;]*;\n\s+if \(seq !== _searchSeq\) return;/g) || []).length;
+  const awaits = (fn.match(/const r = await (API|USDA|ExtraFoodDbs|Mealie|CookTrace)\./g) || []).length;
+  const guarded = (fn.match(/const r = await (API|USDA|ExtraFoodDbs|Mealie|CookTrace)\.[^;]*;\n\s+if \(seq !== _searchSeq\) return;/g) || []).length;
   assert.equal(guarded, awaits);
-  assert.equal((fn.match(/\.then\(r => \{\n\s+if \(seq !== _searchSeq\) return;/g) || []).length, 5, 'every source in All');
-  assert.equal((fn.match(/\.catch\(\(\) => \{ if \(seq !== _searchSeq\) return;/g) || []).length, 5);
+  assert.equal((fn.match(/\.then\(r => \{\n\s+if \(seq !== _searchSeq\) return;/g) || []).length, 6, 'every source in All');
+  assert.equal((fn.match(/\.catch\(\(\) => \{ if \(seq !== _searchSeq\) return;/g) || []).length, 6);
   assert.doesNotMatch(fn, /finally \{ loading = false; \}/, 'a stale search never clears the newer one\'s spinner');
   for (const name of ['loadMoreExternal', 'loadMoreAll']) {
     const more = foods.match(new RegExp(`async function ${name}\\(\\) \\{[\\s\\S]*?\\n  \\}`))[0];
