@@ -33,6 +33,7 @@ import './styles/buttons.css';
 import './styles/forms.css';
 // Last, so its rules win over the layouts they move off a crease.
 import './styles/fold.css';
+import './lib/bar-theme.js';
 import App from './App.svelte';
 import { DB } from './lib/db.js';
 import { waitLocale, locale } from 'svelte-i18n';

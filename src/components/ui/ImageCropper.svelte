@@ -1,4 +1,5 @@
 <script>
+  import { darkBars } from '../../lib/bar-theme.js';
   import { closeOnBack } from '../../lib/back-stack.js';
   import { createEventDispatcher } from 'svelte';
   import { portal } from '../../lib/portal.js';
@@ -77,7 +78,7 @@
   }
 </script>
 
-<div class="crop-overlay" role="dialog" aria-modal="true" use:portal use:closeOnBack={() => dispatch('cancel')}>
+<div class="crop-overlay" use:darkBars role="dialog" aria-modal="true" use:portal use:closeOnBack={() => dispatch('cancel')}>
   <div class="crop-popup">
     <div class="crop-header">
       <span class="crop-title">{title}</span>

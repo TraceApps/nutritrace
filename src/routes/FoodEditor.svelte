@@ -1,4 +1,5 @@
 <script>
+  import { darkBars } from '../lib/bar-theme.js';
   import { closeOnBack } from '../lib/back-stack.js';
   import { onMount, tick } from 'svelte';
   import { slide } from 'svelte/transition';
@@ -1048,7 +1049,7 @@
 
     <!-- Camera popup -->
     {#if showCamera}
-      <div class="cam-overlay" role="dialog" aria-modal="true" use:portal use:closeOnBack={stopCamera}>
+      <div class="cam-overlay" use:darkBars role="dialog" aria-modal="true" use:portal use:closeOnBack={stopCamera}>
         <div class="cam-popup">
           <div class="cam-header">
             <span class="cam-title">{$_('food_editor.take_photo')}</span>
