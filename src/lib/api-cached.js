@@ -454,6 +454,15 @@ export const NtApiCached = {
         return await computeAdaptiveTdeeLocal();
       }
     }
+    // Yesterday's burn, for a Dynamic calorie goal: the same, so the Diary and
+    // the celebrations keep that goal offline instead of the fixed one.
+    if (path.startsWith('/api/wellness/calories-out')) {
+      try { return await _serverFetch('GET', path); }
+      catch {
+        const { caloriesOutLocal } = await import('./calories-out-local.js');
+        return await caloriesOutLocal(path);
+      }
+    }
     return _serverFetch('GET', path);
   },
   async post(path, body) {

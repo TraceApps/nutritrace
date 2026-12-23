@@ -281,7 +281,10 @@ export const NtApiNative = {
       const { computeAdaptiveTdeeLocal } = await import('./adaptive-tdee-local.js');
       return await computeAdaptiveTdeeLocal();
     }
-    if (path.startsWith('/api/wellness/calories-out')) return _caloriesOutLocal(path);
+    if (path.startsWith('/api/wellness/calories-out')) {
+      const { caloriesOutLocal } = await import('./calories-out-local.js');
+      return caloriesOutLocal(path);
+    }
     if (path.startsWith('/api/wellness/latest'))       return _latestWellnessLocal(path);
     // The server's sources for it, the measurements API's included (#349),
     // narrowed by ?sources= as there (routes/fitbit.js _dataSources).
@@ -360,31 +363,6 @@ async function _fastsLocalPatch(path, body) {
   const m = path.match(/^\/api\/fasts\/(\d+)$/);
   if (m) return await dbUpdateFast(parseInt(m[1]), body || {});
   return null;
-}
-
-// Local dispatcher for /api/wellness/calories-out?date=YYYY-MM-DD. Mirrors
-// the server endpoint: returns yesterday's calories_out from wellness_data
-// with the same garmin > health_connect > fitbit priority.
-async function _caloriesOutLocal(path) {
-  const { getDb, LOCAL_USER_ID } = await import('./db-native.js');
-  const q = new URLSearchParams(path.includes('?') ? path.split('?')[1] : '');
-  const dateParam = q.get('date');
-  const base = dateParam ? new Date(dateParam + 'T12:00:00Z') : new Date();
-  base.setUTCDate(base.getUTCDate() - 1);
-  const yesterday = base.toISOString().slice(0, 10);
-  const db = await getDb();
-  const r = await db.query(
-    `SELECT source, value FROM wellness_data
-     WHERE user_id = ? AND date = ? AND metric_type = 'calories_out'`,
-    [LOCAL_USER_ID, yesterday]
-  );
-  const rows = r?.values || [];
-  const PRIORITY = ['garmin', 'health_connect', 'fitbit'];
-  for (const src of PRIORITY) {
-    const row = rows.find(x => x.source === src);
-    if (row) return { calories_out: row.value, source: src, date: yesterday };
-  }
-  return { calories_out: null, source: null, date: yesterday };
 }
 
 // Local dispatcher for /api/wellness/latest?metric=<name>. Mirrors the
