@@ -113,8 +113,8 @@ test('the Diary uses explicit goals before recommendations, on the Nutrition Sum
   const d = read('../src/routes/Diary.svelte');
   assert.match(d, /out\[id\] = \{ value: v, kind: g\.max != null \? 'max' : 'min' \}/);
   // The Overview card's macro goals stay the user's own goals.
-  assert.match(d, /\$: protGoal  = _macroGoal\('proteins', \$currentDate\);/);
-  assert.match(d, /\$: fatGoal   = _macroGoal\('fat', \$currentDate\);/);
+  assert.match(d, /\$: protGoal  = _macroGoal\('proteins', \$currentDate, caloriesGoal, \$goals\);/);
+  assert.match(d, /\$: fatGoal   = _macroGoal\('fat', \$currentDate, caloriesGoal, \$goals\);/);
   assert.doesNotMatch(d, /_recTargets\.(proteins|fat|carbohydrates)\?\.value/);
 });
 

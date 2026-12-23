@@ -950,12 +950,14 @@
 
   // Per-macro goals (absolute) for bottom bar remaining display.
   // #203: resolve per-weekday when the macro has its own weekday split.
-  function _macroGoal(id, dateStr) {
+  // `kcal` is passed in, not read here, so the `$:` lines below run again when
+  // a Dynamic or Adaptive goal arrives after the page opened.
+  function _macroGoal(id, dateStr, kcal) {
     const g = $goals?.[id]; if (!g) return null;
     const raw = resolveGoalFor(g, dateStr); if (raw == null) return null;
     if (g.isPercent) {
       const density = {fat:9,'saturated-fat':9,carbohydrates:4,sugars:4,proteins:4}[id];
-      return density ? Math.round(caloriesGoal * raw / 100 / density) : raw;
+      return density ? Math.round(kcal * raw / 100 / density) : raw;
     }
     return raw;
   }
@@ -986,7 +988,7 @@
     for (const id of Object.keys($goals || {})) {
       const g = $goals[id];
       if (!g || id === 'calories') continue;
-      const v = _macroGoal(id, $currentDate) ?? resolveGoalFor(g, $currentDate);
+      const v = _macroGoal(id, $currentDate, caloriesGoal) ?? resolveGoalFor(g, $currentDate);
       if (v == null) continue;
       out[id] = { value: v, kind: g.max != null ? 'max' : 'min' };
     }
@@ -997,9 +999,9 @@
     const t = _nsTargets[id];
     return !!t && t.kind === 'max' && (totals[id] || 0) > t.value;
   }
-  $: fatGoal   = _macroGoal('fat', $currentDate);
-  $: carbGoal  = _macroGoal('carbohydrates', $currentDate);
-  $: protGoal  = _macroGoal('proteins', $currentDate);
+  $: fatGoal   = _macroGoal('fat', $currentDate, caloriesGoal, $goals);
+  $: carbGoal  = _macroGoal('carbohydrates', $currentDate, caloriesGoal, $goals);
+  $: protGoal  = _macroGoal('proteins', $currentDate, caloriesGoal, $goals);
   $: calPct    = Math.min(100, ((totals.calories||0) / caloriesGoalAdjusted) * 100);
 
   $: _todayWord = $locale ? $_('diary.day_complete.status.today') : 'Today';
@@ -1436,17 +1438,9 @@
       .slice(0, 8) // cap to prevent overflow
       .map(n => {
         const g = $goals[n.id];
-        let tgt = null;
-        if (g) {
-          const raw = resolveGoalFor(g, $currentDate);
-          if (raw != null && g.isPercent) {
-            const density = {fat:9,'saturated-fat':9,carbohydrates:4,sugars:4,proteins:4}[n.id];
-            const calGoal = resolveGoalFor($goals.calories, $currentDate) ?? 2000;
-            tgt = density ? Math.round(calGoal * raw / 100 / density) : raw;
-          } else {
-            tgt = raw;
-          }
-        }
+        // The same goals as the ring and the row above the bars, Dynamic,
+        // Adaptive and activity included.
+        const tgt = n.id === 'calories' ? caloriesGoalAdjusted : _macroGoal(n.id, $currentDate, caloriesGoal);
         const cur = totals[n.id] || 0;
         const rem = tgt ? Math.max(0, tgt - cur) : null;
         const pct = tgt ? Math.min(100, cur / tgt * 100) : 0;

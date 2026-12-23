@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Diary's macros and nutrient bars follow a Dynamic or Adaptive calorie goal.** With macros saved as a percentage of calories, the grams left in the bottom bar stayed at the fixed calorie goal when the day's own goal arrived a moment later, and the nutrient bars always counted from the fixed goal, calories included. Both now use the same goal as the ring, activity calories included for the calorie bar.
+
 ---
 
 ## [1.5.0-dev09] - 2026-12-23 (pre-release)
