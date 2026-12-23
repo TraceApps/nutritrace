@@ -11,6 +11,7 @@ import { logger } from '../logger.js';
 import { redactUrl } from './redact-url.js';
 import { detectImageTypeFromBuffer } from './image-magic.js';
 import { fetchChecked, readBody } from './ssrf-guard.js';
+import { ownUploadPath } from './own-uploads.js';
 
 const UPLOADS_DIR = process.env.UPLOADS_PATH || './uploads';
 // Cap on decoded data URL size. Mirrors the multer /api/upload limit so a
@@ -42,8 +43,11 @@ const _EXT_BY_TYPE = {
  */
 export async function localizeImage(img_url, opts = {}) {
   if (!img_url) return img_url;
-  if (img_url.startsWith('data:')) return await _localizeDataUrl(img_url);
+  if (img_url.startsWith('data:')) return storeDataUrl(img_url);
   if (!img_url.startsWith('http')) return img_url; // Already local
+  // This server's own picture by a full address, an earlier one included.
+  const own = ownUploadPath(img_url);
+  if (own) return own;
 
   // Check if it's already on our server
   let parsedUrl;
@@ -126,6 +130,10 @@ export async function localizeImage(img_url, opts = {}) {
   }
 }
 
+// The last pictures stored from data URLs, by content: a food's photo and the
+// copies of it in the meals saved after it are one file.
+const _storedByContent = new Map();
+
 /**
  * Decode an inline base64 data URL ("data:image/jpeg;base64,...") into a
  * file under /uploads/ and return the local path. Magic-byte validates
@@ -136,7 +144,7 @@ export async function localizeImage(img_url, opts = {}) {
  * UPDATE/INSERT still succeeds — the storage bloat is recoverable on the
  * next save once the user fixes the offending image. Never throws.
  */
-async function _localizeDataUrl(dataUrl) {
+export function storeDataUrl(dataUrl) {
   // Expected shape: data:image/<subtype>;base64,<base64-payload>
   const m = /^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/i.exec(dataUrl);
   if (!m) {
@@ -168,6 +176,9 @@ async function _localizeDataUrl(dataUrl) {
   // filename, which avoids stray /uploads/ duplicates when a user
   // re-saves a food whose image hasn't changed.
   const hash = crypto.createHash('md5').update(buf).digest('hex').slice(0, 12);
+  const content = crypto.createHash('sha256').update(buf).digest('hex');
+  const known = _storedByContent.get(content);
+  if (known && fs.existsSync(path.join(UPLOADS_DIR, known))) return `/uploads/${known}`;
   const filename = `${Date.now()}-${hash}${ext}`;
   const filePath = path.join(UPLOADS_DIR, filename);
   try {
@@ -177,6 +188,8 @@ async function _localizeDataUrl(dataUrl) {
     logger.warn(`[image-localizer] Disk write failed for data URL: ${e.message}`);
     return dataUrl;
   }
+  if (_storedByContent.size >= 500) _storedByContent.delete(_storedByContent.keys().next().value);
+  _storedByContent.set(content, filename);
   const localPath = `/uploads/${filename}`;
   logger.debug(`[image-localizer] Inlined data URL → ${localPath} (${detected}, ${buf.length}b)`);
   return localPath;
@@ -227,5 +240,6 @@ export function isExternalUrl(url) {
   // itself on every restart. The strip functions in src/lib/api-cached.js
   // and src/stores/diary.js now keep full-host URLs out of the table at
   // write time, but harden this too in case any future caller relies on it.
-  return url.indexOf('/uploads/') < 0;
+  // One that is a file here goes back to its path (own-uploads.js).
+  return url.indexOf('/uploads/') < 0 || ownUploadPath(url) !== null;
 }

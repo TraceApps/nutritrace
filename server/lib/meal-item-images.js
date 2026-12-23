@@ -13,19 +13,27 @@
  * address the app's plain-HTTP path stands for; one with neither is kept:
  * on every meal save (an app not yet updated still sends them), and once
  * at each startup for meals saved before, until none are left.
+ *
+ * Two more are put right the same way: a photo embedded whole in the row (a
+ * food's photo added in Use Locally, copied into the meal) becomes a file of
+ * its own, and a picture of this server's saved by a full address goes back
+ * to its path (own-uploads.js).
  */
 import db from '../db.js';
 import { logger } from '../logger.js';
 import { freshenItemImages } from './diary-helpers.js';
+import { ownUploadPath } from './own-uploads.js';
+import { storeDataUrl } from './image-localizer.js';
 
 const PHONE_ONLY = /_capacitor_file_|\/image_cache\/|^file:|\/_server-media\//i;
 export const phoneOnlyImage = u => typeof u === 'string' && PHONE_ONLY.test(u);
+const embedded = u => typeof u === 'string' && /^data:/i.test(u);
 
 // The address the app's own path for a plain-HTTP server stands for.
 function wrapped(u) {
   const i = u.indexOf('/_server-media/');
   if (i < 0) return null;
-  try { const inner = decodeURIComponent(u.slice(i + '/_server-media/'.length)); return /^https?:\/\//i.test(inner) ? inner : null; } catch { return null; }
+  try { const inner = decodeURIComponent(u.slice(i + '/_server-media/'.length)); return /^https?:\/\//i.test(inner) ? (ownUploadPath(inner) || inner) : null; } catch { return null; }
 }
 
 /**
@@ -37,10 +45,15 @@ function wrapped(u) {
 export function repairItemImages(items, userId = null) {
   if (!Array.isArray(items)) return items;
   const bad = [];
-  items.forEach((it, i) => { if (it && phoneOnlyImage(it.imgUrl)) bad.push(i); });
-  if (!bad.length) return items;
-  const found = freshenItemImages(bad.map(i => items[i]), userId) || [];
   let out = null;
+  items.forEach((it, i) => {
+    if (!it) return;
+    if (phoneOnlyImage(it.imgUrl)) { bad.push(i); return; }
+    const own = embedded(it.imgUrl) ? storeDataUrl(it.imgUrl) : ownUploadPath(it.imgUrl);
+    if (own && own !== it.imgUrl) { out = out || items.slice(); out[i] = { ...it, imgUrl: own }; }
+  });
+  if (!bad.length) return out || items;
+  const found = freshenItemImages(bad.map(i => items[i]), userId) || [];
   bad.forEach((i, k) => {
     const live = found[k]?.imgUrl;
     const url = typeof live === 'string' && live && !phoneOnlyImage(live) ? live : wrapped(items[i].imgUrl);
@@ -51,6 +64,33 @@ export function repairItemImages(items, userId = null) {
   return out || items;
 }
 
+/** Pictures of this server's saved by a full address, on foods, meals and profiles. Idempotent. */
+export function repairStoredOwnUploads() {
+  let repaired = 0;
+  try {
+    for (const [table, col] of [['foods', 'img_url'], ['meals', 'img_url'], ['users', 'avatar_url']]) {
+      const synced = table !== 'users';
+      const rows = db.prepare(`SELECT id, ${col} AS url${synced ? ', field_times' : ''} FROM ${table} WHERE ${col} LIKE 'http%/uploads/%'${synced ? ' AND deleted_at IS NULL' : ''}`).all();
+      const update = db.prepare(`UPDATE ${table} SET ${col} = ? WHERE id = ? AND ${col} = ?`);
+      // The edit times stay, as for the ingredients below.
+      const keepTimes = synced ? db.prepare(`UPDATE ${table} SET field_times = ? WHERE id = ?`) : null;
+      const repair = db.transaction((row, own) => {
+        const changes = update.run(own, row.id, row.url).changes;
+        if (changes && keepTimes) keepTimes.run(row.field_times, row.id);
+        return changes;
+      });
+      for (const row of rows) {
+        const own = ownUploadPath(row.url);
+        if (own) repaired += repair(row, own);
+      }
+    }
+  } catch (e) {
+    logger.warn(`[own-uploads] not repaired: ${e.message}`);
+  }
+  if (repaired) logger.info(`[own-uploads] ${repaired} picture(s) saved by a full address are back on their own path`);
+  return repaired;
+}
+
 /** Meals saved before: repaired in place. Idempotent; returns how many changed. */
 export function repairStoredMealItems() {
   let repaired = 0;
@@ -58,7 +98,7 @@ export function repairStoredMealItems() {
     const rows = db.prepare(
       `SELECT id, user_id, items, field_times FROM meals WHERE deleted_at IS NULL AND (
          items LIKE '%capacitor\\_file\\_%' ESCAPE '\\' OR items LIKE '%/image\\_cache/%' ESCAPE '\\'
-         OR items LIKE '%"file:%' OR items LIKE '%/\\_server-media/%' ESCAPE '\\')`
+         OR items LIKE '%"file:%' OR items LIKE '%"data:image%' OR items LIKE '%"http%/uploads/%' OR items LIKE '%/\\_server-media/%' ESCAPE '\\')`
     ).all();
     // Phones pull the repaired meal (changed_at moves). Its edit time
     // (updated_at) and its fields' edit times stay: a field-time trigger

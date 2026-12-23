@@ -510,7 +510,7 @@ app.listen(PORT, async () => {
 
   // Meals saved by Android app versions before the fix can hold ingredient
   // pictures only that phone could open; idempotent, until none are left.
-  import('./lib/meal-item-images.js').then(({ repairStoredMealItems }) => repairStoredMealItems()).catch(e => {
+  import('./lib/meal-item-images.js').then(({ repairStoredOwnUploads, repairStoredMealItems }) => { repairStoredOwnUploads(); repairStoredMealItems(); }).catch(e => {
     logger.warn(`[meal-item-images] failed to start: ${e.message}`);
   });
 
