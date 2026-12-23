@@ -1,6 +1,6 @@
 {
   "name": "nutritrace",
-  "version": "1.5.0-dev08",
+  "version": "1.5.0-dev09",
   "private": true,
   "type": "module",
   "scripts": {

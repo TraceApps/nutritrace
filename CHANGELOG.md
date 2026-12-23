@@ -7,13 +7,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+---
+
+## [1.5.0-dev09] - 2026-12-23 (pre-release)
+
+Ninth dev pre-release of the 1.5.0 minor. Swedish and Italian, CookTrace recipes that go straight into the diary, a local Open Food Facts mirror for just your countries, and Trace that can tidy your foods and shows the steps it took. Open Food Facts search works again with a Search Country set, "Goal Reached" no longer fires early, single sign-on works with Brave on Android, and the Docker image is less than half the size.
+
+**Worth knowing before you update:**
+- With `OFF_LOCAL_DB` on, searches now keep to your Search Country. Choose World in Settings > Food Sources > Open Food Facts to search everything.
+- `OFF_LOCAL_ONLY=0` or `false` now means off; before, both turned air-gap mode on.
+- On a single-user server, days stored more than once are combined into one when the server starts.
+
 ### Added
 
 - **Swedish** (Svenska), fully translated by @NickWick13 ([#374](https://github.com/TraceApps/nutritrace/pull/374)). Choose it in Settings > Regional & Units; a device set to Swedish gets it on first use.
 - **Italian** (Italiano) is in the language picker ([#358](https://github.com/TraceApps/nutritrace/issues/358), thanks @Pitax). It's about 98% translated, through [Weblate](https://hosted.weblate.org/projects/nutritrace).
 - **The local Open Food Facts mirror keeps to the Search Country, and can hold just your countries** ([#363](https://github.com/TraceApps/nutritrace/issues/363), thanks @kurbans). With `OFF_LOCAL_DB` on, the Search Country did nothing: every name search covered all ~4.8 million products, so a US search for "greek yogurt" listed European brands before the first Chobani. The mirror now keeps to each person's Search Country (or the instance default), and for the United States and Canada, among equally good matches the country's own packaging comes first (judged by the barcode's GS1 prefix), on the mirror and on the public Open Food Facts search alike. A mirror file without the countries column searches every country and says so. The new `OFF_LOCAL_COUNTRIES` (for example `United States`) keeps only those countries' products each time the mirror downloads: for one country, about a tenth of the size and much faster. Settings shows which countries the mirror holds, and a scheduled refresh that fails waits a day before trying again instead of re-downloading every hour. See [the local mirror](https://traceapps.github.io/docs/nutritrace/off/).
 - **Trace renames, translates and tidies your foods** (from [cooktrace#114](https://github.com/TraceApps/cooktrace/issues/114), thanks @Neliel999). Trace could log food but not see or change your Foods library. It can now list it and change the name, brand, notes or categories of many foods in one go; nutrition, portions and photos stay as they are.
-
 
 ### Changed
 
