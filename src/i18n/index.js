@@ -7,6 +7,7 @@ register('en', () => import('./en.json'));
 register('fr', () => import('./fr.json'));
 register('de', () => import('./de.json'));
 register('es', () => import('./es.json'));
+register('it', () => import('./it.json'));
 register('ru', () => import('./ru.json'));
 register('nb', () => import('./nb.json'));
 register('sv', () => import('./sv.json'));
@@ -16,6 +17,7 @@ export const AVAILABLE_LOCALES = [
   { code: 'fr', label: 'Français' },
   { code: 'de', label: 'Deutsch' },
   { code: 'es', label: 'Español' },
+  { code: 'it', label: 'Italiano' },
   { code: 'ru', label: 'Русский' },
   { code: 'nb', label: 'Norsk bokmål' },
   { code: 'sv', label: 'Svenska' },

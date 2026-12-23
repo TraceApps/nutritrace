@@ -11,7 +11,7 @@
  * goal as 180 kg. Energy is stored in kcal and only shown in kJ, so it can.
  */
 export const REGIONAL_OPTIONS = {
-  language:          { env: 'DEFAULT_LANGUAGE',            values: ['en', 'fr', 'de', 'es', 'ru', 'nb', 'sv'] },
+  language:          { env: 'DEFAULT_LANGUAGE',            values: ['en', 'fr', 'de', 'es', 'it', 'ru', 'nb', 'sv'] },
   dateFormat:        { env: 'DEFAULT_DATE_FORMAT',         values: ['ISO', 'US', 'EU', 'natural'] },
   timeFormat:        { env: 'DEFAULT_TIME_FORMAT',         values: ['12h', '24h'] },
   energyUnit:        { env: 'DEFAULT_ENERGY_UNIT',         values: ['kcal', 'kJ'] },
