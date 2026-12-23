@@ -32,3 +32,8 @@ test('All lists a recipe imported before once, as the copy', () => {
   assert.match(src, /\$: _importedKeys = new Set\(localRecipes\s*\.filter\(r => r\.source_app && r\.source_external_id\)\s*\.map\(r => `\$\{r\.source_app\}:\$\{r\.source_external_id\}`\)\);/);
   assert.match(src, /\(cooktraceResults \|\| \[\]\)\.filter\(item => !_importedKeys\.has\(`cooktrace:recipe:\$\{item\.id\}`\)\)/);
 });
+
+test('Tandoor\'s recipes are picked the same way', () => {
+  assert.match(src, /await _pickExternalRecipe\(Tandoor\.mapRecipe\(full, types\)\);/);
+  assert.match(src, /\(tandoorResults \|\| \[\]\)\.filter\(item => !_importedKeys\.has\(`tandoor:recipe:\$\{item\.id\}`\)\)/);
+});
