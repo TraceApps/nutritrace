@@ -680,7 +680,7 @@
     ...(_isSourceActive('local')  ? (_ownList || []).filter(f => search.trim() ? _fuzzyMatch(f, search) : false).map(item => ({ source: 'local',  item })) : []),
     ...(_isSourceActive('shared') && _tabHasShared ? (_groupList || []).filter(f => search.trim() ? _fuzzyMatch(f, search) : false).map(item => ({ source: 'shared', item })) : []),
     ...(_isSourceActive('mealie') ? (mealieResults || []).map(item => ({ source: 'mealie', item })) : []),
-    ...(_isSourceActive('tandoor') ? (tandoorResults || []).map(item => ({ source: 'tandoor', item })) : []),
+    ...(_isSourceActive('tandoor') ? (tandoorResults || []).filter(item => !_importedKeys.has(`tandoor:recipe:${item.id}`)).map(item => ({ source: 'tandoor', item })) : []),
     ...(_isSourceActive('cooktrace') ? (cooktraceResults || []).filter(item => !_importedKeys.has(`cooktrace:recipe:${item.id}`)).map(item => ({ source: 'cooktrace', item })) : []),
     ...(_isSourceActive('ctpantry') ? (ctPantryResults || []).map(item => ({ source: 'ctpantry', item })) : []),
     ...(_isSourceActive('off')    ? (offResults    || []).filter(f => !offTiersFiltered  || offTiersActive.has(_bucketOff(f.completeness))).map(item => ({ source: 'off',    item })) : []),
@@ -1100,15 +1100,16 @@
     }
   }
 
-  // A Tandoor recipe lands like a CookTrace one: in the MealEditor as an
-  // is_recipe=1 meal, its ingredients each with the nutrition Tandoor's
-  // properties give their amount, matched to nutrients through the space's
-  // property types (lib/tandoor-map.js).
+  // A Tandoor recipe is picked like a CookTrace one (_pickExternalRecipe):
+  // added in the diary, imported anywhere else, as an is_recipe=1 meal with
+  // its ingredients, each with the nutrition Tandoor's properties give its
+  // amount, matched to nutrients through the space's property types
+  // (lib/tandoor-map.js).
   async function pickTandoorRecipe(summary) {
     try {
       const [full, types] = await Promise.all([Tandoor.getRecipe(summary.id), Tandoor.propertyTypes()]);
       if (!full) { showError($_('foods.tandoor.load_failed')); return; }
-      openMealEditor(Tandoor.mapRecipe(full, types), true);
+      await _pickExternalRecipe(Tandoor.mapRecipe(full, types));
     } catch(e) {
       showError(_sourcesOffline ? $_('foods.offline.import') : $_('foods.tandoor.import_failed'));
     }
