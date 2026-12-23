@@ -18,7 +18,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed
 
 - **Adding a CookTrace recipe to the diary adds it** ([#370](https://github.com/TraceApps/nutritrace/pull/370), thanks @erahhal). Picking one from the diary's + opened the import editor, and saving it logged nothing. It's now saved to your recipes and logged in one go, using your own copy if you have one. All lists a recipe you've imported once.
-- **A smaller Docker image.** The compiler and download caches used to build the server's parts no longer ship in the image, so it's about 370 MB instead of about 820 MB on amd64. Nothing else changes.
+- **A smaller Docker image, without the compiler** ([#345](https://github.com/TraceApps/nutritrace/issues/345), thanks @LeFauxMatt). The compiler, Python and download caches used to build the server's parts no longer ship in the image, so it's about 370 MB instead of about 820 MB on amd64. Nothing else changes.
 
 ### Fixed
 

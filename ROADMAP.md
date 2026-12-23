@@ -601,7 +601,7 @@ NutriTrace in phases so no single change carries too much blast radius.
 
 ## Internationalization (i18n)
 
-Live: `svelte-i18n@4`, one JSON file per locale in `src/i18n/`, and a locale picker under Settings, Regional & Units (bound to the `language` store). Translations happen on [Weblate](https://hosted.weblate.org/projects/nutritrace). The picker offers English, French (@antoinech2, rc.49, PR #72), German, Spanish (@herver1971, 1.4.0) and Russian (1.4.0). Czech, Norwegian Bokmål, Polish, Brazilian Portuguese and Simplified Chinese are in progress on Weblate and join the picker once they're far enough along. Still ongoing: the string extraction sweep as the UI surface grows (re-audit each release), and server-side strings.
+Live: `svelte-i18n@4`, one JSON file per locale in `src/i18n/`, and a locale picker under Settings, Regional & Units (bound to the `language` store). Translations happen on [Weblate](https://hosted.weblate.org/projects/nutritrace). The picker offers English, French (@antoinech2, rc.49, PR #72), German, Spanish (@herver1971, 1.4.0), Russian (1.4.0), Norwegian Bokmål, Italian and Swedish (@NickWick13, PR #374) (all 1.5.0). Czech, Polish, Brazilian Portuguese and Simplified Chinese are in progress on Weblate and join the picker once they're far enough along. Still ongoing: the string extraction sweep as the UI surface grows (re-audit each release), and server-side strings.
 
 Implementation sketch:
 - Add `svelte-i18n` (de-facto choice for Svelte 4) and a `src/i18n/` directory with one JSON file per locale (`en.json`, `fr.json`, etc.).
