@@ -22,13 +22,18 @@ export function ownUploadPath(url, server) {
   return base && typeof url === 'string' && url.startsWith(base + '/uploads/') ? url.slice(base.length) : url;
 }
 
+/** A file on this phone as a screen shows it (platform.js resolveAssetUrl) -> its file:// address; anything else as it is. */
+export function phoneFileAddress(url) {
+  const at = typeof url === 'string' ? url.indexOf('/_capacitor_file_/') : -1;
+  return at < 0 || url.includes('/image_cache/') ? url : 'file://' + url.slice(at + '/_capacitor_file_'.length);
+}
+
 /**
  * @param shown    the address a screen showed
  * @param restore  offline copy -> its original (platform.js restoreCachedAssetUrl), null when unknown
  * @param server   this server's address (the saved one, or the last one used)
- * @param onPhone  Use Locally: a picture that exists only on this phone (and
- *                 a copy the map doesn't know) is kept as it is. Connected,
- *                 neither means anything to the server: ''.
+ * @param onPhone  Use Locally: an offline copy the map doesn't know is kept
+ *                 as it is. Connected, it means nothing to the server: ''.
  */
 export function keptImageAddress(shown, { restore, server, onPhone = false } = {}) {
   if (!shown || typeof shown !== 'string') return shown;
@@ -38,6 +43,7 @@ export function keptImageAddress(shown, { restore, server, onPhone = false } = {
     if (original) return ownUploadPath(original, server);
     return onPhone ? url : '';
   }
-  if (url.includes('_capacitor_file_') || url.startsWith('file:')) return onPhone ? url : '';
-  return ownUploadPath(url, server);
+  // A file on a phone, shown through the app's address: back to file://. It
+  // stays that until the phone that has it sends the picture (phone-pictures.js).
+  return ownUploadPath(phoneFileAddress(url), server);
 }

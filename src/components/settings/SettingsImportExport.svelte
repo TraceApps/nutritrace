@@ -19,6 +19,7 @@
   import { get } from 'svelte/store';
   import { foodCategories, catName as _catName, bulkSet, customNutriments, mealNames } from '../../stores/settings.js';
   import { storedCategories } from '../../lib/categories.js';
+  import { phoneFileAddress } from '../../lib/image-address.js';
 
   const isNativeLocal = isNative && !getServerUrl();
 
@@ -100,6 +101,8 @@
         const text = await file.text();
         const data = JSON.parse(text);
         async function migrateImg(item) {
+          // An export made in Use Locally names this phone's pictures as shown.
+          if (isNativeLocal) item = { ...item, imgUrl: phoneFileAddress(item.imgUrl), ...(Array.isArray(item.items) ? { items: item.items.map(i => (i?.imgUrl ? { ...i, imgUrl: phoneFileAddress(i.imgUrl) } : i)) } : {}) };
           if (!item.imgUrl || !item.imgUrl.startsWith('data:')) return item;
           try {
             const blob = await fetch(item.imgUrl).then(r => r.blob());

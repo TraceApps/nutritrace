@@ -2352,6 +2352,13 @@ export async function dbKeepForNewServer(uploaded = {}) {
   ]);
 }
 
+// Foods and meals the server has too, their picture a file on some phone
+// (lib/phone-pictures.js) and nothing waiting to go up.
+export async function dbPhoneFilePictures(table) {
+  const db = await getDb();
+  return (await db.query(`SELECT server_id, img_url FROM ${table} WHERE user_id = ? AND server_id IS NOT NULL AND deleted_at IS NULL AND sync_status = 'synced' AND img_url LIKE 'file:%'`, [LOCAL_USER_ID])).values || [];
+}
+
 // Hard-delete soft-deleted records that have been confirmed pushed to server
 export async function dbPurgeSoftDeleted(table) {
   const db = await getDb();

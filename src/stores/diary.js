@@ -5,7 +5,7 @@ import { localDateStr, DB } from '../lib/db.js';
 import { regionalSetting } from './settings.js';
 import { resolveAssetUrl, isNative, getServerUrl } from '../lib/platform.js';
 import { serverMediaSource } from '../lib/server-media.js';
-import { ownUploadPath } from '../lib/image-address.js';
+import { ownUploadPath, phoneFileAddress } from '../lib/image-address.js';
 import { itemSourceRef } from '../lib/item-source.js';
 import { markCatalogItemUsed, countsUseHere } from '../lib/catalog-kind.js';
 import { foodServerIdFor, copyOfDiaryItem, copyToDays, moveItemsToMeal } from '../lib/diary-copy.js';
@@ -45,7 +45,7 @@ function _stripCachedPaths(items) {
   return items.map(i => {
     if (!i.imgUrl) return i;
     // The app's own path for a plain-HTTP server's picture (lib/server-media.js).
-    i = { ...i, imgUrl: serverMediaSource(i.imgUrl) };
+    i = { ...i, imgUrl: phoneFileAddress(serverMediaSource(i.imgUrl)) };
     // This server's full address → its relative /uploads/... path (see
     // lib/image-address.js): full URLs stay OUT of the persisted snapshot,
     // since they'd otherwise round-trip through the diary table and trigger

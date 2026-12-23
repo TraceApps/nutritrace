@@ -285,6 +285,9 @@ export async function importLocalBackup(zipFile, opts = {}) {
   // For each item with imgUrl pointing to "images/...", extract the file from
   // the ZIP and either write it back to the device's filesystem (native) or
   // re-encode as a data: URL (PWA), then rewrite the imgUrl.
+  // Named with the time of this restore: food-1.jpg of an earlier one is
+  // another food's picture.
+  const stamp = Date.now();
   async function restoreItemImage(item) {
     const path = item.imgUrl || item.img_url;
     if (!path || !path.startsWith('images/')) return item;
@@ -297,7 +300,7 @@ export async function importLocalBackup(zipFile, opts = {}) {
         const b64 = await f.async('base64');
         const filename = path.split('/').pop();
         const writeRes = await Filesystem.writeFile({
-          path: `nutritrace-images/${filename}`,
+          path: `nutritrace-images/${stamp}-${filename}`,
           data: b64,
           directory: Directory.Data,
           recursive: true,

@@ -178,10 +178,10 @@ test('what is kept or sent on gets the real address back', () => {
   assert.match(read('../src/lib/image-address.js'), /const url = serverMediaSource\(shown\);/);
   assert.match(read('../src/lib/api-native.js'), /_mealToDb[\s\S]*?img_url: _kept\(imgUrl \|\| img_url\) \|\| null/);
   assert.match(read('../src/lib/api-cached.js'), /function _stripResolvedImgUrl\(url\) \{\n  if \(!url\) return url;\n(\s*\/\/[^\n]*\n)*  url = keptImageAddress\(url, /);
-  assert.match(read('../src/stores/diary.js'), /i = \{ \.\.\.i, imgUrl: serverMediaSource\(i\.imgUrl\) \};/);
+  assert.match(read('../src/stores/diary.js'), /i = \{ \.\.\.i, imgUrl: phoneFileAddress\(serverMediaSource\(i\.imgUrl\)\) \};/);
   assert.match(read('../src/lib/offline-edits.js'), /row\.img_url = serverMediaSource\(row\.imgUrl\)/);
   assert.match(read('../src/lib/offline-edits.js'), /out\.img_url = serverMediaSource\(out\.imgUrl\) \|\| null/);
-  assert.equal((read('../src/lib/migrate.js').match(/img_url: serverMediaSource\(imgUrl\) \|\| null/g) || []).length, 2);
+  assert.equal((read('../src/lib/migrate.js').match(/img_url: await pictureToSend\(serverMediaSource\(imgUrl\)\) \|\| null/g) || []).length, 2);
   assert.match(read('../src/lib/image-cache.js'), /addUrl\(serverMediaSource\(item\.imgUrl \|\| item\.img_url\)\)/);
   // No new round trip that keeps the app's own path.
   for (const f of ['src/lib/api.js', 'src/lib/api-native.js', 'src/lib/offline-edits.js', 'src/lib/migrate.js']) {

@@ -38,6 +38,7 @@ import { DB } from './db.js';
 import { isNative, getServerUrl, getAuthToken } from './platform.js';
 import { serverMediaSource } from './server-media.js';
 import { foodCategoryFields } from './categories.js';
+import { pictureToSend } from './phone-pictures.js';
 
 /**
  * Count local rows that would be uploaded. Returns
@@ -126,6 +127,22 @@ export async function uploadLocalToServer({ serverUrl, authToken, onProgress } =
     summary.errors.push({ stage: 'settings', name: '(load)', message: e.message });
   }
 
+  // ── Profile photo ───────────────────────────────────────────────────────────
+  // Kept on this phone in Use Locally. An account that has one keeps its own.
+  try {
+    const photo = await pictureToSend(serverMediaSource(DB.getSetting('localUserAvatar', '') || ''));
+    if (photo) {
+      const me = await _request('GET', `${serverUrl}/api/auth/me`, headers);
+      if (me?.user?.id != null && !me.user.avatar_url) {
+        // With what the account has: servers before 1.5 clear a field left out.
+        const { full_name, nickname, birthday, gender, email } = me.user;
+        await _put(`${serverUrl}/api/auth/profile`, headers, { full_name, nickname, birthday, gender, email, avatar_url: photo });
+      }
+    }
+  } catch (e) {
+    summary.errors.push({ stage: 'settings', name: 'profile photo', message: e.message });
+  }
+
   // Local id -> the server's id for what went up, so diary items logged
   // from them, and meals' and recipes' ingredients, point at the server's
   // rows (#277).
@@ -147,7 +164,7 @@ export async function uploadLocalToServer({ serverUrl, authToken, onProgress } =
       const { id, user_id, sync_status, server_id, created_at, updated_at, deleted_at, imgUrl, categories, ...rest } = food;
       const made = await _post(`${serverUrl}/api/foods`, headers, {
         ...rest,
-        img_url: serverMediaSource(imgUrl) || null,
+        img_url: await pictureToSend(serverMediaSource(imgUrl)) || null,
         ...foodCategoryFields({ categories }),
         client_key: key('foods', food),
       });
@@ -175,7 +192,7 @@ export async function uploadLocalToServer({ serverUrl, authToken, onProgress } =
       const made = await _post(`${serverUrl}/api/meals`, headers, {
         ...rest,
         items: linkIngredients(rest.items),
-        img_url: serverMediaSource(imgUrl) || null,
+        img_url: await pictureToSend(serverMediaSource(imgUrl)) || null,
         client_key: key('meals', meal),
       });
       if (made?.id != null) { mealIds.set(id, made.id); sent.push({ meal, made }); }
@@ -333,7 +350,7 @@ async function _request(method, url, headers, body) {
   const res = await fetch(url, {
     method,
     headers,
-    body: JSON.stringify(body || {}),
+    ...(method === 'GET' ? {} : { body: JSON.stringify(body || {}) }),
   });
   if (!res.ok) {
     let msg = `${method} ${url} → ${res.status}`;

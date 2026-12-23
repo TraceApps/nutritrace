@@ -267,7 +267,10 @@ export function resolveAssetUrl(path) {
   // Resolved once already: start again from the server's address, so the
   // offline copy is found when there is one (lib/server-media.js).
   if (isNative) path = serverMediaSource(path);
-  if (path.startsWith('data:') || path.startsWith('file:')) return path;
+  if (path.startsWith('data:')) return path;
+  // A file on this phone (lib/phone-pictures.js): the web view opens it only
+  // through the app's own address.
+  if (path.startsWith('file:')) return isNative ? Capacitor.convertFileSrc(path) : path;
   if (_webviewOrigin && path.startsWith(_webviewOrigin)) return path;
   if (isNative) {
     // Vite copies public/ to the root of the local Capacitor web bundle.

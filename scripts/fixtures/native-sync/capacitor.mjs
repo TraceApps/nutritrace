@@ -3,13 +3,16 @@
 // file isn't in a backup). Directory listings stay empty.
 import { mkdirSync, rmSync as _rm, existsSync } from 'node:fs';
 import { dirname as _dirname, join as _join } from 'node:path';
-const _filePath = (directory, path) => (process.env.PHONE_DB ? _join(process.env.PHONE_DB + '.files', String(directory || 'DATA'), String(path)) : null);
+// A full file:// address is the file itself, as in the plugin; no encoding
+// means base64 both ways, as there.
+const _filePath = (directory, path) => (String(path).startsWith('file://') ? String(path).slice(7) : process.env.PHONE_DB ? _join(process.env.PHONE_DB + '.app', directory === 'CACHE' ? 'cache' : 'files', String(path)) : null);
 export const Filesystem = {
   readdir: async () => ({ files: [] }),
   stat: async ({ path, directory }) => { const f = _filePath(directory, path); if (!f || !existsSync(f)) throw new Error('File does not exist'); return { type: 'file' }; },
-  readFile: async ({ path, directory }) => { const f = _filePath(directory, path); if (!f || !existsSync(f)) throw new Error('File does not exist'); return { data: readFileSync(f, 'utf8') }; },
-  writeFile: async ({ path, directory, data }) => { const f = _filePath(directory, path); if (f) { mkdirSync(_dirname(f), { recursive: true }); writeFileSync(f, String(data ?? '')); } return { uri: 'file://' + (f || path) }; },
+  readFile: async ({ path, directory, encoding }) => { const f = _filePath(directory, path); if (!f || !existsSync(f)) throw new Error('File does not exist'); return { data: readFileSync(f, encoding ? 'utf8' : 'base64') }; },
+  writeFile: async ({ path, directory, data, encoding }) => { const f = _filePath(directory, path); if (f) { mkdirSync(_dirname(f), { recursive: true }); writeFileSync(f, String(data ?? ''), encoding ? 'utf8' : 'base64'); } return { uri: 'file://' + (f || path) }; },
   mkdir: async () => ({}),
+  getUri: async ({ path, directory }) => ({ uri: 'file://' + _filePath(directory, path) }),
   deleteFile: async ({ path, directory }) => { const f = _filePath(directory, path); if (f) _rm(f, { force: true }); return {}; },
 };
 export const Directory = { Data: 'DATA', Cache: 'CACHE' };

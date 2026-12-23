@@ -3773,3 +3773,101 @@ test('clearing the phone data forgets that its server had no goal history', asyn
   assert.deepEqual(r.afterWipe, ['2026-06-02'],
     'clearing data forgets the flag, so the next server is asked afresh');
 });
+
+// ── Pictures kept as files on the phone (lib/phone-pictures.js) ─────────
+const PNG = Buffer.concat([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'), Buffer.alloc(64)]);
+const png = n => Buffer.concat([PNG, Buffer.from([n])]).toString('base64');
+const stored = url => { assert.match(url || '', /^\/uploads\/\d{13}-[0-9a-f]+\.png$/); return readFileSync(join(dir, url)).toString('base64'); };
+
+test('Connect > Upload sends the pictures only this phone had: imported, restored, copied into a meal, and the profile photo', async (t) => {
+  if (skip(t)) return;
+  const pia = await account('photoconnect', A);
+  const P = (await http(pia, 'GET', '/api/auth/me')).user;
+  await http(pia, 'PUT', '/api/auth/profile', { full_name: 'Pia P', email: 'pia@example.com' });
+  phone('files', '', `
+    const la = await import(p.src + 'lib/local-account.js');
+    await la.setLocalOwner();
+    const { NtApiNative: local } = await import(p.src + 'lib/api-native.js');
+    const { Filesystem, Directory } = await import(p.src + '../scripts/fixtures/native-sync/capacitor.mjs');
+    const { DB } = await import(p.src + 'lib/db.js');
+    const file = b64 => new File([Buffer.from(b64, 'base64')], 'photo.jpg', { type: 'image/png' });
+    globalThis.FileReader = class { async readAsDataURL(f) { this.result = 'data:image/png;base64,' + Buffer.from(await f.arrayBuffer()).toString('base64'); (this.onload || this.onloadend)?.({ target: this }); } };
+    const a = await local.uploadImage(file('${png(1)}'));
+    const restored = (await Filesystem.writeFile({ path: 'nutritrace-images/food-1.jpg', data: '${png(2)}', directory: Directory.Data })).uri;
+    await p.dbn.dbCreateFood({ name: 'Pia Imported', nutrition: {}, img_url: a });
+    await p.dbn.dbCreateFood({ name: 'Pia Restored', nutrition: {}, img_url: restored });
+    await p.dbn.dbCreateFood({ name: 'Pia Taken', nutrition: {}, img_url: 'data:image/png;base64,${png(3)}' });
+    await p.dbn.dbCreateFood({ name: 'Pia Gone', nutrition: {}, img_url: a.replace('photo', 'gone') });
+    await p.dbn.dbCreateFood({ name: 'Pia Secret', nutrition: {}, img_url: 'file://' + process.env.PHONE_DB });
+    await p.dbn.dbCreateMeal({ name: 'Pia Recipe', is_recipe: 1, nutrition: {}, img_url: restored, items: [
+      { name: 'Pia Imported', portion: 1, unit: 'g', imgUrl: a }, { name: 'Pia Taken', portion: 1, unit: 'g', imgUrl: 'data:image/png;base64,${png(3)}' }] });
+    p.done();`, { NT_SERVER: '' });
+  const up = phone('files', pia, `
+    const la = await import(p.src + 'lib/local-account.js');
+    const { DB } = await import(p.src + 'lib/db.js');
+    const { uploadLocalToServer } = await import(p.src + 'lib/migrate.js');
+    const { Filesystem, Directory } = await import(p.src + '../scripts/fixtures/native-sync/capacitor.mjs');
+    DB.setSetting('localUserAvatar', (await Filesystem.writeFile({ path: 'uploads/img_1790000000000_me.png', data: '${png(4)}', directory: Directory.Data })).uri);
+    const s = await uploadLocalToServer({ serverUrl: process.env.NT_SERVER, authToken: process.env.NT_TOKEN });
+    await la.claimForServer(process.env.NT_SERVER, ${P.id}, { uploaded: s.uploaded });
+    p.done({ errors: s.errors });`);
+  assert.deepEqual(up.errors, []);
+  const food = name => q(`SELECT img_url FROM foods WHERE user_id = ? AND name = ?`, P.id, name)[0].img_url;
+  assert.equal(stored(food('Pia Imported')), png(1));
+  assert.equal(stored(food('Pia Restored')), png(2));
+  assert.equal(stored(food('Pia Taken')), png(3), 'a photo taken here, as before');
+  assert.equal(food('Pia Gone'), null, 'a file that is gone: no dead path');
+  assert.equal(food('Pia Secret'), null, 'never another file of the app');
+  const [recipe] = q(`SELECT img_url, items FROM meals WHERE user_id = ? AND name = 'Pia Recipe'`, P.id);
+  assert.equal(stored(recipe.img_url), png(2));
+  assert.deepEqual(JSON.parse(recipe.items).map(i => i.imgUrl), [food('Pia Imported'), food('Pia Taken')], "the ingredients name their food's picture");
+  const { avatar_url: photo, full_name, email } = (await http(pia, 'GET', '/api/auth/me')).user;
+  assert.equal(stored(photo), png(4), 'the profile photo');
+  assert.deepEqual([full_name, email], ['Pia P', 'pia@example.com'], 'the rest of the profile stays');
+  // A server before 1.5 clears the fields a profile save leaves out.
+  assert.match(readFileSync(new URL('../src/lib/migrate.js', import.meta.url), 'utf8'), /\{ full_name, nickname, birthday, gender, email, avatar_url: photo \}/);
+
+  // Connecting again: the account's own photo stays.
+  phone('files', pia, `
+    const { DB } = await import(p.src + 'lib/db.js');
+    const { uploadLocalToServer } = await import(p.src + 'lib/migrate.js');
+    const { Filesystem, Directory } = await import(p.src + '../scripts/fixtures/native-sync/capacitor.mjs');
+    DB.setSetting('localUserAvatar', (await Filesystem.writeFile({ path: 'uploads/img_1790000000001_me.png', data: '${png(5)}', directory: Directory.Data })).uri);
+    await uploadLocalToServer({ serverUrl: process.env.NT_SERVER, authToken: process.env.NT_TOKEN });
+    p.done();`);
+  assert.equal((await http(pia, 'GET', '/api/auth/me')).user.avatar_url, photo);
+});
+
+test('the sync sends a picture an earlier Connect left as a file on this phone, and never one that may be another phone\'s', async (t) => {
+  if (skip(t)) return;
+  const rex = await account('photosync', A);
+  const R = (await http(rex, 'GET', '/api/auth/me')).user;
+  const at = n => 'file://' + join(dir, 'left.app', 'files', n);
+  const own = 'uploads/img_1790000000002_photo.jpg', restored = 'nutritrace-images/food-1.jpg';
+  for (const [name, img] of [['Rex Own', at(own)], ['Rex Restored', at(restored)], ['Rex Elsewhere', 'file:///data/user/0/com.nutritrace.app/files/uploads/img_1790000000003_x.jpg']]) {
+    await http(rex, 'POST', '/api/foods', { name, img_url: img, notes: 'kept' });
+  }
+  // Pulled by the phone, then deleted, or given a new picture, on the web.
+  const gone = await http(rex, 'POST', '/api/foods', { name: 'Rex Deleted', img_url: at('uploads/img_1790000000004_g.jpg') });
+  const changed = await http(rex, 'POST', '/api/foods', { name: 'Rex Changed', img_url: at('uploads/img_1790000000005_c.jpg') });
+  phone('left', rex, `await p.sync(); p.done();`);
+  await http(rex, 'DELETE', `/api/foods/${gone.id}`);
+  await http(rex, 'PUT', `/api/foods/${changed.id}`, { img_url: '/uploads/new.jpg' });
+  const r = phone('left', rex, `
+    const { Filesystem, Directory } = await import(p.src + '../scripts/fixtures/native-sync/capacitor.mjs');
+    await Filesystem.writeFile({ path: '${own}', data: '${png(6)}', directory: Directory.Data });
+    for (const f of ['${restored}', 'uploads/img_1790000000004_g.jpg', 'uploads/img_1790000000005_c.jpg']) await Filesystem.writeFile({ path: f, data: '${png(7)}', directory: Directory.Data });
+    await p.sync(); await p.sync(); await p.sync();
+    const db = await p.dbn.getDb();
+    p.done((await db.query("SELECT name, img_url, sync_status FROM foods WHERE name LIKE 'Rex %' ORDER BY id", [])).values);`);
+  const rows = Object.fromEntries(q(`SELECT name, img_url, notes FROM foods WHERE user_id = ?`, R.id).map(x => [x.name, x]));
+  assert.equal(stored(rows['Rex Own'].img_url), png(6));
+  assert.equal(rows['Rex Own'].notes, 'kept', 'the picture alone changes');
+  assert.equal(rows['Rex Changed'].img_url, '/uploads/new.jpg', 'a newer picture stays');
+  assert.ok(q('SELECT deleted_at FROM foods WHERE id = ?', gone.id)[0].deleted_at, 'a deleted food stays deleted');
+  assert.equal(rows['Rex Restored'].img_url, at(restored), 'food-1.jpg is a name every phone has: left alone');
+  assert.match(rows['Rex Elsewhere'].img_url, /^file:/, 'the phone that has it can still send it');
+  const mine = Object.fromEntries(r.map(x => [x.name, x]));
+  assert.equal(mine['Rex Own'].img_url, rows['Rex Own'].img_url, 'and the phone has it back by its own path');
+  assert.ok(r.every(x => x.sync_status === 'synced'));
+});

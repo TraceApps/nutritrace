@@ -29,7 +29,9 @@ import {
   dbApplyServerWinner, dbSetClockOffset, dbInstallId, createKeyOf,
   dbPendingCoachMessages, dbUpsertCoachMessages, dbFailCoachMessage, dbForgetCoachMessage,
   dbPendingCoachAnswers, dbUpsertCoachRecommendations, dbSetServerBase,
+  dbPhoneFilePictures,
 } from './db-native.js';
+import { readPhonePicture, surelyThisPhones } from './phone-pictures.js';
 import { baseOf, changesOf, statsBase, statsChanges } from './sync-base.js';
 import { SYNC_FIELDS } from './sync-fields.js';
 import { pullKinds } from './sync-refresh.js';
@@ -1131,6 +1133,31 @@ export async function stopSync() {
   await Promise.allSettled(running.map(r => r.promise).filter(Boolean));
 }
 
+// Foods and meals an earlier Connect sent with a picture that is only a file
+// on this phone: the picture itself goes now, one request each. After the
+// pull, so a picture changed or a food deleted elsewhere is known here and
+// left as it is, and apart from the push, so a large one holds up nothing.
+// Each is tried once per app start; the next pull brings its /uploads/ path.
+const _triedFiles = new Set();
+async function _sendPhonePictures({ signal, live }) {
+  for (const table of ['foods', 'meals']) {
+    for (const { server_id, img_url } of await dbPhoneFilePictures(table)) {
+      if (_triedFiles.has(img_url + server_id) || !surelyThisPhones(img_url)) continue;
+      const picture = await readPhonePicture(img_url);
+      if (!live() || signal?.aborted) return;
+      _triedFiles.add(img_url + server_id);
+      if (!picture) continue;
+      const res = await fetch(apiUrl(`/api/${table}/${server_id}`), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${getAuthToken()}` },
+        body: JSON.stringify({ img_url: picture, changed_fields: ['img_url'] }),
+        signal: AbortSignal.any([AbortSignal.timeout(60_000), ...(signal ? [signal] : [])]),
+      });
+      if (!res.ok) console.warn(`[sync] a picture of this phone's was not taken: ${res.status}`);
+    }
+  }
+}
+
 export function fullSync(silent = false, forceCheck = false, showFailureBanner = false) {
   if (_syncing) return Promise.resolve({ ok: false, reason: 'busy' });
   if (!getAuthToken()) return Promise.resolve({ ok: false, reason: 'not_authenticated' });
@@ -1188,6 +1215,8 @@ async function _fullSync(silent, forceCheck, showFailureBanner, signal, gen) {
 
     if (!silent) syncState.update(s => ({ ...s, phase: 'pulling', progress: 'Downloading data…' }));
     const pulled = await pullChanges({ signal, gen });
+    try { await _sendPhonePictures({ signal, live: () => gen === accountGeneration() }); }
+    catch (e) { console.warn('[sync] pictures of this phone\'s wait for the next start:', e?.message || e); }
 
 
     const hadChanges = pushed || pulled;
