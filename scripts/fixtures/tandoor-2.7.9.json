@@ -1,0 +1,747 @@
+{
+ "_about": "Real responses from Tandoor 2.7.9 (ghcr.io/tandoorrecipes/recipes:2.7.9), trimmed to the fields tandoor-map.js reads. Crispy Tofu: 400 g tofu + 30 g soy sauce, 2 servings, nutrition from the foods (soy sauce has no fat or fiber value). Green Smoothie: nutrition typed onto the recipe, per serving. Plain Toast: none. Crispy Tofu's steps are its ingredients in the shape Tandoor 2.7.9's recipe API sends them (checked against a live 2.7.9: each ingredient's conversions, each food's properties per properties_food_amount of properties_food_unit), with values that give its food_properties: a heading, 400 g tofu, and soy sauce as 2 tbsp (30 g by its conversions).",
+ "property_types": [
+  {
+   "description": null,
+   "fdc_id": 1008,
+   "id": 1,
+   "name": "Calories",
+   "open_data_slug": null,
+   "order": 0,
+   "unit": "kcal"
+  },
+  {
+   "description": null,
+   "fdc_id": 1003,
+   "id": 2,
+   "name": "Protein",
+   "open_data_slug": null,
+   "order": 0,
+   "unit": "g"
+  },
+  {
+   "description": null,
+   "fdc_id": 1004,
+   "id": 3,
+   "name": "Fat",
+   "open_data_slug": null,
+   "order": 0,
+   "unit": "g"
+  },
+  {
+   "description": null,
+   "fdc_id": 1005,
+   "id": 4,
+   "name": "Carbohydrates",
+   "open_data_slug": null,
+   "order": 0,
+   "unit": "g"
+  },
+  {
+   "description": null,
+   "fdc_id": 1093,
+   "id": 5,
+   "name": "Sodium",
+   "open_data_slug": null,
+   "order": 0,
+   "unit": "mg"
+  },
+  {
+   "description": null,
+   "fdc_id": 1063,
+   "id": 6,
+   "name": "Sugar",
+   "open_data_slug": null,
+   "order": 0,
+   "unit": "g"
+  },
+  {
+   "description": null,
+   "fdc_id": 1079,
+   "id": 7,
+   "name": "Fiber",
+   "open_data_slug": null,
+   "order": 0,
+   "unit": "g"
+  }
+ ],
+ "recipes": {
+  "food": {
+   "food_properties": {
+    "1": {
+     "description": null,
+     "food_values": {
+      "1": {
+       "food": {
+        "id": 1,
+        "name": "Tofu, extra firm"
+       },
+       "id": 1,
+       "value": 576.0
+      },
+      "2": {
+       "food": {
+        "id": 2,
+        "name": "Soy sauce"
+       },
+       "id": 2,
+       "value": 15.9
+      }
+     },
+     "id": 1,
+     "missing_value": false,
+     "name": "Calories",
+     "order": 0,
+     "total_value": 591.9,
+     "unit": "kcal"
+    },
+    "2": {
+     "description": null,
+     "food_values": {
+      "1": {
+       "food": {
+        "id": 1,
+        "name": "Tofu, extra firm"
+       },
+       "id": 1,
+       "value": 69.2
+      },
+      "2": {
+       "food": {
+        "id": 2,
+        "name": "Soy sauce"
+       },
+       "id": 2,
+       "value": 2.43
+      }
+     },
+     "id": 2,
+     "missing_value": false,
+     "name": "Protein",
+     "order": 0,
+     "total_value": 71.63,
+     "unit": "g"
+    },
+    "3": {
+     "description": null,
+     "food_values": {
+      "1": {
+       "food": {
+        "id": 1,
+        "name": "Tofu, extra firm"
+       },
+       "id": 1,
+       "value": 34.8
+      },
+      "2": {
+       "food": {
+        "id": 2,
+        "name": "Soy sauce"
+       },
+       "id": 2,
+       "value": null
+      }
+     },
+     "id": 3,
+     "missing_value": true,
+     "name": "Fat",
+     "order": 0,
+     "total_value": 34.8,
+     "unit": "g"
+    },
+    "4": {
+     "description": null,
+     "food_values": {
+      "1": {
+       "food": {
+        "id": 1,
+        "name": "Tofu, extra firm"
+       },
+       "id": 1,
+       "value": 11.2
+      },
+      "2": {
+       "food": {
+        "id": 2,
+        "name": "Soy sauce"
+       },
+       "id": 2,
+       "value": 1.47
+      }
+     },
+     "id": 4,
+     "missing_value": false,
+     "name": "Carbohydrates",
+     "order": 0,
+     "total_value": 12.67,
+     "unit": "g"
+    },
+    "5": {
+     "description": null,
+     "food_values": {
+      "1": {
+       "food": {
+        "id": 1,
+        "name": "Tofu, extra firm"
+       },
+       "id": 1,
+       "value": 56.0
+      },
+      "2": {
+       "food": {
+        "id": 2,
+        "name": "Soy sauce"
+       },
+       "id": 2,
+       "value": 1647.9
+      }
+     },
+     "id": 5,
+     "missing_value": false,
+     "name": "Sodium",
+     "order": 0,
+     "total_value": 1703.9,
+     "unit": "mg"
+    },
+    "6": {
+     "description": null,
+     "food_values": {
+      "1": {
+       "food": {
+        "id": 1,
+        "name": "Tofu, extra firm"
+       },
+       "id": 1,
+       "value": null
+      },
+      "2": {
+       "food": {
+        "id": 2,
+        "name": "Soy sauce"
+       },
+       "id": 2,
+       "value": 0.12
+      }
+     },
+     "id": 6,
+     "missing_value": true,
+     "name": "Sugar",
+     "order": 0,
+     "total_value": 0.12,
+     "unit": "g"
+    },
+    "7": {
+     "description": null,
+     "food_values": {
+      "1": {
+       "food": {
+        "id": 1,
+        "name": "Tofu, extra firm"
+       },
+       "id": 1,
+       "value": 9.2
+      },
+      "2": {
+       "food": {
+        "id": 2,
+        "name": "Soy sauce"
+       },
+       "id": 2,
+       "value": null
+      }
+     },
+     "id": 7,
+     "missing_value": true,
+     "name": "Fiber",
+     "order": 0,
+     "total_value": 9.2,
+     "unit": "g"
+    }
+   },
+   "id": 1,
+   "image": null,
+   "name": "Crispy Tofu",
+   "nutrition": null,
+   "properties": [],
+   "servings": 2,
+   "source_url": null,
+   "steps": [
+    {
+     "ingredients": [
+      {
+       "amount": 0,
+       "conversions": [],
+       "food": null,
+       "is_header": true,
+       "no_amount": true,
+       "note": "For the tofu",
+       "order": 0,
+       "original_text": "For the tofu",
+       "unit": null
+      },
+      {
+       "amount": 400.0,
+       "conversions": [
+        {
+         "amount": 400.0,
+         "food": "Tofu, extra firm",
+         "unit": "g"
+        },
+        {
+         "amount": 0.4,
+         "food": "Tofu, extra firm",
+         "unit": "kg"
+        }
+       ],
+       "food": {
+        "id": 1,
+        "name": "Tofu, extra firm",
+        "properties": [
+         {
+          "property_amount": 144.0,
+          "property_type": {
+           "fdc_id": 1008,
+           "id": 1,
+           "name": "Calories",
+           "unit": "kcal"
+          }
+         },
+         {
+          "property_amount": 17.3,
+          "property_type": {
+           "fdc_id": 1003,
+           "id": 2,
+           "name": "Protein",
+           "unit": "g"
+          }
+         },
+         {
+          "property_amount": 8.7,
+          "property_type": {
+           "fdc_id": 1004,
+           "id": 3,
+           "name": "Fat",
+           "unit": "g"
+          }
+         },
+         {
+          "property_amount": 2.8,
+          "property_type": {
+           "fdc_id": 1005,
+           "id": 4,
+           "name": "Carbohydrates",
+           "unit": "g"
+          }
+         },
+         {
+          "property_amount": 14.0,
+          "property_type": {
+           "fdc_id": 1093,
+           "id": 5,
+           "name": "Sodium",
+           "unit": "mg"
+          }
+         },
+         {
+          "property_amount": 2.3,
+          "property_type": {
+           "fdc_id": 1079,
+           "id": 7,
+           "name": "Fiber",
+           "unit": "g"
+          }
+         }
+        ],
+        "properties_food_amount": 100.0,
+        "properties_food_unit": {
+         "name": "g"
+        }
+       },
+       "is_header": false,
+       "no_amount": false,
+       "note": "pressed",
+       "order": 1,
+       "original_text": "400 g extra firm tofu, pressed",
+       "unit": {
+        "name": "g"
+       }
+      },
+      {
+       "amount": 2.0,
+       "conversions": [
+        {
+         "amount": 2.0,
+         "food": "Soy sauce",
+         "unit": "tbsp"
+        },
+        {
+         "amount": 29.5735,
+         "food": "Soy sauce",
+         "unit": "ml"
+        },
+        {
+         "amount": 30.0,
+         "food": "Soy sauce",
+         "unit": "g"
+        }
+       ],
+       "food": {
+        "id": 2,
+        "name": "Soy sauce",
+        "properties": [
+         {
+          "property_amount": 53.0,
+          "property_type": {
+           "fdc_id": 1008,
+           "id": 1,
+           "name": "Calories",
+           "unit": "kcal"
+          }
+         },
+         {
+          "property_amount": 8.1,
+          "property_type": {
+           "fdc_id": 1003,
+           "id": 2,
+           "name": "Protein",
+           "unit": "g"
+          }
+         },
+         {
+          "property_amount": 4.9,
+          "property_type": {
+           "fdc_id": 1005,
+           "id": 4,
+           "name": "Carbohydrates",
+           "unit": "g"
+          }
+         },
+         {
+          "property_amount": 5493.0,
+          "property_type": {
+           "fdc_id": 1093,
+           "id": 5,
+           "name": "Sodium",
+           "unit": "mg"
+          }
+         },
+         {
+          "property_amount": 0.4,
+          "property_type": {
+           "fdc_id": 1063,
+           "id": 6,
+           "name": "Sugar",
+           "unit": "g"
+          }
+         }
+        ],
+        "properties_food_amount": 100.0,
+        "properties_food_unit": {
+         "name": "g"
+        }
+       },
+       "is_header": false,
+       "no_amount": false,
+       "note": "",
+       "order": 2,
+       "original_text": "2 tbsp soy sauce",
+       "unit": {
+        "name": "tbsp"
+       }
+      }
+     ],
+     "order": 0
+    }
+   ]
+  },
+  "none": {
+   "food_properties": {
+    "1": {
+     "description": null,
+     "food_values": {},
+     "id": 1,
+     "missing_value": false,
+     "name": "Calories",
+     "order": 0,
+     "total_value": 0,
+     "unit": "kcal"
+    },
+    "2": {
+     "description": null,
+     "food_values": {},
+     "id": 2,
+     "missing_value": false,
+     "name": "Protein",
+     "order": 0,
+     "total_value": 0,
+     "unit": "g"
+    },
+    "3": {
+     "description": null,
+     "food_values": {},
+     "id": 3,
+     "missing_value": false,
+     "name": "Fat",
+     "order": 0,
+     "total_value": 0,
+     "unit": "g"
+    },
+    "4": {
+     "description": null,
+     "food_values": {},
+     "id": 4,
+     "missing_value": false,
+     "name": "Carbohydrates",
+     "order": 0,
+     "total_value": 0,
+     "unit": "g"
+    },
+    "5": {
+     "description": null,
+     "food_values": {},
+     "id": 5,
+     "missing_value": false,
+     "name": "Sodium",
+     "order": 0,
+     "total_value": 0,
+     "unit": "mg"
+    },
+    "6": {
+     "description": null,
+     "food_values": {},
+     "id": 6,
+     "missing_value": false,
+     "name": "Sugar",
+     "order": 0,
+     "total_value": 0,
+     "unit": "g"
+    },
+    "7": {
+     "description": null,
+     "food_values": {},
+     "id": 7,
+     "missing_value": false,
+     "name": "Fiber",
+     "order": 0,
+     "total_value": 0,
+     "unit": "g"
+    }
+   },
+   "id": 3,
+   "image": null,
+   "name": "Plain Toast",
+   "nutrition": null,
+   "properties": [],
+   "servings": 1,
+   "source_url": null
+  },
+  "recipe": {
+   "food_properties": {
+    "1": {
+     "description": null,
+     "food_values": {},
+     "id": 1,
+     "missing_value": false,
+     "name": "Calories",
+     "order": 0,
+     "total_value": 0,
+     "unit": "kcal"
+    },
+    "2": {
+     "description": null,
+     "food_values": {},
+     "id": 2,
+     "missing_value": false,
+     "name": "Protein",
+     "order": 0,
+     "total_value": 0,
+     "unit": "g"
+    },
+    "3": {
+     "description": null,
+     "food_values": {},
+     "id": 3,
+     "missing_value": false,
+     "name": "Fat",
+     "order": 0,
+     "total_value": 0,
+     "unit": "g"
+    },
+    "4": {
+     "description": null,
+     "food_values": {},
+     "id": 4,
+     "missing_value": false,
+     "name": "Carbohydrates",
+     "order": 0,
+     "total_value": 0,
+     "unit": "g"
+    },
+    "5": {
+     "description": null,
+     "food_values": {},
+     "id": 5,
+     "missing_value": false,
+     "name": "Sodium",
+     "order": 0,
+     "total_value": 0,
+     "unit": "mg"
+    },
+    "6": {
+     "description": null,
+     "food_values": {},
+     "id": 6,
+     "missing_value": false,
+     "name": "Sugar",
+     "order": 0,
+     "total_value": 0,
+     "unit": "g"
+    },
+    "7": {
+     "description": null,
+     "food_values": {},
+     "id": 7,
+     "missing_value": false,
+     "name": "Fiber",
+     "order": 0,
+     "total_value": 0,
+     "unit": "g"
+    }
+   },
+   "id": 2,
+   "image": null,
+   "name": "Green Smoothie",
+   "nutrition": null,
+   "properties": [
+    {
+     "id": 12,
+     "property_amount": 210.0,
+     "property_type": {
+      "description": null,
+      "fdc_id": 1008,
+      "id": 1,
+      "name": "Calories",
+      "open_data_slug": null,
+      "order": 0,
+      "unit": "kcal"
+     }
+    },
+    {
+     "id": 13,
+     "property_amount": 6.0,
+     "property_type": {
+      "description": null,
+      "fdc_id": 1003,
+      "id": 2,
+      "name": "Protein",
+      "open_data_slug": null,
+      "order": 0,
+      "unit": "g"
+     }
+    },
+    {
+     "id": 14,
+     "property_amount": 4.0,
+     "property_type": {
+      "description": null,
+      "fdc_id": 1004,
+      "id": 3,
+      "name": "Fat",
+      "open_data_slug": null,
+      "order": 0,
+      "unit": "g"
+     }
+    },
+    {
+     "id": 15,
+     "property_amount": 38.0,
+     "property_type": {
+      "description": null,
+      "fdc_id": 1005,
+      "id": 4,
+      "name": "Carbohydrates",
+      "open_data_slug": null,
+      "order": 0,
+      "unit": "g"
+     }
+    },
+    {
+     "id": 16,
+     "property_amount": 25.0,
+     "property_type": {
+      "description": null,
+      "fdc_id": 1063,
+      "id": 6,
+      "name": "Sugar",
+      "open_data_slug": null,
+      "order": 0,
+      "unit": "g"
+     }
+    },
+    {
+     "id": 17,
+     "property_amount": 7.0,
+     "property_type": {
+      "description": null,
+      "fdc_id": 1079,
+      "id": 7,
+      "name": "Fiber",
+      "open_data_slug": null,
+      "order": 0,
+      "unit": "g"
+     }
+    },
+    {
+     "id": 18,
+     "property_amount": 80.0,
+     "property_type": {
+      "description": null,
+      "fdc_id": 1093,
+      "id": 5,
+      "name": "Sodium",
+      "open_data_slug": null,
+      "order": 0,
+      "unit": "mg"
+     }
+    }
+   ],
+   "servings": 1,
+   "source_url": null
+  }
+ },
+ "search": {
+  "count": 1,
+  "next": null,
+  "previous": null,
+  "results": [
+   {
+    "created_at": "2026-12-12T23:35:21.562047+01:00",
+    "created_by": {
+     "display_name": "tester",
+     "first_name": "",
+     "id": 1,
+     "is_active": true,
+     "is_staff": false,
+     "is_superuser": false,
+     "last_name": "",
+     "username": "tester"
+    },
+    "description": null,
+    "id": 1,
+    "image": null,
+    "internal": true,
+    "keywords": [],
+    "last_cooked": null,
+    "name": "Crispy Tofu",
+    "new": true,
+    "private": false,
+    "rating": null,
+    "servings": 2,
+    "servings_text": "",
+    "updated_at": "2026-12-12T23:35:21.562066+01:00",
+    "waiting_time": 0,
+    "working_time": 0
+   }
+  ]
+ }
+}
