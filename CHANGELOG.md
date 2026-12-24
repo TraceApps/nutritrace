@@ -9,6 +9,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **Searching for a brand and a product finds it on Open Food Facts.** "silk unsweetened almond milk" found nothing, and "great value whole milk" only a mozzarella, because Open Food Facts looks for all the words in the product's name and keeps the brand apart. Food search, Smart Log, Trace and MCP agents now look for the brand too.
+- **Brands read properly in search results.** Open Food Facts ones showed as "xx:great-value" instead of "Great Value", and USDA ones named the company ("Danone US LLC") instead of the brand ("Silk"). A USDA search that names a brand also lists that brand's products first.
+- **Food titles show in full** ([#252](https://github.com/TraceApps/nutritrace/issues/252), thanks @bkaufx). Long ones were cut off in the Foods lists and the meal editor's food picker, though USDA's often differ only at the end.
 - **The Diary's macros and nutrient bars follow a Dynamic or Adaptive calorie goal.** With macros saved as a percentage of calories, the grams left in the bottom bar stayed at the fixed calorie goal when the day's own goal arrived a moment later, and the nutrient bars always counted from the fixed goal, calories included. Both now use the same goal as the ring, activity calories included for the calorie bar.
 - **The clock and battery icons stay readable in the Android app.** When the phone switched between light and dark with the app open, or the app was set to the other theme, they were black on dark or white on light until the app restarted. They now follow the theme the app is showing.
 

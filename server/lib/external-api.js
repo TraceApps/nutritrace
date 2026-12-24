@@ -7,6 +7,7 @@
  */
 import { logger } from '../logger.js';
 import { fetchChecked, readBody } from './ssrf-guard.js';
+import { askWithBrands } from '../../src/lib/off-brands.js';
 import { airGapEnv, isLocalOffEnabled, isLocalOffOnly, lookupByBarcode, searchByName } from './off-local.js';
 
 // Hosts the proxy answers JSON for. Nothing else is ever asked.
@@ -132,10 +133,10 @@ export async function fetchExternalJson(url, { timeoutMs = 15000, maxBytes = 5 *
   try {
     let response;
     try {
-      response = await _fetch(url, {
+      response = await askWithBrands(url, u => _fetch(u, {
         signal: controller.signal,
         headers: { 'User-Agent': EXTERNAL_USER_AGENT, 'Accept': 'application/json' },
-      }, { maxRedirects: 3, sameOrigin: true });
+      }, { maxRedirects: 3, sameOrigin: true }));
     } catch (e) {
       throw new ExternalApiError('unreachable', `Could not reach ${parsed.hostname}.`);
     }

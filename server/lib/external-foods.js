@@ -226,7 +226,7 @@ async function _searchUsda(settings, { query, barcode }) {
   }
   const r = await _get('usda', usdaSearchUrl(query, { page: 1, pageSize: SEARCH_PAGE_SIZE, apiKey: settings.usdaKey }));
   if (!r.ok) throw _httpError('usda', r.status);
-  return rankUsdaResults((Array.isArray(r.body?.foods) ? r.body.foods : []).filter(f => f && typeof f === 'object').map(_mapUsda).filter(f => f.name));
+  return rankUsdaResults((Array.isArray(r.body?.foods) ? r.body.foods : []).filter(f => f && typeof f === 'object').map(_mapUsda).filter(f => f.name), query);
 }
 
 /**

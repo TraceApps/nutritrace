@@ -9,6 +9,7 @@
  */
 import { offProductName } from './off-name.js';
 import { rankOFFResults } from './off-rank.js';
+import { offBrandName } from './off-brands.js';
 import { asSoldNutriments } from './off-nutrition-sets.js';
 import { Nutrition } from './nutrition.js';
 
@@ -302,7 +303,7 @@ export function mapOffProduct(p, { lang = 'en', importPortion = 'per100g' } = {}
                  || null;
   const mapped = {
     name,
-    brand:     (Array.isArray(p.brands) ? (p.brands[0] || '') : (p.brands || '').split(',')[0] || '').trim(),
+    brand:     offBrandName(p.brands),
     barcode:   p.code || p._id || p.id || '',
     unit,
     portion,

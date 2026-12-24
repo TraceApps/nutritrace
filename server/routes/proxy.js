@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { logger } from '../logger.js';
 import { redactUrl } from '../lib/redact-url.js';
 import { fetchChecked, readBody } from '../lib/ssrf-guard.js';
+import { askWithBrands } from '../../src/lib/off-brands.js';
 import { frameAncestorsDirective } from '../lib/frame-ancestors.js';
 import { makeRateLimiter } from '../middleware/rate-limit.js';
 import { isLocalOffEnabled, isLocalOffOnly } from '../lib/off-local.js';
@@ -60,10 +61,10 @@ router.get('/', async (req, res) => {
     const timer = setTimeout(() => controller.abort(), 15000);
     // Only the allowed public hosts, and a redirect may not lead into the
     // server's own network or to cloud metadata.
-    const response = await fetchChecked(url, {
+    const response = await askWithBrands(url, u => fetchChecked(u, {
       signal: controller.signal,
       headers: { 'User-Agent': EXTERNAL_USER_AGENT },
-    }, { maxRedirects: 3 });
+    }, { maxRedirects: 3 }));
 
     if (!response.ok) {
       logger.warn(`[proxy] upstream ${response.status} for ${redactUrl(url)}`);

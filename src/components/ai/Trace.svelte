@@ -1,6 +1,7 @@
 <script>
   import { pastedImage } from '../../lib/paste-image.js';
   import { foldText } from '../../lib/search-text.js';
+  import { offBrandName } from '../../lib/off-brands.js';
   import AttachImageButton from './AttachImageButton.svelte';
   import { closeOnBack } from '../../lib/back-stack.js';
   import { offNutritionStatus, needsFullLookup } from '../../lib/off-nutrition.js';
@@ -745,6 +746,9 @@
           const qPlain = _plain(foodQuery);
           let exactLocal = (localFoods || []).filter(f => _plain(f.name) === qPlain);
           if (!exactLocal.length) exactLocal = (localFoods || []).filter(f => _norm(f.name) === qNorm);
+          // Asked for by brand and name, as the candidates below are offered: the
+          // food saved last time, not a second copy of it.
+          if (!exactLocal.length) exactLocal = (localFoods || []).filter(f => f.brand && _norm(`${offBrandName(f.brand)} ${f.name}`) === qNorm);
           if (exactLocal.length === 1) {
             // Single exact local hit — use it.
             const food = exactLocal[0];
@@ -828,7 +832,10 @@
           } catch {}
           if (Array.isArray(offHits) && offHits.length > 0) {
             // Exact name match in OFF results — auto-pick and create in catalog.
-            const exactOff = offHits.find(h => _norm(h.name) === qNorm);
+            // Or by brand and name, as the candidates below are asked for:
+            // several brands can share the bare name.
+            const exactOff = offHits.find(h => _norm(h.name) === qNorm)
+              || offHits.find(h => h.brand && _norm(`${h.brand} ${h.name}`) === qNorm);
             const pickedOff = exactOff || (offHits.length === 1 ? offHits[0] : null);
             if (pickedOff) {
               // #241: an OFF product with no "as sold" values used to be logged
@@ -888,7 +895,7 @@
                 unit: h.unit || 'g',
                 source: 'off',
               })),
-              hint: `Found ${offHits.length} Open Food Facts matches for "${foodQuery}". None is an exact name match — ask the user which one fits, then call log_food again with that exact name.`,
+              hint: `Found ${offHits.length} Open Food Facts matches for "${foodQuery}". None is an exact name match — ask the user which one fits, then call log_food again with its brand followed by its exact name (just the name when it has no brand).`,
             };
           }
           // Tier 3: nothing matched. Tell the user how to add it.
@@ -1840,7 +1847,7 @@ LOGGING A REAL FOOD — When the user wants to add a NAMED food to their diary (
 - Pass the meal index per YOUR MEALS above.
 - For "1 apple", "a banana" — just pass food + meal; portion defaults to the food's stored serving size.
 - For "200g of X" — pass portion=200, unit="g". For "two apples" — pass quantity=2 (and leave portion/unit as defaults).
-- If the tool returns \`candidates\`, present the names back to the user and ask which one; then call log_food again with the chosen name as the \`food\` field.
+- If the tool returns \`candidates\`, present the names back to the user and ask which one; then call log_food again with its brand followed by its name (just the name when it has no brand) as the \`food\` field.
 - If the tool returns \`no_match\`, nothing was found. Say so in one sentence and offer to estimate it on a review card, or to add it via the Foods tab (barcode scan or manual entry). If they want your estimate, call propose_food.
 - If the tool returns \`no_nutrition\`, Open Food Facts has the product but no "as sold" values, so nothing was logged. Relay its message. Do not use log_quick_calories or any other tool to force the food in.
 - DO NOT use log_quick_calories when the user names a food. log_quick_calories is ONLY for kcal-number asks.

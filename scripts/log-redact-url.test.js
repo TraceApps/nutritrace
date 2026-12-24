@@ -81,7 +81,7 @@ test('no log line in the proxies prints a secret from an address', () => {
 
 test('the proxy still requests the address as given, key and all', () => {
   const src = read('../server/routes/proxy.js');
-  assert.match(src, /await fetchChecked\(url, \{/);
+  assert.match(src, /askWithBrands\(url, u => fetchChecked\(u, \{/);
   assert.match(src, /logger\.warn\(`\[proxy\] upstream \$\{response\.status\} for \$\{redactUrl\(url\)\}`\);/);
 });
 

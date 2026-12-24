@@ -1888,6 +1888,6 @@
     align-items: center; justify-content: center; color: var(--accent);
   }
   .picker-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-  .picker-name { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .picker-name { font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
 
 </style>

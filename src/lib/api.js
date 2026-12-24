@@ -12,6 +12,7 @@ function _regionalOff(key, fallback) {
   return regionalDefault(key, fallback, { scope: settingScope(), allowed: REGIONAL_OPTIONS[key].values });
 }
 import { OFF_BASE, offLanguage, offCountryTag, offSearchUrl, offRetryWithoutCountry, offProductUrl, isOffSuccess, mapOffProduct, mapFullOffProduct, rankOffSearch } from './off-map.js';
+import { askWithBrands } from './off-brands.js';
 import { shareWithOff, OffShareError } from './off-contribute.js';
 
 // In native mode, call external APIs directly (no CORS in WebView).
@@ -56,7 +57,7 @@ async function _extFetch(url, { live = false } = {}) {
     }
     // Default native path: direct call (bypasses WebView CORS, unchanged
     // behavior for all users who don't enable the local mirror).
-    const resp = await NativeHttp.get({ url, headers: { 'Accept': 'application/json' } });
+    const resp = await askWithBrands(url, u => NativeHttp.get({ url: u, headers: { 'Accept': 'application/json' } }));
     return {
       ok: resp.status >= 200 && resp.status < 300,
       status: resp.status,
@@ -448,7 +449,7 @@ const USDA = {
       if (!res.ok) return [];
       const data = await res.json();
       const items = (data.foods || []).map(f => this._mapProduct(f)).filter(f => f.name);
-      return rankUsdaResults(items);
+      return rankUsdaResults(items, query);
     } catch(e) {
       console.error('[USDA] Search failed:', e);
       return [];
@@ -472,7 +473,7 @@ const USDA = {
       const totalHits = typeof data.totalHits === 'number' ? data.totalHits : items.length;
       const totalPages = typeof data.totalPages === 'number' ? data.totalPages : Math.ceil(totalHits / pageSize);
       const hasMore = page < totalPages;
-      return { items: rankUsdaResults(items), totalHits, page, hasMore };
+      return { items: rankUsdaResults(items, query), totalHits, page, hasMore };
     } catch(e) {
       console.error('[USDA] Search failed:', e);
       return { items: [], totalHits: 0, page, hasMore: false, failed: true };

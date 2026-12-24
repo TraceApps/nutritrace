@@ -20,6 +20,7 @@
  */
 import { Nutrition } from './nutrition.js';
 import { parseAltUnits } from './units.js';
+import { namesBrand } from './off-brands.js';
 
 // USDA FoodData Central nutrient ID → our nutrition object key
 export const USDA_NUTRIENT_MAP = {
@@ -136,12 +137,13 @@ export const USDA_TYPE_PRIORITY = {
 // consider tier quality, so a search for "chicken" returns 50 branded chicken
 // products before the one curated Foundation entry. Keeps USDA's relevance
 // for the initial page selection; re-orders within the batch.
-export function rankUsdaResults(items) {
+// Within that, Branded products of a brand the search names come first of all
+// ("silk almond milk"): somebody asking for a brand wants that product.
+export function rankUsdaResults(items, query = '') {
   if (!Array.isArray(items) || items.length < 2) return items;
+  const tier = (f) => f.dataType === 'Branded' && namesBrand(query, f.brand) ? 0 : USDA_TYPE_PRIORITY[f.dataType] || 99;
   return items.slice().sort((a, b) => {
-    const aP = USDA_TYPE_PRIORITY[a.dataType] || 99;
-    const bP = USDA_TYPE_PRIORITY[b.dataType] || 99;
-    return aP - bP;
+    return tier(a) - tier(b);
   });
 }
 
@@ -221,6 +223,13 @@ export function mergeUsdaAltUnits(current, usdaUnits) {
   return { alt_units: [...own, ...extra], added: extra.length };
 }
 
+// The brand on the package ("Silk"), not the company that owns it ("Danone US
+// LLC"), which is only shown when USDA has nothing else.
+function _brand(item) {
+  const owner = String(item.brandOwner || '').trim();
+  return String(item.brandName || '').trim() || (/^no brand owner/i.test(owner) ? '' : owner);
+}
+
 /**
  * One FoodData Central food, from /foods/search or /food/{fdcId}, as a food
  * per 100 g (or 100 ml). Like an OFF lookup, it carries a non-enumerable
@@ -280,7 +289,7 @@ export function mapUsdaFood(item) {
 
   const mapped = {
     name:      (item.description || '').trim(),
-    brand:     (item.brandOwner || item.brandName || '').trim(),
+    brand:     _brand(item),
     // Use fdcId_ prefix as barcode (matches Android; lets food editor link to USDA page)
     barcode:   item.fdcId ? 'fdcId_' + item.fdcId : (item.gtinUpc || ''),
     unit,

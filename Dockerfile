@@ -74,6 +74,8 @@ COPY src/lib/off-name.js /src/lib/off-name.js
 COPY src/lib/off-rank.js /src/lib/off-rank.js
 # off-local and off-rank rank a country's own barcodes first (#363).
 COPY src/lib/gs1-country.js /src/lib/gs1-country.js
+# Brands in Open Food Facts searches, shared with the app.
+COPY src/lib/off-brands.js /src/lib/off-brands.js
 COPY src/lib/off-nutrition-sets.js /src/lib/off-nutrition-sets.js
 COPY src/lib/usda-map.js /src/lib/usda-map.js
 # usda-map reads household units with units.js (#289).

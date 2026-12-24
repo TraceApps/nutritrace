@@ -3521,7 +3521,7 @@
     gap: 12px;
     /* flex + min-width: 0 so we take remaining space after the sibling
        meal-info-btn claims its own, and allow the food-name inside to
-       shrink and ellipsis-truncate. Previously used `width: 100%` which
+       shrink and wrap. Previously used `width: 100%` which
        forced full parent width and pushed the info button past the
        card boundary on narrow viewports (Firefox + iOS Safari). #106 */
     flex: 1;
@@ -3557,7 +3557,8 @@
     font-size: 20px;
   }
   .food-info  { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-  .food-name  { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The whole title, however long (#252): USDA's differ only at the end. */
+  .food-name  { font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
   .fav-mark   { font-size: 14px; vertical-align: -2px; color: var(--macro-protein, #ec4899); margin-right: 4px; }
   .food-brand { }
   .food-kcal  { color: var(--text-2); }
