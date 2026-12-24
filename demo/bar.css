@@ -1,0 +1,20 @@
+/* The app already keeps clear of a phone's status bar through --safe-top:
+   the demo bar takes its room the same way. */
+:root { --demo-bar: 36px; --safe-top: calc(env(safe-area-inset-top, 0px) + var(--demo-bar)) !important; }
+.demo-bar {
+  position: fixed; inset: 0 0 auto 0; z-index: 100000;
+  height: calc(env(safe-area-inset-top, 0px) + var(--demo-bar));
+  padding: env(safe-area-inset-top, 0px) 12px 0;
+  display: flex; align-items: center; justify-content: center; gap: 14px;
+  background: #15171E; color: #F0F2F8;
+  font: 500 13px/1 Inter, system-ui, sans-serif;
+}
+.demo-bar b { color: var(--demo-accent); font-weight: 700; margin-right: 4px; }
+.demo-bar button, .demo-bar a {
+  height: 36px; padding: 0 4px; display: inline-flex; align-items: center;
+  background: none; border: 0; color: var(--demo-accent); font: inherit; font-weight: 600;
+  text-decoration: none; cursor: pointer; white-space: nowrap;
+}
+.demo-bar button:hover, .demo-bar a:hover { text-decoration: underline; }
+@media (max-width: 480px) { .demo-bar-more { display: none; } }
+@media print { .demo-bar { display: none; } }

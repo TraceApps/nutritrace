@@ -19,6 +19,7 @@
 
   import { onMount, tick, afterUpdate, onDestroy } from 'svelte';
   import { fold } from '../lib/fold.js';
+  import { HIDDEN_SETTINGS, HIDDEN_SETTINGS_NOTE } from '../lib/hidden-settings.js';
   import { push, querystring } from 'svelte-spa-router';
   import { _, locale } from 'svelte-i18n';
   import { slide, fade } from 'svelte/transition';
@@ -341,6 +342,7 @@
   // `.subpage-view .settings-mobile-index :global(.section-toggle)`
   // rule in the stylesheet, so this change doesn't leak on mobile.
   $: sectionVisible = (query, key) => {
+    if (HIDDEN_SETTINGS.has(key)) return false;
     if (!query) return true;
     // Never hide the section the user is currently on. Otherwise
     // a mid-typing search that doesn't match their active section
@@ -609,7 +611,7 @@
     <span class="material-symbols-rounded chevron">expand_more</span>
   </button>
 
-  <p class="settings-group-label">{$_('settings_integrations.group')}</p>
+  {#if !HIDDEN_SETTINGS.has('ai')}<p class="settings-group-label">{$_('settings_integrations.group')}</p>{/if}
   <button class="section-toggle" class:hidden={!sectionVisible(settingsQuery, 'connectedServices')} class:active={currentSection === 'connectedServices'} aria-current={currentSection === 'connectedServices' ? 'page' : undefined} on:click={() => toggleSection('connectedServices')}>
     <span class="material-symbols-rounded si">link</span>
     <span>{$_('settings.connected_services.section')}</span>
@@ -674,7 +676,7 @@
     <span class="material-symbols-rounded chevron">expand_more</span>
   </button>
 
-  {#if !isNativeLocal && (!$userMgmtActive || $currentUser?.role === 'admin')}
+  {#if !isNativeLocal && !HIDDEN_SETTINGS.has('users') && (!$userMgmtActive || $currentUser?.role === 'admin')}
     <p class="settings-group-label">{$_('settings_admin_group')}</p>
     <button class="section-toggle" class:hidden={!sectionVisible(settingsQuery, 'users')} class:active={currentSection === 'users'} aria-current={currentSection === 'users' ? 'page' : undefined} on:click={() => toggleSection('users')}>
       <span class="material-symbols-rounded si">group</span>
@@ -715,6 +717,12 @@
     <span>{$_('settings.about.section')}</span>
     <span class="material-symbols-rounded chevron">expand_more</span>
   </button>
+  {#if HIDDEN_SETTINGS_NOTE}
+    <p class="hidden-settings-note">
+      {HIDDEN_SETTINGS_NOTE.text}
+      <a href={HIDDEN_SETTINGS_NOTE.url} target="_blank" rel="noopener">{HIDDEN_SETTINGS_NOTE.link}</a>
+    </p>
+  {/if}
 {/snippet}
 
 <div class="page-shell">
@@ -981,6 +989,9 @@
     .settings-content { padding-left: 8px; padding-right: 8px; }
   }
   .hidden { display: none !important; }
+  .hidden-settings-note { margin: 0; padding: 16px var(--page-px) 12px; font-size: 13px; line-height: 1.5; color: var(--text-3); }
+  .hidden-settings-note a { color: var(--accent); }
+  .subpage-view .settings-mobile-index .hidden-settings-note { display: none; }
 
   /* Sub-page view: hide the index-only chrome (section-toggle rows,
      group labels, profile hero) so only the current section's body

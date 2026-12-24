@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:demo": "vite build --config vite.demo.config.js",
     "preview": "vite preview",
     "android": "npm run build && npx cap sync android && npx cap open android",
     "android:build": "npm run build && npx cap sync android",
@@ -49,6 +50,7 @@
   "devDependencies": {
     "@capacitor/cli": "^8.3.0",
     "@sveltejs/vite-plugin-svelte": "^5.1.1",
+    "sql.js": "^1.14.1",
     "svelte": "^5.55.9",
     "typescript": "^6.0.2",
     "vite": "^6.4.3",
