@@ -2504,13 +2504,11 @@
     },
     "danger": {
       "clear_data": "Effacer toutes les données",
-      "clear_data_desc": "Supprime définitivement toutes les entrées du journal, les aliments, les repas et les statistiques corporelles. Les paramètres et les informations d'identification sont conservés.",
       "clear_settings": "Effacer tous les paramètres",
       "clear_settings_desc": "Réinitialise toutes les préférences, informations d'identification et clés API aux valeurs par défaut. Les données alimentaires et du journal sont conservées."
     },
     "dialogs": {
       "clear_data_title": "Effacer toutes les données",
-      "clear_data_msg": "Cela supprimera définitivement toutes les entrées du journal, les aliments, les repas et les statistiques corporelles. Les paramètres et les informations d'identification sont conservés. Cela ne peut pas être annulé.",
       "clear_data_confirm": "Supprimer toutes les données",
       "clear_settings_title": "Effacer tous les paramètres",
       "clear_settings_msg": "Cela réinitialisera toutes les préférences, informations d'identification et clés API aux valeurs par défaut. Les données alimentaires et du journal sont conservées. Cela ne peut pas être annulé.",
