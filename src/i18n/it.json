@@ -2981,13 +2981,11 @@
     },
     "danger": {
       "clear_data": "Elimina tutti i dati",
-      "clear_data_desc": "Elimina definitivamente tutte le voci del diario, gli alimenti, i pasti e le misure corporee. Impostazioni e credenziali vengono mantenute.",
       "clear_settings": "Reimposta tutte le impostazioni",
       "clear_settings_desc": "Riporta ai valori predefiniti tutte le preferenze, le credenziali e le chiavi API. I dati di alimenti e diario vengono mantenuti."
     },
     "dialogs": {
       "clear_data_title": "Elimina tutti i dati",
-      "clear_data_msg": "Verranno eliminati definitivamente tutte le voci del diario, gli alimenti, i pasti e le misure corporee. Impostazioni e credenziali vengono mantenute. L'operazione non si può annullare.",
       "clear_data_confirm": "Elimina tutti i dati",
       "clear_settings_title": "Reimposta tutte le impostazioni",
       "clear_settings_msg": "Tutte le preferenze, le credenziali e le chiavi API torneranno ai valori predefiniti. I dati di alimenti e diario vengono mantenuti. L'operazione non si può annullare.",
