@@ -7,6 +7,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+---
+
+## [1.5.0-dev10] - 2026-12-27 (pre-release)
+
+Tenth dev pre-release of the 1.5.0 minor. Phone backups carry everything and, like JSON exports, leave out your keys and passwords. Restoring or importing adds nothing twice, and a server restore refuses a wrong file before it touches your data. Scan Label reads pictures you already have, food search finds a product by its brand and shows its whole title, and messages in the Diary no longer cover the day's calories.
+
 ### Added
 
 - **Scan Label reads pictures you already have** ([#354](https://github.com/TraceApps/nutritrace/issues/354), thanks @duplaja). On a phone or tablet it now asks for Camera or Gallery, so a screenshot or an earlier photo of a nutrition label fills in a food too. Before, it only opened the camera.
@@ -34,6 +40,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Security
 
 - **Names and email addresses are always shown as plain text** in Goals and on the Forgot Password, Reset Password and Accept Invite pages. One written as HTML could change the page.
+
+### Translations
+
+- **Swedish** is fully translated again, by bittin1 on [Weblate](https://hosted.weblate.org/projects/nutritrace).
 
 ---
 
