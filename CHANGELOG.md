@@ -7,6 +7,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Current AI models in Trace.** The model list has Claude Sonnet 5.6, Opus 5.6 and Fable 5.2. OpenAI shuts GPT-4o and GPT-4o mini down on January 14, 2027, so they're off the list, and one you chose earlier is sent as GPT-6 Luna, the replacement OpenAI names.
+
+### Fixed
+
+- **Newer Claude models finish long questions in Trace.** One that used every lookup Trace is allowed ended in an error instead of an answer, because Trace changed its instructions partway, which these models refuse.
+- **Trace says when Claude's safety check stopped a reply.** It called the answer empty, or showed the unfinished part.
+
 ---
 
 ## [1.5.0-dev10] - 2026-12-27 (pre-release)

@@ -357,7 +357,7 @@
           <div class="form-group" style="padding:10px 16px">
             <label class="form-label" for="ai-custom-model">{$_('settings_trace.labels.custom_model_id')}</label>
             <input id="ai-custom-model" class="input" style="width:100%" autocomplete="off"
-              placeholder={aiProviderVal === 'gemini' ? 'gemini-3.8-flash' : aiProviderVal === 'claude' ? 'claude-sonnet-5-5' : 'gpt-5.6-terra'}
+              placeholder={aiProviderVal === 'gemini' ? 'gemini-3.8-flash' : aiProviderVal === 'claude' ? 'claude-sonnet-5-6' : 'gpt-5.6-terra'}
               bind:value={aiCustomModelVal} on:input={_syncModelFromSelect} on:change={_autoTest} disabled={envLocks.ai} />
           </div>
           <div style="padding:8px 16px 12px;display:flex;gap:8px;align-items:flex-start">

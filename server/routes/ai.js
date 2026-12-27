@@ -76,12 +76,14 @@ const AI_MODEL_RENAMES = {
   'gemini-3.1-pro': 'gemini-3.1-pro-preview',
   'gemini-3-pro-preview': 'gemini-3.1-pro-preview',
   'gpt-5.6': 'gpt-5.6-sol',
+  'gpt-4o': 'gpt-6-luna',
+  'gpt-4o-mini': 'gpt-6-luna',
 };
 const renamedModel = (model) => AI_MODEL_RENAMES[model] || model;
 
 // Models Google has shut down (404). Saved env-locked configs pointing at any
 // of these are remapped to the current default so the proxy doesn't 404
-// against a dead endpoint. Shut down per ai.google.dev/gemini-api/docs/deprecations (2026-10-09).
+// against a dead endpoint. Shut down per aistudio.google.com/docs/deprecations (2026-12-27).
 const GEMINI_RETIRED = new Set([
   'gemini-1.5-flash', 'gemini-1.5-pro',
   'gemini-2.0-flash', 'gemini-2.0-flash-001', 'gemini-2.0-flash-lite', 'gemini-2.0-flash-lite-001',

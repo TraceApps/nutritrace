@@ -96,6 +96,14 @@ test('resendIfEmpty: the same request once more, only once', async () => {
   await assert.rejects(resendIfEmpty('openai', {}, async () => { if (n++) throw Object.assign(new Error('stopped'), { name: 'AbortError' }); return empty; }), { name: 'AbortError' }, 'a cancel stays a cancel');
 });
 
+test("Claude's safety check: said as such, and what came before it isn't used", () => {
+  assert.equal(stoppedShort('claude', { content: [{ type: 'text', text: 'Half an ans' }], stop_reason: 'refusal' }), 'refused');
+  assert.equal(stoppedShort('claude', { content: [], stop_reason: 'refusal' }), 'refused', 'not an empty answer: it is not asked again');
+  const e = stoppedShortError('refused');
+  assert.equal(e.code, 'trace_stopped_refused');
+  assert.equal(JSON.parse(read('../src/i18n/en.json')).trace_reply.stopped_refused, e.message);
+});
+
 test('the message, and the app says it in English', () => {
   const e = stoppedShortError('empty');
   assert.equal(e.code, 'trace_stopped_empty');

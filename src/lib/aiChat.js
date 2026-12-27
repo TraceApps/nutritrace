@@ -494,33 +494,31 @@ export const AI_PROVIDERS = [
   { value: 'oai-compat', label: 'OpenAI Compatible' },
 ];
 
-// Checked against the vendors' model and deprecation pages on 2026-10-09
-// (platform.claude.com, developers.openai.com, ai.google.dev). Labels compare
+// Checked against the vendors' model and deprecation pages on 2026-12-27
+// (platform.claude.com, developers.openai.com, aistudio.google.com). Labels compare
 // list prices within each provider. A saved model that is no longer listed
 // (Gemini 2.5 is open to existing users only) keeps working: the picker
 // shows it as a custom model.
 export const AI_MODELS = {
   claude: [
     { value: 'claude-haiku-5-5',  label: 'Claude Haiku 5.5 (fast, cheapest)'  },
-    { value: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5 (balanced)'       },
-    { value: 'claude-opus-5-5',   label: 'Claude Opus 5.5 (smarter)'          },
-    { value: 'claude-fable-5-1',  label: 'Claude Fable 5.1 (most capable)'    },
-    { value: 'claude-sonnet-5',   label: 'Claude Sonnet 5 (previous)'         },
-    { value: 'claude-opus-5',     label: 'Claude Opus 5 (previous)'           },
-    { value: 'claude-fable-5',    label: 'Claude Fable 5 (previous)'          },
-    { value: 'claude-opus-4-8',   label: 'Claude Opus 4.8 (previous)'         },
+    { value: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6 (balanced)'       },
+    { value: 'claude-opus-5-6',   label: 'Claude Opus 5.6 (smarter)'          },
+    { value: 'claude-fable-5-2',  label: 'Claude Fable 5.2 (most capable)'    },
+    { value: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5 (previous)'       },
+    { value: 'claude-opus-5-5',   label: 'Claude Opus 5.5 (previous)'         },
+    { value: 'claude-fable-5-1',  label: 'Claude Fable 5.1 (previous)'        },
     { value: '__custom__',        label: 'Custom…'                            },
   ],
-  // GPT-6.1 Sol and GPT-6 Astra are left out: Trace calls tools through
-  // Chat Completions, which those two don't support (only the Responses
-  // API does, per their model pages).
+  // The GPT-6 models above Luna are left out: Trace calls tools through Chat
+  // Completions, and their pages send tools to the Responses API or refuse
+  // the reasoning setting tools need there. Gemini 4 is left out until its
+  // tool calls are tried; Custom takes any of them.
   openai: [
     { value: 'gpt-6-luna',    label: 'GPT-6 Luna (fast, cheapest)'   },
     { value: 'gpt-5.6-terra', label: 'GPT-5.6 Terra (balanced)'      },
     { value: 'gpt-5.6-sol',   label: 'GPT-5.6 Sol (most capable)'    },
     { value: 'gpt-5.6-luna',  label: 'GPT-5.6 Luna (previous)'       },
-    { value: 'gpt-4o-mini',   label: 'GPT-4o mini (previous)'        },
-    { value: 'gpt-4o',        label: 'GPT-4o (previous)'             },
     { value: '__custom__',    label: 'Custom…'                       },
   ],
   gemini: [
@@ -543,15 +541,25 @@ export const AI_DEFAULT_MODELS = {
 // Model IDs that changed name: a saved old name is sent as the new one.
 // gemini-3.1-pro never existed (only the preview does), and Google points
 // the shut-down gemini-3-pro-preview at it. gpt-5.6 is the alias of
-// gpt-5.6-sol, which the picker now names.
+// gpt-5.6-sol, which the picker now names. OpenAI shuts GPT-4o and GPT-4o
+// mini down on 2027-01-14 and names GPT-6 Luna as what to use instead.
 export const AI_MODEL_RENAMES = {
   'gemini-3.1-pro': 'gemini-3.1-pro-preview',
   'gemini-3-pro-preview': 'gemini-3.1-pro-preview',
   'gpt-5.6': 'gpt-5.6-sol',
+  'gpt-4o': 'gpt-6-luna',
+  'gpt-4o-mini': 'gpt-6-luna',
 };
 export const renamedModel = (model) => AI_MODEL_RENAMES[model] || model;
 
 // ── Anthropic Claude (with tool use) ─────────────────────────────────────────
+
+/** The same Claude conversation with a note at the end of the user's last message (after its tool results). */
+function _withNote(messages, note) {
+  const end = messages.at(-1);
+  const content = typeof end.content === 'string' ? [{ type: 'text', text: end.content }] : end.content;
+  return [...messages.slice(0, -1), { ...end, content: [...content, { type: 'text', text: note }] }];
+}
 
 async function _callClaudeWithTools(apiKey, model, messages, systemPrompt, tools, onToolCall) {
   const claudeTools = (tools || []).map(t => ({
@@ -570,10 +578,11 @@ async function _callClaudeWithTools(apiKey, model, messages, systemPrompt, tools
     const body = {
       model: model || AI_DEFAULT_MODELS.claude,
       max_tokens: REPLY_MAX_TOKENS,
-      // Out of rounds: told to answer in the system prompt, so the
-      // conversation itself stays in the order the provider expects.
-      system: last ? `${systemPrompt}\n\n${_lastNote(guard)}` : systemPrompt,
-      messages: currentMessages,
+      // The system prompt and the messages so far never change within a
+      // turn: newer Claude models refuse their own thinking sent back after
+      // an edit to either. Out of rounds, the note goes after the results.
+      system: systemPrompt,
+      messages: last ? _withNote(currentMessages, _lastNote(guard)) : currentMessages,
     };
     if (claudeTools.length) body.tools = claudeTools;
     // The tools stay declared (the history has tool calls in it), but can't be called.
@@ -649,7 +658,7 @@ async function _callOpenAIWithTools(apiKey, model, messages, systemPrompt, tools
     const selectedModel = model || AI_DEFAULT_MODELS.openai;
     const body = {
       model: selectedModel,
-      // Out of rounds: told to answer in the system prompt (see Claude above).
+      // Out of rounds: told to answer in the system prompt.
       messages: last ? [{ role: 'system', content: `${systemPrompt}\n\n${_lastNote(guard)}` }, ...currentMessages.slice(1)] : currentMessages,
       ...getOpenAIChatParams({
         baseUrl,
@@ -724,7 +733,7 @@ async function _callOpenAIWithTools(apiKey, model, messages, systemPrompt, tools
 // users who never opened Settings don't suddenly start hitting 404 / quota=0
 // errors. The dropdown auto-migration in SettingsTrace handles the visible
 // case; this is the fallback for the no-visit path.
-// Shut down per ai.google.dev/gemini-api/docs/deprecations (2026-10-09).
+// Shut down per aistudio.google.com/docs/deprecations (2026-12-27).
 export const GEMINI_RETIRED = new Set([
   'gemini-1.5-flash', 'gemini-1.5-pro',
   'gemini-2.0-flash', 'gemini-2.0-flash-001', 'gemini-2.0-flash-lite', 'gemini-2.0-flash-lite-001',
@@ -767,7 +776,7 @@ async function _callGeminiWithTools(apiKey, model, messages, systemPrompt, tools
   for (let round = 0; round <= TOOL_ROUNDS; round++) {
     const last = _lastRound(round, contents, startBytes) || !!guard.stuck;
     const body = {
-      // Out of rounds: told to answer in the system prompt (see Claude above).
+      // Out of rounds: told to answer in the system prompt.
       systemInstruction: { parts: [{ text: last ? `${systemPrompt}\n\n${_lastNote(guard)}` : systemPrompt }] },
       contents,
     };

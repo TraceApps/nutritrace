@@ -158,12 +158,14 @@ const contentWords = (content) => hasWords(contentText(content));
 /**
  * Why a reply stopped short, or null: 'length' when it reached its limit
  * before the end, 'thinking' when a reasoning model gave its reasoning and
- * no answer, 'empty' when it came back with no words and no tool call.
+ * no answer, 'refused' when Claude's safety check stopped it (what came
+ * before is unfinished), 'empty' when it came back with no words and no tool call.
  * `format` is the reply's: 'openai', 'claude' or 'gemini'.
  */
 export function stoppedShort(format, data) {
   if (format === 'claude') {
     if (data?.stop_reason === 'max_tokens') return 'length';
+    if (data?.stop_reason === 'refusal') return 'refused';
     const blocks = Array.isArray(data?.content) ? data.content : [];
     return blocks.some(b => b?.type === 'tool_use' || (b?.type === 'text' && hasWords(b.text))) ? null : 'empty';
   }
@@ -183,6 +185,7 @@ export function stoppedShort(format, data) {
 const SAID = {
   length: "The reply was cut off before the end, so it wasn't used. Try again, or ask for less at once.",
   thinking: 'The model gave its reasoning but no answer. Try again, or turn its reasoning down.',
+  refused: "The AI provider's safety check stopped this reply, so it wasn't used. Try wording it another way, or pick another model.",
   empty: "The model sent back an empty answer. Anything Trace already did this turn is kept, so check before asking again.",
 };
 
