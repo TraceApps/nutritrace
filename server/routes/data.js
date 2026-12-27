@@ -4,6 +4,8 @@ import { wrap } from '../logger.js';
 import { requireAuth, userMgmtActive } from '../middleware/auth.js';
 import { ensureUuids } from '../lib/diary-merge.js';
 import { categoriesFromSave } from '../lib/categories.js';
+import { itemFoodMatches } from '../lib/diary-helpers.js';
+import { matchRows, sourceFinder, relinkToHere } from '../lib/import-match.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -37,9 +39,13 @@ router.delete('/', wrap((req, res) => {
   res.json({ ok: true });
 }));
 
-// Bulk import — accepts NutriTrace backup format (foodList/meals/recipes/diary)
+// Bulk import: accepts NutriTrace's export format (foodList/meals/recipes/diary).
+// What is here already comes back as the export has it instead of being added
+// again, and the diary and ingredients follow their food to its id here
+// (lib/import-match.js).
+const _list = v => (Array.isArray(v) ? v.filter(r => r && typeof r === 'object') : []);
 router.post('/import', wrap((req, res) => {
-  const { foodList = [], meals = [], recipes = [], diary = [], activity = [], fasts = [] } = req.body;
+  const [foodList, meals, recipes, diary, activity, fasts] = ['foodList', 'meals', 'recipes', 'diary', 'activity', 'fasts'].map(k => _list(req.body?.[k]));
   const u = uid(req);
 
   // updated_at must be set explicitly: the differential sync engine filters
@@ -55,15 +61,31 @@ router.post('/import', wrap((req, res) => {
     `INSERT OR IGNORE INTO foods (user_id, name, brand, nutrition, portion, unit, img_url, notes, category, categories, barcode,
                                   visibility, source_id, favorite, usage_count, last_used_at,
                                   nutrition_basis, alt_units, density_g_ml,
-                                  source_app, source_external_id, source_url, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+                                  source_app, source_external_id, source_url, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')), datetime('now'))`
   );
   const insMeal = db.prepare(
     `INSERT OR IGNORE INTO meals (user_id, name, nutrition, items, img_url, notes, categories, is_recipe, portion, unit, servings,
                                   visibility, source_id, favorite, usage_count, last_used_at,
-                                  source_app, source_external_id, source_url, import_warnings, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+                                  source_app, source_external_id, source_url, import_warnings, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')), datetime('now'))`
   );
+  // One that is here already: what the export has comes back. Its picture
+  // stays when it has one (an export has no picture files), and so does who
+  // it is shared with (not in an export either).
+  const KEEP_USAGE = `usage_count = MAX(COALESCE(usage_count, 0), ?), last_used_at = NULLIF(MAX(COALESCE(last_used_at, ''), COALESCE(?, '')), ''),`;
+  const updFood = db.prepare(
+    `UPDATE foods SET name = ?, brand = ?, nutrition = ?, portion = ?, unit = ?, img_url = COALESCE(NULLIF(img_url, ''), ?), notes = ?, category = ?, categories = ?, barcode = ?,
+                      favorite = ?, ${KEEP_USAGE}
+                      nutrition_basis = ?, alt_units = ?, density_g_ml = ?, updated_at = datetime('now') WHERE id = ?`
+  );
+  const updMeal = db.prepare(
+    `UPDATE meals SET name = ?, nutrition = ?, img_url = COALESCE(NULLIF(img_url, ''), ?), notes = ?, categories = ?, portion = ?, unit = ?, servings = ?,
+                      favorite = ?, ${KEEP_USAGE} updated_at = datetime('now') WHERE id = ?`
+  );
+  const setItems = db.prepare(`UPDATE meals SET items = ?, updated_at = datetime('now') WHERE id = ? AND items IS NOT ?`);
+  const catalogue = t => db.prepare(`SELECT * FROM ${t} WHERE user_id IS ? AND deleted_at IS NULL ORDER BY id`).all(u ?? null);
+  const madeAt = r => (typeof r.created_at === 'string' && Number.isFinite(Date.parse(r.created_at)) ? r.created_at : null);
   // updated_at must be set explicitly on every insert: differential sync
   // filters with `updated_at >= ?` and NULL never matches. Even tables that
   // have a column-level DEFAULT (datetime('now')) lose it through
@@ -107,8 +129,8 @@ router.post('/import', wrap((req, res) => {
     ? [String(r.source_app).slice(0, 40), String(r.source_external_id).slice(0, 128), r.source_url ? String(r.source_url).slice(0, 2048) : null]
     : [null, null, null];
   const insActivity = db.prepare(
-    `INSERT INTO activity_log (user_id, date, name, kcal, duration_min, distance, source, met, is_template, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+    `INSERT INTO activity_log (user_id, date, name, kcal, duration_min, distance, source, met, is_template, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')), datetime('now'))`
   );
   const insFast = db.prepare(
     `INSERT INTO fasts (user_id, start_at, end_at, goal_hours, notes, updated_at)
@@ -120,60 +142,102 @@ router.post('/import', wrap((req, res) => {
   const activeFast = db.prepare(`SELECT id FROM fasts WHERE user_id IS ? AND end_at IS NULL AND deleted_at IS NULL`);
   const endFast = db.prepare(`UPDATE fasts SET end_at = ?, notes = COALESCE(?, notes), updated_at = datetime('now') WHERE id = ?`);
 
+  const dropTombstone = db.prepare(`DELETE FROM diary_tombstones WHERE user_id IS ? AND date = ? AND uuid = ?`);
+  const _items = v => { const a = typeof v === 'string' ? (() => { try { return JSON.parse(v); } catch { return []; } })() : v; return Array.isArray(a) ? a : []; };
+
   const run = db.transaction(() => {
     // A deleted copy from the same source still holds its place in the
     // unique source index: it lets go, or the import skipped the food (as
     // routes/foods.js does for one deleted and added again).
     const releaseFood = db.prepare(`UPDATE foods SET source_app = NULL, source_external_id = NULL WHERE user_id IS ? AND source_app = ? AND source_external_id = ? AND deleted_at IS NOT NULL`);
     const releaseMeal = db.prepare(`UPDATE meals SET source_app = NULL, source_external_id = NULL WHERE user_id IS ? AND source_app = ? AND source_external_id = ? AND deleted_at IS NOT NULL`);
+    const known = { foods: matchRows('foods', foodList, catalogue('foods')) };
+    // Their ids here, by the export's row.
+    const ids = new Map();
     for (const f of foodList) {
-      { const [app, ext] = _source(f); if (app) releaseFood.run(u ?? null, app, ext); }
-      insFood.run(
-        u, f.name || '', f.brand || null,
-        JSON.stringify(f.nutrition || {}),
-        f.portion ?? 100, f.unit || 'g',
-        f.imgUrl || f.img_url || null,
-        f.notes || null,
+      const cats = (c => [c?.category ?? null, c?.categories ?? null])(categoriesFromSave(Array.isArray(f.categories) ? { categories: f.categories } : { category: f.category }, null));
+      const main = [f.name || '', f.brand || null, JSON.stringify(f.nutrition || {}), f.portion ?? 100, f.unit || 'g',
+        f.imgUrl || f.img_url || null, f.notes || null,
         // The export's list (or an older export's single category), #332.
-        ...(c => [c?.category ?? null, c?.categories ?? null])(categoriesFromSave(Array.isArray(f.categories) ? { categories: f.categories } : { category: f.category }, null)),
-        f.barcode || null,
-        f.visibility || 'private',
-        f.source_id ?? null,
-        f.favorite ? 1 : 0,
-        Math.max(0, parseInt(f.usage_count) || 0),
-        f.last_used_at || null,
+        ...cats, f.barcode || null];
+      const used = [f.favorite ? 1 : 0, Math.max(0, parseInt(f.usage_count) || 0), f.last_used_at || null];
+      const units = [
         f.nutrition_basis || null,
         f.alt_units ? (typeof f.alt_units === 'string' ? f.alt_units : JSON.stringify(f.alt_units)) : null,
         f.density_g_ml != null ? Number(f.density_g_ml) : null,
+      ];
+      const here = known.foods.pairs.get(f);
+      if (here) {
+        if (!known.foods.copies.has(f)) updFood.run(...main, ...used, ...units, here.id);
+        ids.set(f, here.id);
+        continue;
+      }
+      { const [app, ext] = _source(f); if (app) releaseFood.run(u ?? null, app, ext); }
+      const r = insFood.run(
+        u, ...main,
+        f.visibility || 'private',
+        // The food it was copied from, by its id: another food's on another server.
+        known.foods.sameSource ? f.source_id ?? null : null,
+        ...used, ...units,
         // Where it came from (the CookTrace pantry): its "From CookTrace" badge and link.
-        ..._source(f)
+        ..._source(f), madeAt(f)
       );
+      if (r.changes) ids.set(f, Number(r.lastInsertRowid));
     }
-    for (const m of [...meals, ...recipes]) {
+    const allMeals = [...meals.map(m => ({ ...m, is_recipe: m.is_recipe ? 1 : 0 })), ...recipes.map(m => ({ ...m, is_recipe: 1 }))];
+    known.meals = matchRows('meals', allMeals, catalogue('meals'));
+    for (const m of allMeals) {
+      const main = [m.name || '', JSON.stringify(m.nutrition || {})];
+      const more = [m.imgUrl || m.img_url || null, m.notes || null, categoriesFromSave({ categories: m.categories }, null)?.categories ?? null];
+      const size = [m.portion ?? 100, m.unit || 'g', m.servings != null ? Math.max(1, parseInt(m.servings) || 1) : null];
+      const used = [m.favorite ? 1 : 0, Math.max(0, parseInt(m.usage_count) || 0), m.last_used_at || null];
+      const here = known.meals.pairs.get(m);
+      if (here) {
+        if (!known.meals.copies.has(m)) updMeal.run(...main, ...more, ...size, ...used, here.id);
+        ids.set(m, here.id);
+        continue;
+      }
       { const [app, ext] = _source(m); if (app) releaseMeal.run(u ?? null, app, ext); }
-      insMeal.run(
-        u, m.name || '', JSON.stringify(m.nutrition || {}),
-        JSON.stringify(m.items || []),
-        m.imgUrl || m.img_url || null,
-        m.notes || null,
-        categoriesFromSave({ categories: m.categories }, null)?.categories ?? null,
-        recipes.includes(m) ? 1 : 0,
-        m.portion ?? 100, m.unit || 'g',
-        m.servings != null ? Math.max(1, parseInt(m.servings) || 1) : null,
+      const r = insMeal.run(
+        u, main[0], main[1], '[]', ...more, m.is_recipe, ...size,
         m.visibility || 'private',
-        m.source_id ?? null,
-        m.favorite ? 1 : 0,
-        Math.max(0, parseInt(m.usage_count) || 0),
-        m.last_used_at || null,
+        known.meals.sameSource ? m.source_id ?? null : null,
+        ...used,
         ..._source(m),
         Array.isArray(m.import_warnings) && m.import_warnings.length
           ? JSON.stringify(m.import_warnings.map(w => String(w || '').slice(0, 400)).filter(Boolean).slice(0, 20))
-          : (typeof m.import_warnings === 'string' && m.import_warnings ? m.import_warnings : null)
+          : (typeof m.import_warnings === 'string' && m.import_warnings ? m.import_warnings : null),
+        madeAt(m)
       );
+      if (r.changes) ids.set(m, Number(r.lastInsertRowid));
+    }
+    const find = sourceFinder({ foods: foodList, meals: allMeals });
+    // Of a food the export doesn't have (deleted since, or a group's): its id
+    // stays only while it names that food here.
+    const sameSource = known.foods.sameSource || known.meals.sameSource;
+    const byId = { foods: db.prepare('SELECT * FROM foods WHERE id = ?'), meals: db.prepare('SELECT * FROM meals WHERE id = ?') };
+    const _name = v => String(v ?? '').trim().toLowerCase();
+    const relink = items => relinkToHere(items, {
+      find: it => { const r = find(it); return r && ids.has(r) ? r : null; },
+      link: (r, it) => ({ id: ids.get(r), food_server_id: ids.get(r), ...('server_id' in it ? { server_id: ids.get(r) } : {}) }),
+      keep: it => {
+        const id = typeof it.food_server_id === 'number' ? it.food_server_id : typeof it.server_id === 'number' ? it.server_id : it.food_server_id === null || 'server_id' in it ? null : it.id;
+        const row = typeof id === 'number' ? byId[it.is_recipe ? 'meals' : 'foods'].get(id) : null;
+        return !!row && (_name(row.name) === _name(it.name) || (sameSource && itemFoodMatches(row, it)));
+      },
+    });
+    for (const m of allMeals) {
+      if (!ids.has(m)) continue;
+      const items = JSON.stringify(relink(_items(m.items)));
+      setItems.run(items, ids.get(m), items);
     }
     for (const e of diary) {
       if (!e.date) continue;
       const prev = prevDay.get(e.date, u ?? null);
+      const items = ensureUuids(relink(_items(e.items))), water = ensureUuids(_items(e.water));
+      // Deleted from the day since the export: back now, and the next save of
+      // the day must not take it away again.
+      for (const it of [...items, ...water]) if (it?.uuid) dropTombstone.run(u ?? null, e.date, it.uuid);
       const notes = (typeof e.notes === 'string' && e.notes.trim()) ? e.notes : null;
       // The marks go as one: the export's when it has them (even "not
       // closed"), the day's own when it's from before the marks.
@@ -184,9 +248,9 @@ router.post('/import', wrap((req, res) => {
         u, e.date,
         // #239: exports from before per-item uuids carry none; give them one
         // on the way in, or the app's first save of each day doubles it.
-        JSON.stringify(ensureUuids(e.items || [])),
+        JSON.stringify(items),
         JSON.stringify(e.bodyStats || e.body_stats || {}),
-        JSON.stringify(ensureUuids(e.water || [])),
+        JSON.stringify(water),
         notes,
         // A note without its time counts from now (the insert trigger).
         notes ? _text(e.notes_updated_at) : null,
@@ -196,8 +260,9 @@ router.post('/import', wrap((req, res) => {
         _text(marks.meal_marks_at)
       );
     }
+    const activityHere = matchRows('activity', activity, catalogue('activity_log')).pairs;
     for (const a of activity) {
-      if (!a.date || !a.name) continue;
+      if (!a.date || !a.name || activityHere.has(a)) continue;
       insActivity.run(
         u, a.date, String(a.name).slice(0, 80),
         Math.max(0, Math.round(Number(a.kcal) || 0)),
@@ -205,7 +270,8 @@ router.post('/import', wrap((req, res) => {
         a.distance != null ? String(a.distance).slice(0, 40) : null,
         a.source || 'manual_form',
         (a.met != null && Number.isFinite(Number(a.met))) ? Math.max(0, Math.min(25, Number(a.met))) : null,
-        a.is_template ? 1 : 0
+        a.is_template ? 1 : 0,
+        madeAt(a)
       );
     }
     for (const f of fasts) {

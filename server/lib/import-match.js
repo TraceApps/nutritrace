@@ -1,0 +1,134 @@
+/**
+ * import-match.js: which rows of a backup or export are already here, and
+ * which food, meal or recipe of it each diary item and ingredient came from.
+ *
+ * Shared by the server's JSON import (routes/data.js) and the Android app
+ * without a server (src/lib/restore-local.js). Rows come back under other
+ * ids than they had, so whatever names one by its old id has to follow it;
+ * left as it was, it names another food, or none.
+ */
+const norm = s => String(s ?? '').trim().toLowerCase();
+const parsed = v => { if (typeof v !== 'string') return v; try { return JSON.parse(v); } catch { return v; } };
+const num = v => (v == null || v === '' ? null : Number(v));
+
+// Stored as "2026-10-01 08:00:00" (UTC) or as an ISO time.
+function instant(s) {
+  if (!s) return null;
+  const t = String(s).replace(' ', 'T');
+  const ms = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(t) ? t : `${t}Z`);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+// Two rows with the same content: the same text here.
+function nutritionText(v) {
+  const n = parsed(v) || {};
+  return JSON.stringify(Object.keys(n).filter(k => k !== '_derived' && n[k] != null && n[k] !== '').sort().map(k => [k, typeof n[k] === 'object' ? n[k] : String(n[k])]));
+}
+const CONTENT = {
+  foods: r => [norm(r.name), norm(r.brand), num(r.portion ?? 100), r.unit || 'g', r.barcode || '', nutritionText(r.nutrition)],
+  meals: r => [norm(r.name), num(r.portion ?? 100), r.unit || 'g', nutritionText(r.nutrition),
+    ...(Array.isArray(parsed(r.items)) ? parsed(r.items) : []).map(i => [norm(i?.name), num(i?.portion), i?.unit || '', num(i?.quantity ?? 1)])],
+  activity: r => [r.date, norm(r.name), Math.round(Number(r.kcal) || 0), num(r.duration_min), r.distance == null ? '' : String(r.distance)],
+};
+
+/**
+ * Pair the rows of a backup with the ones here, one to one, the surest
+ * first: from the same source (a CookTrace recipe), made at the same moment
+ * under the same id (renamed since) or the same name, the same row of a
+ * server, then the same content (a copy an older import made with its own
+ * time). `here` must not hold deleted rows the import should bring back.
+ * Returns { pairs: Map(row -> row here), copies: rows paired by content alone
+ * (nothing to bring back), sameSource: whether the backup was made on this
+ * very database, so its ids are ids here }.
+ */
+export function matchRows(kind, rows, here) {
+  const pairs = new Map(), used = new Set();
+  const copies = new Set();
+  let sameId = 0, otherId = 0;
+  const phones = rows.some(r => 'server_id' in r) || here.some(r => 'server_id' in r);
+  const type = r => (kind === 'meals' ? `${r.is_recipe ? 1 : 0}|` : kind === 'activity' ? `${r.date}|` : '');
+  const passes = [
+    r => (r.source_app && r.source_external_id ? `${r.source_app}\n${r.source_external_id}` : null),
+    r => (instant(r.created_at) != null && r.id != null ? `${instant(r.created_at)}\n${r.id}` : null),
+    r => (instant(r.created_at) != null ? `${instant(r.created_at)}\n${norm(r.name)}` : null),
+    // Not between two servers: their ids say nothing about each other.
+    r => { const id = 'server_id' in r ? r.server_id : phones ? r.id : null; return id != null ? `${id}\n${norm(r.name)}` : null; },
+    r => JSON.stringify(CONTENT[kind](r)),
+  ];
+  passes.forEach((keyOf, pass) => {
+    const at = new Map();
+    for (const h of here) {
+      if (used.has(h)) continue;
+      const k = keyOf(h);
+      if (k == null) continue;
+      if (at.has(type(h) + k)) at.get(type(h) + k).push(h); else at.set(type(h) + k, [h]);
+    }
+    for (const r of rows) {
+      if (pairs.has(r)) continue;
+      const k = keyOf(r);
+      const h = k == null ? null : at.get(type(r) + k)?.shift();
+      if (!h) continue;
+      pairs.set(r, h);
+      used.add(h);
+      if (pass === passes.length - 1) copies.add(r);
+      if (pass === 1 || pass === 2) { if (r.id === h.id) sameId++; else otherId++; }
+    }
+  });
+  return { pairs, copies, sameSource: sameId > 0 && !otherId };
+}
+
+/**
+ * Finds the backup's own food, meal or recipe a diary item or ingredient
+ * names. A server's rows carry its id in `id`; a phone's carry the phone's
+ * in `id` and the server's in `server_id` (null: never went up).
+ * `installs`: the ids of the phone the backup was made on, when it says.
+ */
+export function sourceFinder({ foods = [], meals = [] }, installs = null) {
+  const pool = rows => {
+    const byServer = new Map(), byPhone = new Map();
+    for (const r of rows) {
+      if (!r || r.id == null && r.server_id == null) continue;
+      const phone = 'server_id' in r;
+      const server = phone ? r.server_id : r.id;
+      if (server != null) byServer.set(Number(server), r);
+      if (phone && r.id != null) byPhone.set(Number(r.id), r);
+    }
+    return { byServer, byPhone };
+  };
+  const pools = { foods: pool(foods), meals: pool(meals) };
+  return it => {
+    const { byServer, byPhone } = pools[it.is_recipe ? 'meals' : 'foods'];
+    const same = r => (r && norm(r.name) === norm(it.name) ? r : null);
+    const server = typeof it.food_server_id === 'number' ? it.food_server_id : typeof it.server_id === 'number' ? it.server_id : null;
+    if (server != null) return byServer.get(server) || null;
+    if (typeof it.id !== 'number') return null;
+    const unsent = it.food_server_id === null || ('server_id' in it && it.server_id == null);
+    // A phone's own id: that phone's row, or by name when it isn't said which phone.
+    if (it.food_device && installs) return installs.has(it.food_device) ? byPhone.get(it.id) || null : null;
+    if (unsent) return same(byPhone.get(it.id));
+    if (byPhone.size) return same(byPhone.get(it.id)) || same(byServer.get(it.id));
+    return byServer.get(it.id) || null;
+  };
+}
+
+/**
+ * The items with every id pointing at the rows here. `find`: sourceFinder's.
+ * `link(row, item)`: the ids to put on an item of that backup row. `keep(item)`:
+ * whether the ids of an item of no row in the backup still mean its food here;
+ * when they don't they go, since they'd name another one. What was logged
+ * (name, amount, nutrition) never changes.
+ */
+export function relinkToHere(items, { find, link, keep }) {
+  if (!Array.isArray(items)) return items;
+  return items.map(it => {
+    if (!it || typeof it !== 'object') return it;
+    let next = it;
+    const row = find(it);
+    if (row || (['id', 'food_server_id', 'server_id'].some(k => typeof it[k] === 'number') && !keep(it))) {
+      const { id: _i, food_server_id: _f, server_id: _s, food_device: _d, ...rest } = it;
+      next = { ...rest, ...(row ? link(row, it) : {}) };
+    }
+    if (Array.isArray(next._splitItems)) next = { ...next, _splitItems: relinkToHere(next._splitItems, { find, link, keep }) };
+    return next;
+  });
+}
