@@ -226,8 +226,50 @@ const upload = multer({
   limits: { fileSize: _backupMaxMb * 1024 * 1024 },
 });
 
+/**
+ * Everything that can be wrong with the archive is found before anything is
+ * replaced: the restore empties the tables first, so a file that isn't a
+ * NutriTrace backup (another app's has a database.json too) left the server
+ * empty, and a picture it refused left the old data already gone.
+ */
+function readArchive(zip) {
+  let data = null;
+  try { data = JSON.parse(zip.readAsText('database.json')); } catch { /* below */ }
+  if (!data || !['users', 'foods', 'meals', 'diary'].every(t => Array.isArray(data[t]))) {
+    throw Object.assign(new Error('This is not a NutriTrace backup file. Nothing was changed.'), { status: 400 });
+  }
+  // Guard against zip-slip and zip-bomb attacks.
+  const uploadsResolved = path.resolve(UPLOADS_DIR);
+  const MAX_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB total uncompressed
+  let totalBytes = 0;
+  const images = [];
+  for (const entry of zip.getEntries()) {
+    if (!entry.entryName.startsWith('images/') || entry.isDirectory) continue;
+    const rel = entry.entryName.slice('images/'.length);
+    // Reject any path that escapes UPLOADS_DIR via .. or absolute path components.
+    const dest = path.resolve(UPLOADS_DIR, rel);
+    if (!rel || path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..') || !dest.startsWith(uploadsResolved + path.sep)) {
+      throw new Error(`Refusing unsafe path in backup: ${entry.entryName}`);
+    }
+    totalBytes += entry.header.size;
+    if (totalBytes > MAX_BYTES) throw new Error(`Backup uncompressed size exceeds ${MAX_BYTES} bytes (zip-bomb defense)`);
+    images.push({ entry, dest });
+  }
+  return { data, images };
+}
+
 function restoreFromZip(zip) {
-  const data = JSON.parse(zip.readAsText('database.json'));
+  const { data, images } = readArchive(zip);
+
+  // The pictures first: a full disk or a damaged file stops here, with the
+  // data still as it was.
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  for (const { entry, dest } of images) {
+    const bytes = entry.getData();
+    if (bytes.length !== entry.header.size) throw new Error(`Damaged picture in backup: ${entry.entryName}`);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, bytes);
+  }
 
   // Signed-out sessions stay signed out (lib/session-version.js).
   keepSessionVersions(() => db.transaction(() => {
@@ -514,32 +556,6 @@ function restoreFromZip(zip) {
     keepGone(before);
     bumpCursors();
   })(), data.users);
-
-  // Restore images — guard against zip-slip and zip-bomb attacks
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-  const uploadsResolved = path.resolve(UPLOADS_DIR);
-  const MAX_ENTRIES = 10_000;
-  const MAX_BYTES   = 5 * 1024 * 1024 * 1024; // 5 GB total uncompressed
-  let extracted = 0;
-  let totalBytes = 0;
-  for (const entry of zip.getEntries()) {
-    if (!entry.entryName.startsWith('images/') || entry.isDirectory) continue;
-    if (++extracted > MAX_ENTRIES) throw new Error(`Backup contains too many image entries (>${MAX_ENTRIES})`);
-    const rel  = entry.entryName.slice('images/'.length);
-    // Reject any path that escapes UPLOADS_DIR via .. or absolute path components.
-    if (!rel || rel.includes('..') || path.isAbsolute(rel)) {
-      throw new Error(`Refusing unsafe path in backup: ${entry.entryName}`);
-    }
-    const dest = path.resolve(UPLOADS_DIR, rel);
-    if (!dest.startsWith(uploadsResolved + path.sep)) {
-      throw new Error(`Refusing path traversal in backup: ${entry.entryName}`);
-    }
-    const data = entry.getData();
-    totalBytes += data.length;
-    if (totalBytes > MAX_BYTES) throw new Error(`Backup uncompressed size exceeds ${MAX_BYTES} bytes (zip-bomb defense)`);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, data);
-  }
 
   // Re-apply env-var config so lock flags always reflect the current environment,
   // regardless of what was in the backup (the backup may predate the lock flags).
@@ -831,7 +847,7 @@ router.post('/:name/restore', requireAdmin, (req, res) => {
     restoreFromZip(new AdmZip(filePath));
     res.json({ ok: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 
@@ -842,7 +858,7 @@ router.post('/upload-restore', requireAdmin, upload.single('backup'), (req, res)
     restoreFromZip(new AdmZip(req.file.path));
     res.json({ ok: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   } finally {
     // Clean up temp file
     try { fs.unlinkSync(req.file.path); } catch {}
