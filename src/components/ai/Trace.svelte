@@ -2044,13 +2044,13 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
       // A tool call the model wrote out as text ran nothing: taken out, and
       // a reply that was only that says so.
       const { text: said, printed } = splitPrintedCalls(String(reply), toolsForRound.map(t => t.name));
-      const content = said || $_('trace_turn.printed_only');
-      const replyMsg = { role: 'assistant', content, time: fmtTime(), steps, printed: printed.length ? printed : null, printedOnly: !said };
+      const answer = said || $_('trace_turn.printed_only');
+      const replyMsg = { role: 'assistant', content: answer, time: fmtTime(), steps, printed: printed.length ? printed : null, printedOnly: !said };
       messages = [...messages, replyMsg];
       _attachCardOffer(replyMsg);
       if (toolsNote) messages = toolsNotice.add(messages, $_(toolsNote));
       // Persist assistant reply to server (best-effort)
-      NtApi.post('/api/ai/history', { role: 'assistant', content }).catch(() => {});
+      NtApi.post('/api/ai/history', { role: 'assistant', content: answer }).catch(() => {});
       if (!panelOpen) hasUnread = true;
     } catch (e) {
       showError(e.message || 'AI request failed');

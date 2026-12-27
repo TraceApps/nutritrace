@@ -257,8 +257,8 @@ test("the server's own chat: the same, once on the server and never again from t
 test('Trace never shows or saves an empty answer', () => {
   const src = read('../src/components/ai/Trace.svelte');
   const guard = src.search(/if \(!String\(reply \?\? ''\)\.trim\(\)\) throw new Error\(\$_\('trace_reply\.stopped_empty'\)\);/);
-  const shown = src.indexOf("{ role: 'assistant', content, time");
-  const saved = src.indexOf("NtApi.post('/api/ai/history', { role: 'assistant', content })");
+  const shown = src.indexOf("{ role: 'assistant', content: answer, time");
+  const saved = src.indexOf("NtApi.post('/api/ai/history', { role: 'assistant', content: answer })");
   assert.ok(guard > 0, 'the check is there');
   assert.ok(shown > guard && saved > guard, 'before the reply is shown or saved');
   // Right before it, with only the printed tool calls taken out between
