@@ -2581,13 +2581,11 @@
     },
     "danger": {
       "clear_data": "Rensa alla data",
-      "clear_data_desc": "Tar bort alla dagboksposter, livsmedel, måltider och kroppsmått permanent. Inställningar och inloggningsuppgifter behålls.",
       "clear_settings": "Rensa alla inställningar",
       "clear_settings_desc": "Återställer alla inställningar, inloggningsuppgifter och API-nycklar till standardvärdena. Livsmedel och dagboksuppgifter behålls."
     },
     "dialogs": {
       "clear_data_title": "Rensa alla data",
-      "clear_data_msg": "Alla dagboksposter, livsmedel, måltider och kroppsmått tas bort permanent. Inställningar och inloggningsuppgifter behålls. Det går inte att ångra.",
       "clear_data_confirm": "Ta bort alla data",
       "clear_settings_title": "Rensa alla inställningar",
       "clear_settings_msg": "Alla inställningar, inloggningsuppgifter och API-nycklar återställs till standardvärdena. Livsmedel och dagboksuppgifter behålls. Det går inte att ångra.",
