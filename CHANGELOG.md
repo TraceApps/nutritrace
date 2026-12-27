@@ -7,8 +7,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Scan Label reads pictures you already have** ([#354](https://github.com/TraceApps/nutritrace/issues/354), thanks @duplaja). On a phone or tablet it now asks for Camera or Gallery, so a screenshot or an earlier photo of a nutrition label fills in a food too. Before, it only opened the camera.
+
 ### Fixed
 
+- **The "Added to diary" message no longer covers the day's calories** ([#235](https://github.com/TraceApps/nutritrace/issues/235), thanks @bkaufx). In the Diary, messages now show above the bottom bar.
+- **Scan Label sends a very large photo smaller.** In the browser it went out at full size, which some AI providers refuse.
 - **Searching for a brand and a product finds it on Open Food Facts.** "silk unsweetened almond milk" found nothing, and "great value whole milk" only a mozzarella, because Open Food Facts looks for all the words in the product's name and keeps the brand apart. Food search, Smart Log, Trace and MCP agents now look for the brand too.
 - **Brands read properly in search results.** Open Food Facts ones showed as "xx:great-value" instead of "Great Value", and USDA ones named the company ("Danone US LLC") instead of the brand ("Silk"). A USDA search that names a brand also lists that brand's products first.
 - **Food titles show in full** ([#252](https://github.com/TraceApps/nutritrace/issues/252), thanks @bkaufx). Long ones were cut off in the Foods lists and the meal editor's food picker, though USDA's often differ only at the end.

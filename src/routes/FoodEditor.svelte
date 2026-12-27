@@ -21,6 +21,8 @@
   import { takePhoto } from '../lib/camera.js';
   import { isNative, getServerUrl } from '../lib/platform.js';
   import ShareSheet from '../components/ui/ShareSheet.svelte';
+  import ActionSheet from '../components/ui/ActionSheet.svelte';
+  import { asksForSource, pickLabelPhoto } from '../lib/label-photo.js';
   import { sharingOn } from '../stores/sharing.js';
   import { userMgmtActive } from '../stores/auth.js';
   import BarcodeScanner from '../components/foods/BarcodeScanner.svelte';
@@ -518,48 +520,22 @@
   }
 
   // ── Scan Label (AI vision) ──────────────────────────────────────────────────
-  // Camera flow: user taps the icon in the Nutrition card header, takes a photo
+  // User taps the icon in the Nutrition card header, takes or picks a photo
   // of the food's nutrition label, the configured AI provider extracts values,
   // and OVERWRITES the form's nutrition fields (the label is the source of
   // truth in this moment, unlike Refresh from OFF, which updates only what OFF has).
   // Gated on $aiEffectivelyEnabled — button is hidden when AI isn't configured.
   let scanningLabel = false;
-  let scanLabelFileInput;
+  let labelSourceOpen = false;
+  $: labelSources = [
+    { value: 'camera',  label: $_('attach_image.camera'),  icon: 'photo_camera' },
+    { value: 'gallery', label: $_('attach_image.gallery'), icon: 'photo_library' },
+  ];
 
-  async function _captureLabelPhoto() {
-    if (isNative) {
-      try {
-        const { Camera, CameraResultType, CameraSource } = await import('@capacitor/camera');
-        const photo = await Camera.getPhoto({
-          quality: 80, resultType: CameraResultType.Base64,
-          source: CameraSource.Camera, width: 1600,
-        });
-        return { base64: photo.base64String, mimeType: `image/${photo.format || 'jpeg'}` };
-      } catch {
-        return null;
-      }
-    }
-    // Web: trigger the hidden file input + camera capture attribute and resolve
-    // on change. The element lives in the template below.
-    return new Promise((resolve) => {
-      const handler = (e) => {
-        scanLabelFileInput.removeEventListener('change', handler);
-        const file = e.target.files?.[0];
-        if (!file) { resolve(null); return; }
-        const reader = new FileReader();
-        reader.onload = () => {
-          const dataUrl = reader.result;
-          // dataUrl: data:image/jpeg;base64,XXXX → split into mime + base64
-          const m = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
-          if (!m) { resolve(null); return; }
-          resolve({ mimeType: m[1], base64: m[2] });
-        };
-        reader.readAsDataURL(file);
-      };
-      scanLabelFileInput.addEventListener('change', handler);
-      scanLabelFileInput.value = '';
-      scanLabelFileInput.click();
-    });
+  function startLabelScan() {
+    if (scanningLabel) return;
+    if (asksForSource()) labelSourceOpen = true;
+    else scanLabel(false);
   }
 
   function _buildLabelMessages(provider, image) {
@@ -612,9 +588,8 @@
     return null;
   }
 
-  async function scanLabel() {
-    if (scanningLabel) return;
-    const image = await _captureLabelPhoto();
+  async function scanLabel(fromCamera) {
+    const image = await pickLabelPhoto(fromCamera);
     if (!image || !image.base64) return;
     scanningLabel = true;
     // #158: hold a screen wake lock while the model reads the label.
@@ -1339,13 +1314,13 @@
       <div class="editor-card-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
         <span>{$_('food_editor.card_nutrition')}</span>
         {#if $aiEffectivelyEnabled}
-          <button class="scan-label-btn" on:click={scanLabel} disabled={scanningLabel}
+          <button class="scan-label-btn" on:click={startLabelScan} disabled={scanningLabel}
             title={$_('food_editor.scan_label_title')}
-            aria-label="Scan nutrition label">
+            aria-label={$_('food_editor.scan_label')}>
             <span class="material-symbols-rounded scan-icon" class:spin={scanningLabel}>
               {scanningLabel ? 'progress_activity' : 'document_scanner'}
             </span>
-            <span>{scanningLabel ? 'Scanning…' : 'Scan Label'}</span>
+            <span>{scanningLabel ? $_('food_editor.scanning_label') : $_('food_editor.scan_label')}</span>
           </button>
         {/if}
       </div>
@@ -1354,9 +1329,6 @@
       {#if parseDecimal(food.portion) > 0}
         <div class="form-hint values-for">{$_('food_editor.values_for', { values: { amount: `${String(food.portion).trim()} ${food.unit || ''}`.trim() } })}</div>
       {/if}
-      <!-- Hidden file input for the web Scan Label flow. On native we go
-           through @capacitor/camera directly. -->
-      <input bind:this={scanLabelFileInput} type="file" accept="image/*" capture="environment" style="display:none" />
       <!-- Nutrition fields grid. Single column on mobile / narrow
            so labels + inputs stack full-width. At ≥1024px (desktop
            editor pane) it becomes a 2-column grid so pairs like
@@ -1406,6 +1378,10 @@
 
 <!-- Inline barcode scanner — fired by the scan button next to the Barcode field -->
 <BarcodeScanner bind:open={editorScannerOpen} on:scan={onEditorScan} on:close={() => editorScannerOpen = false} />
+
+<!-- Where Scan Label's picture comes from. -->
+<ActionSheet bind:open={labelSourceOpen} title={$_('food_editor.scan_label')} actions={labelSources}
+  on:select={e => scanLabel(e.detail.value === 'camera')} />
 
 <!-- Share this food: the same choice as Bulk Share (only when an admin has sharing on). -->
 <ShareSheet bind:open={_shareOpen} kind="foods" item={food} on:shared={(e) => { food.visibility = e.detail.visibility; food = food; }} />

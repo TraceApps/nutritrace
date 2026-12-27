@@ -1758,7 +1758,9 @@
     "close_camera": "Close Camera",
     "cancel": "Cancel",
     "scan_barcode": "Scan Barcode",
-    "scan_label_title": "Take a photo of the nutrition label to fill these fields",
+    "scan_label": "Scan Label",
+    "scanning_label": "Scanning…",
+    "scan_label_title": "Read a photo of the nutrition label to fill these fields",
     "remove_serving_unit": "Remove Serving Unit",
     "refresh_usda": "Refresh from USDA",
     "toast": {

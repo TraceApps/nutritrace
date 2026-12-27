@@ -23,7 +23,9 @@
 <style>
   .toast-container {
     position: fixed;
-    bottom: calc(var(--nav-h) + var(--safe-bottom) + 12px);
+    /* Above the tab bar and any page bar on it (App's bottom dock): the
+       Diary's holds the day's calories (#235). */
+    bottom: calc(max(var(--nav-h) + var(--safe-bottom), var(--dock-h, 0px)) + 12px);
     left: 50%;
     transform: translateX(-50%);
     display: flex;

@@ -253,6 +253,10 @@
   const AUTH_BYPASS = ['/forgot-password', '/reset-password', '/accept-invite'];
   const NAV_HIDDEN = ['/wizard', '/foods/edit', '/meal-editor', '/profile'];
   $: showNav       = !NAV_HIDDEN.some(p => $location.startsWith(p)) && !AUTH_BYPASS.includes($location);
+  // Toasts sit above whatever the dock holds, so one never covers the Diary's
+  // calories (#235).
+  let _dockHeight = 0;
+  $: document.documentElement.style.setProperty('--dock-h', `${_dockHeight}px`);
   $: _bottomNavVisible = showNav && ($navStyle === 'bottom' || $navStyle === 'both');
   const EDITOR_ROUTES = ['/foods/edit', '/meal-editor', '/profile', '/wizard'];
   $: _isEditorRoute = EDITOR_ROUTES.some(r => $location.startsWith(r));
@@ -1096,7 +1100,7 @@
      the two cannot drift apart when a platform moves or resizes fixed
      elements (#208). It renders before <main> so the slot already exists
      when a page mounts and portals into it. -->
-<div class="bottom-dock" class:no-nav={!_bottomNavVisible}>
+<div class="bottom-dock" class:no-nav={!_bottomNavVisible} bind:offsetHeight={_dockHeight}>
   <div id="bottom-dock-slot"></div>
   {#if _bottomNavVisible}<BottomNav />{/if}
 </div>
