@@ -306,7 +306,7 @@ function _setUserSetting(userId, key, value) {
   if (userId == null) return;
   db.prepare(
     `INSERT INTO user_settings (user_id, key, value, updated_at) VALUES (?, ?, ?, datetime('now'))
-     ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+     ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = datetime('now'), deleted_at = NULL`
   ).run(userId, key, JSON.stringify(value));
 }
 

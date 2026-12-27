@@ -16,6 +16,7 @@ import { effectiveTimeZone, nextBackupAt, backupFileStamp, newestFirst } from '.
 import { logAfterRestore as logTwoStepAfterRestore } from '../lib/two-step.js';
 import { keepSessionVersions } from '../lib/session-version.js';
 import { sealStoredSecrets } from '../lib/secret-settings.js';
+import { clearDeletedValues } from '../lib/setting-merge.js';
 import { storedCategories } from '../lib/categories.js';
 import { ensureGoalHistoryBaseline } from '../lib/goal-history-baseline.js';
 
@@ -363,6 +364,7 @@ function restoreFromZip(zip) {
       INSERT OR IGNORE INTO user_settings (user_id, key, value, updated_at, deleted_at, field_times) VALUES (@user_id, @key, @value, COALESCE(@updated_at, datetime('now')), @deleted_at, @field_times)
     `);
     for (const s of data.user_settings || []) insSettings.run({ updated_at: null, deleted_at: null, field_times: null, ...s });
+    clearDeletedValues(db);
 
     // The goals in effect on each past day. A backup from before this
     // feature has none; that history then starts again at the restore, with

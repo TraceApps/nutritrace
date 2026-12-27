@@ -8,6 +8,7 @@ import { fieldTimesSql } from './lib/field-sync.js';
 import { SYNC_FIELDS } from './lib/sync-fields.js';
 import { ensureGoalHistoryBaseline } from './lib/goal-history-baseline.js';
 import { hydrationPct } from './lib/withings-hydration.js';
+import { clearDeletedValues } from './lib/setting-merge.js';
 
 const dbPath = process.env.DB_PATH || './nutritrace.db';
 fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -1511,5 +1512,9 @@ try {
 } catch (e) {
   console.warn('[db] Withings body water migration failed:', e.message || e);
 }
+
+// Settings cleared before a clear took their values too were still used
+// (reminders kept going out with the old push token).
+clearDeletedValues(db);
 
 export default db;

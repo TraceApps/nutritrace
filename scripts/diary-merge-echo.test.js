@@ -128,8 +128,7 @@ test('every server path that writes diary items stores a uuid', () => {
   assert.match(write, /next\.water = ensureUuids\(next\.water \?\? \[\]\);/);
   assert.match(read('../server/routes/nutrition-import.js'), /JSON\.stringify\(ensureUuids\(nextItems\)\)/);
   const data = read('../server/routes/data.js');
-  assert.match(data, /JSON\.stringify\(ensureUuids\(e\.items \|\| \[\]\)\)/);
-  assert.match(data, /JSON\.stringify\(ensureUuids\(e\.water \|\| \[\]\)\)/);
+  assert.match(data, /\[items, water\] = \[ensureUuids\(items\), ensureUuids\(water\)\];/);
 });
 
 test('REST writes go through the same MCP cores, so they are covered too', () => {

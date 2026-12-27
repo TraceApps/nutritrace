@@ -26,6 +26,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **An export that can't be saved says so.** On Android it could say it was saved when it wasn't, and an export with part of the data missing looked complete.
 - **Full Backup no longer erases the server's data for a file it can't restore.** Another app's backup was only noticed after your data was gone, and so was a backup with more than 10,000 pictures, which now restores.
 - **Clear All Data clears everything on a phone without a server.** Activities and pictures stayed behind. Its description now says what is cleared and what stays.
+- **Settings you cleared are no longer used by the server.** After Clear All Settings, or removing one on another device, reminders could keep going out with the old push address, goals and sign-in keys. Settings already cleared are cleaned up when the server starts.
 - **Clear All Settings says when it didn't work,** and on a phone without a server the settings no longer come back.
 - **Settings search finds the names it missed,** such as Report a Bug, Lightly Active, Every 4 Hours or the token expiry times, in every language. In Chinese, a word inside a name finds it too.
 

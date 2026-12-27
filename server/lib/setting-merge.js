@@ -97,11 +97,13 @@ function _writeValue(db, userId, key, value, nextText, existing) {
  * Write a setting's delete and field_times, with the same guard as a value
  * write: a delete with the same time as the one stored (a push sent again)
  * leaves field_times text as it was while deleted_at moves, and the trigger
- * would stamp the arrival time over the delete's own.
+ * would stamp the arrival time over the delete's own. The value goes too: the
+ * row only stays to tell the other devices, and what reads one setting (the
+ * reminders, push, the summaries) would go on using it.
  */
 function _writeDelete(db, userId, key, nextText, existing) {
   const run = () => db.prepare(
-    `UPDATE user_settings SET deleted_at = datetime('now'), field_times = ?, updated_at = datetime('now')
+    `UPDATE user_settings SET value = NULL, deleted_at = datetime('now'), field_times = ?, updated_at = datetime('now')
       WHERE user_id = ? AND key = ?`
   ).run(nextText, userId, key);
   if (!existing || existing.field_times !== nextText) return run();
@@ -113,6 +115,19 @@ function _writeDelete(db, userId, key, nextText, existing) {
       `UPDATE user_settings SET field_times = json_remove(field_times, '$._w') WHERE user_id = ? AND key = ?`
     ).run(userId, key);
   }
+}
+
+/** Settings deleted before a delete took the value too, or brought back by a
+ *  backup from then: their values go, and nothing else of the row changes
+ *  (the marker, as above, keeps the trigger from stamping a time). */
+export function clearDeletedValues(db) {
+  const left = db.prepare('SELECT user_id, key, field_times FROM user_settings WHERE deleted_at IS NOT NULL AND value IS NOT NULL').all();
+  const empty = db.prepare(`UPDATE user_settings SET value = NULL, field_times = '{"_w":1}' WHERE user_id = ? AND key = ?`);
+  const times = db.prepare('UPDATE user_settings SET field_times = ? WHERE user_id = ? AND key = ?');
+  db.transaction(() => {
+    for (const r of left) { empty.run(r.user_id, r.key); times.run(r.field_times, r.user_id, r.key); }
+  })();
+  return left.length;
 }
 
 const _touch = (db, userId, key) => db.prepare(
