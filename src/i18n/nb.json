@@ -2345,13 +2345,11 @@
     },
     "danger": {
       "clear_data": "Tøm all data",
-      "clear_data_desc": "Sletter permanent alle dagbokoppføringer, matvarer, måltider og kroppsstatistikk. Innstillinger og påloggingsinformasjon beholdes.",
       "clear_settings": "Tøm alle innstillinger",
       "clear_settings_desc": "Tilbakestiller alle preferanser, påloggingsinformasjon og API-nøkler til standardverdier. Mat- og dagbokdata beholdes."
     },
     "dialogs": {
       "clear_data_title": "Tøm all data",
-      "clear_data_msg": "Dette vil slette alle dagbokoppføringer, matvarer, måltider og kroppsstatistikk permanent. Innstillinger og påloggingsinformasjon beholdes. Dette kan ikke angres.",
       "clear_data_confirm": "Slett all data",
       "clear_settings_title": "Tøm alle innstillinger",
       "clear_settings_msg": "Dette vil tilbakestille alle preferanser, påloggingsinformasjon og API-nøkler til standardverdier. Mat- og dagbokdata beholdes. Dette kan ikke angres.",
