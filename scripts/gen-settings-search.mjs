@@ -8,8 +8,10 @@
  * each section's page under src/routes/settings (Profile for `profile`) and
  * the settings components it uses, following their imports. What the page
  * shows: translation keys used in the markup ($_('...')), plain text in it,
- * the text of label/title/placeholder/desc attributes, and the names in
- * option lists (const ..._OPTS = [...]).
+ * the text of label/title/placeholder/desc attributes, the names in option
+ * lists (const ..._OPTS = [...]), and names the page takes from code: one of
+ * two names ($_(on ? 'a' : 'b')), rows and options built in a list, and keys
+ * put together from parts ($_(`settings_support.${h.key}`)).
  *
  *   node scripts/gen-settings-search.mjs          writes the index
  *   node scripts/gen-settings-search.mjs --check  fails when it's out of date
@@ -59,6 +61,14 @@ export function sectionFiles(key) {
   return [...seen];
 }
 
+// The app's English texts by key, to tell a translation key from any other string.
+const EN = (() => {
+  const out = new Set();
+  const walk = (o, at) => { for (const [k, v] of Object.entries(o)) typeof v === 'string' ? out.add(at + k) : walk(v, `${at}${k}.`); };
+  walk(JSON.parse(readFileSync(join(ROOT, 'src/i18n/en.json'), 'utf8')), '');
+  return out;
+})();
+
 const _strip = (s, open, close) => s.replace(new RegExp(`<${open}[\\s\\S]*?<\\/${close}>`, 'g'), ' ');
 
 /** What one file shows: { keys, text }. */
@@ -69,6 +79,14 @@ export function fileStrings(rel) {
   const keys = new Set();
   const text = new Set();
   for (const m of markup.matchAll(/\$_\(\s*['"]([\w.-]+)['"]/g)) keys.add(m[1]);
+  // Keys inside a longer expression: $_(on ? 'a' : 'b').
+  for (const m of markup.matchAll(/['"]([\w-]+(?:\.[\w-]+)+)['"]/g)) if (EN.has(m[1])) keys.add(m[1]);
+  // Keys put together from parts, $_(`settings_support.${h.key}_desc`): every
+  // text whose middle is a string this file names.
+  const named = new Set([...scripts.matchAll(/'([\w-]+)'/g)].map(m => m[1]));
+  for (const m of markup.matchAll(/\$_\(\s*`([\w.-]+)\$\{[^}`]*\}([\w.-]*)`/g)) {
+    for (const mid of named) if (EN.has(m[1] + mid + m[2])) keys.add(m[1] + mid + m[2]);
+  }
   // tr('ns', 'key', 'English'): its English.
   for (const m of markup.matchAll(/\btr\(\s*['"][^'"]+['"]\s*,\s*['"][^'"]+['"]\s*,\s*'((?:[^'\\]|\\.)+)'/g)) text.add(m[1]);
   // Attributes a person reads.
@@ -90,6 +108,7 @@ export function fileStrings(rel) {
   }
   // Lists of rows built in the script (body stats, chart metrics): their labels.
   _labels(scripts, keys, text);
+  _names(scripts, keys);
   // And lists imported from the app's own modules (the nutrients).
   for (const m of scripts.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"](\.[^'"]+\.js)['"]/g)) {
     const file = resolve(ROOT, dirname(rel), m[2]);
@@ -111,6 +130,21 @@ function _labels(code, keys, text) {
   for (const m of code.matchAll(/\blabel\s*:\s*'((?:[^'\\]|\\.){2,})'/g)) if (/\p{L}/u.test(m[1])) text.add(m[1]);
   for (const m of code.matchAll(/\blabelKey\s*:\s*'([\w.-]+)'/g)) keys.add(m[1]);
   for (const m of code.matchAll(/\blabel\s*:\s*tr\(\s*'[^']+'\s*,\s*'[^']+'\s*,\s*'((?:[^'\\]|\\.)+)'/g)) text.add(m[1]);
+}
+
+/**
+ * Names a page's own code gives its rows and options: `label: $_('...')`,
+ * `key: '...'`, `['30', '...']`, `admin: '...'`. A dialog's texts and the
+ * messages for what went wrong aren't settings.
+ */
+function _names(code, keys) {
+  const lists = code.replace(/const\s+\w*ERR\w*\s*=\s*\{[\s\S]*?\n\s*\};/g, ' ');
+  const found = [
+    ...lists.matchAll(/\b(?:label|hint|desc|name)\s*:\s*\$_\(\s*'([\w.-]+)'/g),
+    ...lists.matchAll(/\b\w+\s*:\s*'([\w.-]+)'/g),
+    ...lists.matchAll(/\[\s*'[^']*'\s*,\s*(?:\$_\(\s*)?'([\w.-]+)'/g),
+  ];
+  for (const m of found) if (EN.has(m[1])) keys.add(m[1]);
 }
 
 export function buildIndex() {

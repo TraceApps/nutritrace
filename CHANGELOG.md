@@ -20,6 +20,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Food titles show in full** ([#252](https://github.com/TraceApps/nutritrace/issues/252), thanks @bkaufx). Long ones were cut off in the Foods lists and the meal editor's food picker, though USDA's often differ only at the end.
 - **The Diary's macros and nutrient bars follow a Dynamic or Adaptive calorie goal.** With macros saved as a percentage of calories, the grams left in the bottom bar stayed at the fixed calorie goal when the day's own goal arrived a moment later, and the nutrient bars always counted from the fixed goal, calories included. Both now use the same goal as the ring, activity calories included for the calorie bar.
 - **The clock and battery icons stay readable in the Android app.** When the phone switched between light and dark with the app open, or the app was set to the other theme, they were black on dark or white on light until the app restarted. They now follow the theme the app is showing.
+- **A backup made on a phone without a server has everything in it.** Your profile, wellness data and many settings were missing after a restore on a new phone, and a diary entry could come back as another food. A restore now puts everything back as it was, adds nothing twice, and tells you when it can't be done, with nothing changed.
+- **Backups and exports no longer contain your API keys and passwords.** The phone's backup file and the JSON export held them in plain text. After a restore on a new phone, enter them again. The server's Full Backup is unchanged.
+- **Importing a JSON export into an account with data in it adds nothing twice.** Foods, meals and activities doubled each time, and diary entries and meals could point at the wrong foods. What you logged on a day since the export stays too.
+- **An export that can't be saved says so.** On Android it could say it was saved when it wasn't, and an export with part of the data missing looked complete.
+- **Full Backup no longer erases the server's data for a file it can't restore.** Another app's backup was only noticed after your data was gone, and so was a backup with more than 10,000 pictures, which now restores.
+- **Clear All Data clears everything on a phone without a server.** Activities and pictures stayed behind. Its description now says what is cleared and what stays.
+- **Clear All Settings says when it didn't work,** and on a phone without a server the settings no longer come back.
+- **Settings search finds the names it missed,** such as Report a Bug, Lightly Active, Every 4 Hours or the token expiry times, in every language. In Chinese, a word inside a name finds it too.
 
 ---
 

@@ -57,11 +57,13 @@ function _plainText(v) {
 
 /**
  * Every word of `query` starts a word in the section's text: "fast" finds
- * Fasting, not every "breakfast".
+ * Fasting, not every "breakfast". Chinese has no spaces between words, so
+ * there a word is found anywhere: "格式" finds "日期格式".
  */
+const NO_SPACES = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
 export function sectionMatches(query, haystack) {
   const words = queryWords(query);
   if (!words.length) return true;
   if (!haystack) return false;
-  return words.every(w => haystack.includes(` ${w}`));
+  return words.every(w => haystack.includes(NO_SPACES.test(w) ? w : ` ${w}`));
 }

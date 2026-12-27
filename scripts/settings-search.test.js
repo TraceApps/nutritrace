@@ -27,6 +27,7 @@ const block = settingsSrc.slice(settingsSrc.indexOf('const SECTION_KEYWORDS = {'
 const KEYWORDS = Function(`return (${block.slice(0, block.indexOf('\n  };') + 4)})`)();
 const metaBlock = settingsSrc.slice(settingsSrc.indexOf('const SECTION_META = {') + 'const SECTION_META = '.length);
 const META = Function(`return (${metaBlock.slice(0, metaBlock.indexOf('\n  };') + 4)})`)();
+const LOCALES = readdirSync(new URL('../src/i18n', import.meta.url)).filter(f => f.endsWith('.json'));
 const INDEX = JSON.parse(read('src/lib/settings-search-index.json'));
 const HAY = sectionHaystacks(INDEX, {
   keywords: KEYWORDS,
@@ -107,4 +108,66 @@ test('translation formats and code are not searchable words', () => {
   assert.ok(sectionMatches('export', ph.x));
   const app = INDEX.appearance.text.join('|');
   assert.ok(!/value:|label:/.test(app), 'option lists are read string by string');
+});
+
+// Names a page builds in its code or picks between: these couldn't be found.
+const NAMED_IN_CODE = {
+  profile: ['profile.activity_levels.sedentary', 'profile.activity_levels.light', 'profile.activity_levels.very_active'],
+  support: ['settings_support.star', 'settings_support.report_bug', 'settings_support.translate', 'settings_support.translate_desc'],
+  updates: ['updates.interval.hourly', 'updates.interval.every_4h', 'updates.interval.manual'],
+  apiTokens: ['settings_api_tokens.form.expiry_90', 'settings_api_tokens.form.expiry_never'],
+  regional: ['settings.regional.energy_kcal', 'settings.regional.energy_kj'],
+  users: ['settings.regional.date_format', 'settings.regional.time_format', 'settings.connected_services.off.search_country',
+    'settings.users.role_coach', 'settings.users.role_admin_display'],
+  ai: ['settings_trace.voice_langs.auto', 'settings_trace.voice_langs.ja_JP', 'settings_trace.labels.test_connection_desc'],
+  importExport: ['settings_nutrition_import.sources.cronometer_label', 'settings_nutrition_import.sources.spreadsheet_label'],
+  notifications: ['settings_notifications.alerts.weekly_desc'],
+};
+
+test('names a page builds in its code are found', () => {
+  const missed = [];
+  for (const [section, keys] of Object.entries(NAMED_IN_CODE)) for (const k of keys) {
+    assert.notEqual(t(k), k, `${k} is in en.json`);
+    if (!found(t(k)).includes(section)) missed.push(`${section}: ${t(k)}`);
+  }
+  assert.deepEqual(missed, []);
+});
+
+test('every setting is found by its full name in every language', () => {
+  // Every name the Settings files show: labels, headings, buttons, options, rows.
+  const names = {};
+  for (const key of sectionKeys()) {
+    names[key] = new Set(NAMED_IN_CODE[key] || []);
+    for (const f of sectionFiles(key)) {
+      const markup = read(f).replace(/<script[^>]*>[\s\S]*?<\/script>/g, '');
+      for (const m of markup.matchAll(/\$_\(([^)]*)/g)) for (const q of m[1].matchAll(/'([\w-]+(?:\.[\w-]+)+)'/g)) if (t(q[1]) !== q[1]) names[key].add(q[1]);
+      for (const m of read(f).matchAll(/\blabel\s*:\s*\$_\('([\w.-]+)'\)/g)) names[key].add(m[1]);
+    }
+  }
+  const total = Object.values(names).reduce((n, s) => n + s.size, 0);
+  assert.ok(total > 900, `found the names (${total})`);
+  assert.ok(LOCALES.length >= 13);
+  const missed = [];
+  for (const file of LOCALES) {
+    const dict = JSON.parse(read(`src/i18n/${file}`));
+    const here = k => { const v = k.split('.').reduce((o, p) => o?.[p], dict); return typeof v === 'string' && v ? v : t(k); };
+    const hay = sectionHaystacks(INDEX, {
+      keywords: KEYWORDS,
+      titles: Object.fromEntries(Object.entries(META).map(([k, m]) => [k, `${here(m.titleKey)} ${t(m.titleKey)}`])),
+      translate: here, english: t,
+    });
+    for (const [section, keys] of Object.entries(names)) for (const k of [META[section]?.titleKey, ...keys].filter(Boolean)) {
+      const text = here(k);
+      if (text.includes('{')) continue; // filled in with a number or a name
+      if (!sectionMatches(text, hay[section])) missed.push(`${file} ${section}: "${text}"`);
+    }
+  }
+  assert.deepEqual(missed, []);
+});
+
+test('Chinese is found by a word inside a name', () => {
+  const hay = sectionHaystacks({ x: { keys: ['k'], text: [] } }, { translate: () => '日期格式' });
+  assert.ok(sectionMatches('格式', hay.x));
+  assert.ok(sectionMatches('日期', hay.x));
+  assert.ok(!sectionMatches('时间', hay.x));
 });
