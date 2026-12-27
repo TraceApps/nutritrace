@@ -2412,13 +2412,11 @@
     },
     "danger": {
       "clear_data": "Alle Daten löschen",
-      "clear_data_desc": "Löscht alle Tagebucheinträge, Lebensmittel, Mahlzeiten und Körperwerte dauerhaft. Einstellungen und Zugangsdaten bleiben erhalten.",
       "clear_settings": "Alle Einstellungen zurücksetzen",
       "clear_settings_desc": "Setzt alle Einstellungen, Zugangsdaten und API-Schlüssel auf den Standard zurück. Lebensmittel- und Tagebuchdaten bleiben erhalten."
     },
     "dialogs": {
       "clear_data_title": "Alle Daten löschen",
-      "clear_data_msg": "Dadurch werden alle Tagebucheinträge, Lebensmittel, Mahlzeiten und Körperwerte dauerhaft gelöscht. Einstellungen und Zugangsdaten bleiben erhalten. Dies kann nicht rückgängig gemacht werden.",
       "clear_data_confirm": "Alle Daten löschen",
       "clear_settings_title": "Alle Einstellungen zurücksetzen",
       "clear_settings_msg": "Dadurch werden alle Einstellungen, Zugangsdaten und API-Schlüssel auf den Standard zurückgesetzt. Lebensmittel- und Tagebuchdaten bleiben erhalten. Dies kann nicht rückgängig gemacht werden.",
