@@ -1758,7 +1758,7 @@
     "close_camera": "Stäng kameran",
     "cancel": "Avbryt",
     "scan_barcode": "Skanna streckkod",
-    "scan_label_title": "Ta ett foto av näringsdeklarationen för att fylla i fälten",
+    "scan_label_title": "Läs av ett foto av näringsdeklarationen för att fylla i dessa fälten",
     "remove_serving_unit": "Ta bort portionsenhet",
     "refresh_usda": "Uppdatera från USDA",
     "toast": {
@@ -1799,7 +1799,9 @@
     "derived": {
       "sodium_from_salt": "Beräknas automatiskt utifrån saltmängden (× 400 mg/g)",
       "salt_from_sodium": "Beräknas automatiskt utifrån natriummängden (÷ 400)"
-    }
+    },
+    "scan_label": "Skanna etikett",
+    "scanning_label": "Skannar…"
   },
   "meal_editor": {
     "meal_name_placeholder": "Måltidsnamn",
