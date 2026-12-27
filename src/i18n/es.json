@@ -2128,13 +2128,11 @@
     },
     "danger": {
       "clear_data": "Borrar todos los datos",
-      "clear_data_desc": "Elimina de forma permanente todas las entradas del diario, alimentos, comidas y medidas corporales. Los ajustes y las credenciales se conservan.",
       "clear_settings": "Borrar todos los ajustes",
       "clear_settings_desc": "Restablece todas las preferencias, credenciales y claves de API a sus valores por defecto. Los alimentos y el diario se conservan."
     },
     "dialogs": {
       "clear_data_title": "Borrar todos los datos",
-      "clear_data_msg": "Esto elimina de forma permanente todas las entradas del diario, alimentos, comidas y medidas corporales. Los ajustes y las credenciales se conservan. No se puede deshacer.",
       "clear_data_confirm": "Borrar todos los datos",
       "clear_settings_title": "Borrar todos los ajustes",
       "clear_settings_msg": "Esto restablece todas las preferencias, credenciales y claves de API a sus valores por defecto. Los alimentos y el diario se conservan. No se puede deshacer.",
