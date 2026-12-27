@@ -25,6 +25,7 @@ process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'import-match-test-only-0123456789abcdef';
 
 const { default: db } = await import('../server/db.js');
+const { matchRows, mergeStats } = await import('../server/lib/import-match.js');
 const { default: express } = await import('../server/node_modules/express/index.js');
 const routes = {};
 for (const r of ['data', 'foods', 'meals', 'diary', 'activity']) routes[r] = (await import(`../server/routes/${r}.js`)).default;
@@ -145,6 +146,47 @@ test("an Android app's export: its own ids and the server's both find the food",
   assert.deepEqual(now.meals[0].items.map(i => i.id), [id('Plum'), id('Rye')]);
 });
 
+// Foods an import made all share one second, and another database has its own ids.
+const batch = (ids, extra = {}) => ['F1', 'F2', 'F3', 'F4', 'F5'].map((name, i) => ({ id: ids[i], name, nutrition: {}, created_at: '2026-01-01 08:00:00', ...extra }));
+const paired = ({ pairs }) => [...pairs].map(([r, h]) => `${r.name} ${h.name}`).sort();
+const SAME = ['F1 F1', 'F2 F2', 'F3 F3', 'F4 F4', 'F5 F5'];
+
+test('foods made in the same second under other ids are paired by name', () => {
+  assert.deepEqual(paired(matchRows('foods', batch([1, 2, 3, 4, 5]), batch([3, 4, 5, 6, 7]))), SAME);
+  // A phone's export into its server, and the server's onto the phone.
+  const phone = batch([1, 2, 3, 4, 5]).map(f => ({ ...f, server_id: f.id + 2 }));
+  assert.deepEqual(paired(matchRows('foods', phone, batch([3, 4, 5, 6, 7]))), SAME);
+  assert.deepEqual(paired(matchRows('foods', batch([3, 4, 5, 6, 7]), phone)), SAME);
+  // Two Milks of one second: each its own brand, in any order.
+  const milk = brands => brands.map((brand, i) => ({ id: i + 1, name: 'Milk', brand, created_at: '2026-01-01 08:00:00' }));
+  for (const [r, h] of matchRows('foods', milk(['A', 'B']), milk(['B', 'A'])).pairs) assert.equal(r.brand, h.brand);
+  // Renamed since, in the same database: still itself. In another: not the one of that number.
+  const renamed = batch([1, 2, 3, 4, 5]).map(f => (f.id === 2 ? { ...f, name: 'New Name', nutrition: { calories: 5 } } : f));
+  assert.deepEqual(paired(matchRows('foods', batch([1, 2, 3, 4, 5]), renamed)), ['F1 F1', 'F2 New Name', 'F3 F3', 'F4 F4', 'F5 F5']);
+  // The same on the server, exported by a phone with ids of its own.
+  const moved = batch([3, 4, 5, 6, 7]).map(f => (f.id === 4 ? { ...f, name: 'New Name', nutrition: { calories: 5 } } : f));
+  assert.deepEqual(paired(matchRows('foods', phone, moved)), ['F1 F1', 'F2 New Name', 'F3 F3', 'F4 F4', 'F5 F5']);
+  const other = batch([3, 4, 5, 6, 7]).map(f => (f.name === 'F1' ? { ...f, name: 'New Name', nutrition: { calories: 5 } } : f));
+  assert.deepEqual(paired(matchRows('foods', batch([1, 2, 3, 4, 5]), other)), SAME.slice(1));
+});
+
+test('an import again into another server that made the foods in one second changes nothing', async () => {
+  wipe();
+  for (const n of ['Mine 1', 'Mine 2']) await api('POST', '/api/foods', { name: n, nutrition: {} });
+  const data = { foodList: batch([1, 2, 3, 4, 5]) };
+  await api('POST', '/api/data/import', data);
+  const once_ = db.prepare('SELECT id, name FROM foods ORDER BY id').all();
+  await api('POST', '/api/data/import', data);
+  assert.deepEqual(db.prepare('SELECT id, name FROM foods ORDER BY id').all(), once_);
+  assert.equal(once_.length, 7);
+});
+
+test('a unit in the backup without its value leaves the measurement here as it is', () => {
+  assert.deepEqual(mergeStats({ weight: 80, weight_unit: 'kg', waist: 90, lengths_unit: 'cm' }, { weight: null, weight_unit: 'lb', lengths_unit: 'in' }),
+    { weight: 80, weight_unit: 'kg', waist: 90, lengths_unit: 'cm' });
+  assert.deepEqual(mergeStats({ weight: 80, weight_unit: 'kg' }, { weight: 170, weight_unit: 'lb' }), { weight: 170, weight_unit: 'lb' });
+});
+
 test('a food brought in from a list that is here already leaves the one here as it is', async () => {
   wipe();
   await api('POST', '/api/foods', { name: 'Kefir', nutrition: { calories: 50 }, portion: 100, unit: 'g', notes: 'Mine' });
@@ -171,4 +213,17 @@ test('a day keeps what was logged in it since the export', async () => {
   day = await read();
   assert.deepEqual(names(day.items), ['Soup', 'Toast'], 'the entry as exported, and the one logged since');
   assert.deepEqual([day.notes, day.body_stats.weight, day.body_stats.waist, day.water.length], ['Felt good', 80, 80, 2]);
+});
+
+test('an export on a connected phone says a failed read, instead of leaving the rows out', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = p => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
+  const cached = read('src/lib/api-cached.js');
+  for (const m of ['getFoods', 'getMeals', 'getRecipes', 'getAllDiary']) assert.match(cached, new RegExp(`async ${m}\\(\\{ orThrow = false \\} = \\{\\}\\) \\{\\r?\\n[^\\n]*catch\\(_none\\(orThrow\\)\\)`), m);
+  const none = Function(`return ${cached.match(/const _none = (.*);/)[1]}`)();
+  assert.deepEqual(none(false)(new Error('x')), []);
+  assert.throws(() => none(true)(new Error('x')), /x/);
+  const screen = read('src/components/settings/SettingsImportExport.svelte');
+  assert.doesNotMatch(screen, /getAllDiary\(\)|getFoods\(\),/);
+  assert.match(screen, /NtApi\.get\('\/api\/activity\?from=1900-01-01&to=2999-12-31'\)/);
 });

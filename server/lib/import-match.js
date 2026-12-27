@@ -34,9 +34,9 @@ const CONTENT = {
 /**
  * Pair the rows of a backup with the ones here, one to one, the surest
  * first: from the same source (a CookTrace recipe), made at the same moment
- * under the same id (renamed since) or the same name, the same row of a
- * server, then the same content (a copy an older import made with its own
- * time). `here` must not hold deleted rows the import should bring back.
+ * under the same name (many foods share one: an import makes them at once),
+ * the same row of a server, renamed since, then the same content (a copy an
+ * older import made with its own time). `here` must not hold deleted rows the import should bring back.
  * Returns { pairs: Map(row -> row here), copies: rows paired by content alone
  * (nothing to bring back), sameSource: whether the backup was made on this
  * very database, so its ids are ids here }.
@@ -44,17 +44,32 @@ const CONTENT = {
 export function matchRows(kind, rows, here) {
   const pairs = new Map(), used = new Set();
   const copies = new Set();
-  let sameId = 0, otherId = 0;
+  let sameId = 0, otherId = 0, otherServer = 0;
   const phones = rows.some(r => 'server_id' in r) || here.some(r => 'server_id' in r);
   const type = r => (kind === 'meals' ? `${r.is_recipe ? 1 : 0}|` : kind === 'activity' ? `${r.date}|` : '');
+  // How many rows each side made at that moment (and under that name).
+  const counted = (list, of) => list.reduce((m, r) => m.set(of(r), (m.get(of(r)) || 0) + 1), new Map());
+  const onlyOne = of => { const a = counted(rows, of), b = counted(here, of); return r => a.get(of(r)) === 1 && b.get(of(r)) === 1; };
+  const made = r => instant(r.created_at);
+  const madeNamed = r => `${type(r)}${made(r)}\n${norm(r.name)}`;
+  const nameOnce = onlyOne(madeNamed), timeOnce = onlyOne(r => type(r) + made(r));
+  // Not between two servers: their ids say nothing about each other.
+  const serverId = r => ('server_id' in r ? r.server_id : phones ? r.id : null);
   const passes = [
     r => (r.source_app && r.source_external_id ? `${r.source_app}\n${r.source_external_id}` : null),
-    r => (instant(r.created_at) != null && r.id != null ? `${instant(r.created_at)}\n${r.id}` : null),
-    r => (instant(r.created_at) != null ? `${instant(r.created_at)}\n${norm(r.name)}` : null),
-    // Not between two servers: their ids say nothing about each other.
-    r => { const id = 'server_id' in r ? r.server_id : phones ? r.id : null; return id != null ? `${id}\n${norm(r.name)}` : null; },
+    r => (made(r) != null && serverId(r) != null ? `${madeNamed(r)}\n${serverId(r)}` : null),
+    r => (made(r) != null && r.id != null ? `${madeNamed(r)}\n${norm(r.brand)}\n${r.id}` : null),
+    r => (made(r) != null ? `${madeNamed(r)}\n${norm(r.brand)}` : null),
+    r => (made(r) != null && nameOnce(r) ? madeNamed(r) : null),
+    r => (serverId(r) != null ? `${serverId(r)}\n${norm(r.name)}` : null),
+    // Renamed since: by its id, which means another row in another database.
+    // Rows of one name under two ids say it is one; then only a row made at
+    // a moment of its own.
+    r => (made(r) != null && serverId(r) != null && (timeOnce(r) || !otherServer) ? `${made(r)}\n${serverId(r)}` : null),
+    r => (made(r) != null && r.id != null && (timeOnce(r) || !otherId) ? `${made(r)}\n${r.id}` : null),
     r => JSON.stringify(CONTENT[kind](r)),
   ];
+  const byTime = new Set([1, 2, 3, 4, 6, 7]);
   passes.forEach((keyOf, pass) => {
     const at = new Map();
     for (const h of here) {
@@ -71,7 +86,9 @@ export function matchRows(kind, rows, here) {
       pairs.set(r, h);
       used.add(h);
       if (pass === passes.length - 1) copies.add(r);
-      if (pass === 1 || pass === 2) { if (r.id === h.id) sameId++; else otherId++; }
+      if (!byTime.has(pass)) continue;
+      if (r.id === h.id) sameId++; else otherId++;
+      if (serverId(r) != null && serverId(h) != null && serverId(r) !== serverId(h)) otherServer++;
     }
   });
   return { pairs, copies, sameSource: sameId > 0 && !otherId };
@@ -149,13 +166,16 @@ export function mergeEntries(here, backup) {
 }
 
 /** A day's measurements, each on its own, the backup's before the one here.
+ *  A unit goes with its value: a day whose weight was cleared still has one.
  *  Lengths share one unit tag, so the ones only here are put in the backup's. */
 const LENGTHS = ['neck', 'waist', 'hips', 'chest', 'thighs', 'biceps', 'calves'];
 export function mergeStats(here, backup) {
   const has = (o, k) => o[k] != null && o[k] !== '';
-  const out = { ...here, ...Object.fromEntries(Object.entries(backup).filter(([k]) => has(backup, k))) };
+  const lengths = LENGTHS.some(k => has(backup, k));
+  const valued = k => (k === 'weight_unit' ? has(backup, 'weight') : k === 'lengths_unit' ? lengths : true);
+  const out = { ...here, ...Object.fromEntries(Object.entries(backup).filter(([k]) => has(backup, k) && valued(k))) };
   if (has(backup, 'weight') && !backup.weight_unit) delete out.weight_unit;
-  if (LENGTHS.some(k => has(backup, k))) {
+  if (lengths) {
     if (!backup.lengths_unit) delete out.lengths_unit;
     for (const k of LENGTHS) {
       if (!has(here, k) || has(backup, k)) continue;

@@ -136,12 +136,15 @@ function _mealToApi(meal) {
   return { ...rest, img_url: _stripResolvedImgUrl(imgUrl || img_url) || null, ...('categories' in meal ? { categories: cleanCategories(meal.categories) } : {}) };
 }
 
+const _none = orThrow => e => { if (orThrow) throw e; return []; };
+
 export const NtApiCached = {
 
   // ── Foods — always local-first ────────────────────────────────────────
 
-  async getFoods() {
-    return (await dbGetFoods().catch(() => [])).map(_foodFromApi);
+  // `orThrow`: an export says a failed read rather than leaving the rows out.
+  async getFoods({ orThrow = false } = {}) {
+    return (await dbGetFoods().catch(_none(orThrow))).map(_foodFromApi);
   },
 
   async getGroupFoods() {
@@ -214,8 +217,8 @@ export const NtApiCached = {
 
   // ── Meals & Recipes — always local-first ──────────────────────────────
 
-  async getMeals() {
-    return (await dbGetMeals(false).catch(() => [])).map(_mealFromApi);
+  async getMeals({ orThrow = false } = {}) {
+    return (await dbGetMeals(false).catch(_none(orThrow))).map(_mealFromApi);
   },
 
   async getGroupMeals() {
@@ -223,8 +226,8 @@ export const NtApiCached = {
     catch { return []; }
   },
 
-  async getRecipes() {
-    return (await dbGetMeals(true).catch(() => [])).map(_mealFromApi);
+  async getRecipes({ orThrow = false } = {}) {
+    return (await dbGetMeals(true).catch(_none(orThrow))).map(_mealFromApi);
   },
 
   async getGroupRecipes() {
@@ -307,8 +310,8 @@ export const NtApiCached = {
     return local || await dbGetDiaryDate(date);
   },
 
-  async getAllDiary() {
-    return await dbGetAllDiary().catch(() => []);
+  async getAllDiary({ orThrow = false } = {}) {
+    return await dbGetAllDiary().catch(_none(orThrow));
   },
 
   // #207: local-first mark/unmark a day complete. The mark is queued and
@@ -443,7 +446,8 @@ export const NtApiCached = {
         return await caloriesOutLocal(path);
       }
     }
-    return _serverFetch('GET', path);
+    // Every activity, for an export: more than a screen's few seconds.
+    return _serverFetch('GET', path, undefined, path.startsWith('/api/activity?') ? 30000 : undefined);
   },
   async post(path, body) {
     if (_COACHING.test(path)) return _coachingFetch('POST', path, body);

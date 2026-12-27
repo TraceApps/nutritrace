@@ -51,15 +51,18 @@
   async function exportBackup() {
     try {
       const [foodList, meals, recipes, diary] = await Promise.all([
-        NtApi.getFoods(),
-        NtApi.getMeals(),
-        NtApi.getRecipes(),
-        NtApi.getAllDiary(),
+        NtApi.getFoods({ orThrow: true }),
+        NtApi.getMeals({ orThrow: true }),
+        NtApi.getRecipes({ orThrow: true }),
+        NtApi.getAllDiary({ orThrow: true }),
       ]);
       // An older server without these has none; any other failure stops the
       // export instead of leaving them out of it.
       const optional = p => p.then(r => r || []).catch(e => { if (e?.status === 404 || e?.message === 'API error 404') return []; throw e; });
-      const activity = await optional(NtApi.getActivityRange('1900-01-01', '2999-12-31'));
+      // From the server itself: getActivityRange answers with what it has, or
+      // nothing, when the server can't be reached.
+      const activity = await optional(isNativeLocal ? NtApi.getActivityRange('1900-01-01', '2999-12-31')
+        : NtApi.get('/api/activity?from=1900-01-01&to=2999-12-31'));
       const fasts = await optional(NtApi.get('/api/fasts?limit=100000'));
 
       const settings = backupSettings(DB.getAllSettings());
@@ -215,7 +218,7 @@
   // ── Diary CSV Export ────────────────────────────────────────────────────────
   async function exportCSV() {
     try {
-      const diary = await NtApi.getAllDiary();
+      const diary = await NtApi.getAllDiary({ orThrow: true });
       let csv = 'Date,Meal,Food,Amount,Unit,Calories,Fat,Carbs,Protein\n';
       diary.forEach(day => {
         (day.items || []).forEach(item => {
@@ -243,7 +246,7 @@
   // raw 0..3 index) so the export is human-readable at a glance.
   async function exportFullNutritionCSV() {
     try {
-      const diary = await NtApi.getAllDiary();
+      const diary = await NtApi.getAllDiary({ orThrow: true });
       const customs = get(customNutriments) || [];
       const meals   = get(mealNames) || ['Breakfast','Lunch','Dinner','Snacks'];
       const nutCols = [
