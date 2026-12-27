@@ -7,12 +7,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+---
+
+## [1.5.0-dev11] - 2026-12-27 (pre-release)
+
+Eleventh dev pre-release of the 1.5.0 minor. Trace takes pictures again, which had failed since dev09. It also has the current AI models, moves you off GPT-4o before OpenAI shuts it down on January 14, and finishes long questions with the newer Claude models.
+
 ### Changed
 
 - **Current AI models in Trace.** The model list has Claude Sonnet 5.6, Opus 5.6 and Fable 5.2. OpenAI shuts GPT-4o and GPT-4o mini down on January 14, 2027, so they're off the list, and one you chose earlier is sent as GPT-6 Luna, the replacement OpenAI names.
 
 ### Fixed
 
+- **Trace takes pictures again** ([#379](https://github.com/TraceApps/nutritrace/issues/379), thanks @Drevilidan). Since dev09, every message with a picture ended in "Cannot access … before initialization" and nothing was sent, whichever AI you use.
 - **Newer Claude models finish long questions in Trace.** One that used every lookup Trace is allowed ended in an error instead of an answer, because Trace changed its instructions partway, which these models refuse.
 - **Trace says when Claude's safety check stopped a reply.** It called the answer empty, or showed the unfinished part.
 
