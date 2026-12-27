@@ -13,6 +13,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **Phone backups reach Documents on Android 10.** The app couldn't write there, so scheduled backups were never saved. Android asks once for access to files.
 - **The "Added to diary" message no longer covers the day's calories** ([#235](https://github.com/TraceApps/nutritrace/issues/235), thanks @bkaufx). In the Diary, messages now show above the bottom bar.
 - **Scan Label sends a very large photo smaller.** In the browser it went out at full size, which some AI providers refuse.
 - **Searching for a brand and a product finds it on Open Food Facts.** "silk unsweetened almond milk" found nothing, and "great value whole milk" only a mozzarella, because Open Food Facts looks for all the words in the product's name and keeps the brand apart. Food search, Smart Log, Trace and MCP agents now look for the brand too.
@@ -29,6 +30,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Settings you cleared are no longer used by the server.** After Clear All Settings, or removing one on another device, reminders could keep going out with the old push address, goals and sign-in keys. Settings already cleared are cleaned up when the server starts.
 - **Clear All Settings says when it didn't work,** and on a phone without a server the settings no longer come back.
 - **Settings search finds the names it missed,** such as Report a Bug, Lightly Active, Every 4 Hours or the token expiry times, in every language. In Chinese, a word inside a name finds it too.
+
+### Security
+
+- **Names and email addresses are always shown as plain text** in Goals and on the Forgot Password, Reset Password and Accept Invite pages. One written as HTML could change the page.
 
 ---
 

@@ -1,4 +1,5 @@
 <script>
+  import { escapeHtml } from '../lib/escape-html.js';
   import { push } from 'svelte-spa-router';
   import { _ } from 'svelte-i18n';
   import { apiUrl, resolveAssetUrl, iconUrl } from '../lib/platform.js';
@@ -41,7 +42,7 @@
       <div style="text-align:center;padding:8px 0;display:flex;flex-direction:column;align-items:center;gap:12px">
         <span class="material-symbols-rounded" style="font-size:48px;color:var(--accent)">mark_email_read</span>
         <p style="color:var(--text-2);font-size:14px;line-height:1.5">
-          {@html $_('forgot_password.sent', { values: { email } })}
+          {@html $_('forgot_password.sent', { values: { email: escapeHtml(email) } })}
         </p>
         <button class="btn btn-secondary w-full" on:click={() => push('/login')}>{$_('forgot_password.back_to_signin')}</button>
       </div>

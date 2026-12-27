@@ -1,4 +1,5 @@
 <script>
+  import { escapeHtml } from '../lib/escape-html.js';
   import { onMount } from 'svelte';
   import { push, querystring } from 'svelte-spa-router';
   import { _ } from 'svelte-i18n';
@@ -111,7 +112,7 @@
     {:else}
       {#if prefillEmail}
         <p class="text-3" style="font-size:14px;text-align:center">
-          {@html $_('accept_invite.intro_with_email', { values: { email: prefillEmail } })}
+          {@html $_('accept_invite.intro_with_email', { values: { email: escapeHtml(prefillEmail) } })}
         </p>
       {:else}
         <p class="text-3" style="font-size:14px;text-align:center">
