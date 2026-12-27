@@ -37,7 +37,8 @@
     "stopped_thinking": "Modellen visade sitt resonemang men gav inget svar. Försök igen eller sänk nivån på modellens resonemang.",
     "stopped_empty": "Modellen skickade ett tomt svar. Det som Trace redan har gjort i det här steget finns kvar. Kontrollera det innan du frågar igen.",
     "out_of_rounds": "Det krävdes fler steg än vad som ryms i ett svar, så du fick inget svar. Fråga om mindre åt gången, till exempel en kortare period.",
-    "stuck_on_tool": "Trace bad om samma uppgifter flera gånger utan att få svar och avbröt därför försöket. Prova att formulera om frågan."
+    "stuck_on_tool": "Trace bad om samma uppgifter flera gånger utan att få svar och avbröt därför försöket. Prova att formulera om frågan.",
+    "stopped_refused": "AI-leverantörens säkerhetskontroll stoppade detta svar, så det användes inte. Prova att formulera om det, eller välj en annan modell."
   },
   "nav": {
     "diary": "Dagbok",
@@ -2517,7 +2518,9 @@
       "server_error_prefix": "Serverfel {status}",
       "all_data_cleared": "Alla data har rensats",
       "all_settings_cleared": "Alla inställningar har rensats",
-      "clear_failed_prefix": "Rensningen misslyckades: {error}"
+      "clear_failed_prefix": "Rensningen misslyckades: {error}",
+      "not_a_backup": "Detta är inte en NutriTrace-säkerhetskopia. Ingenting ändrades.",
+      "newer_backup": "Denna säkerhetskopia skapades av en nyare version av NutriTrace. Uppdatera appen och återställ den sedan."
     },
     "confirm": {
       "restore_local": "Återställ ”{name}”? Befintliga data slås ihop med de återställda uppgifterna och raderas inte.",
@@ -2577,12 +2580,14 @@
       "empty_local": "Inga säkerhetskopior ännu. Tryck på Skapa säkerhetskopia för att komma igång.",
       "min_ago": "för {n} min sedan",
       "hr_ago": "för {n} tim sedan",
-      "days_ago": "för {n} d sedan"
+      "days_ago": "för {n} d sedan",
+      "desc_local_keys": "API-nycklar och lösenord tas inte med, eftersom andra appar kan läsa den mappen. Ange dem på nytt på en ny telefon."
     },
     "danger": {
       "clear_data": "Rensa alla data",
       "clear_settings": "Rensa alla inställningar",
-      "clear_settings_desc": "Återställer alla inställningar, inloggningsuppgifter och API-nycklar till standardvärdena. Livsmedel och dagboksuppgifter behålls."
+      "clear_settings_desc": "Återställer alla inställningar, inloggningsuppgifter och API-nycklar till standardvärdena. Livsmedel och dagboksuppgifter behålls.",
+      "clear_data_what": "Tar permanent bort allt du har loggat och sparat: dagbok, kroppsstatistik, livsmedel, måltider, recept, aktiviteter, fastor, hälsodata, träningspass och Trace-chatten. Inställningar, mål och coachning behålls."
     },
     "dialogs": {
       "clear_data_title": "Rensa alla data",
@@ -2598,7 +2603,8 @@
       "delete_backup_title": "Ta bort säkerhetskopian?",
       "delete_backup_msg": "Den här säkerhetskopian tas bort permanent från servern.",
       "delete_backup_confirm": "Ta bort",
-      "cancel": "Avbryt"
+      "cancel": "Avbryt",
+      "clear_data_ask": "Detta kommer permanent att radera allt du har loggat och sparat: dagbok, kroppsstatistik, mat, måltider, recept, aktiviteter, fastor, hälsodata, träningspass och Trace-chatten. Inställningar, mål och coachning finns kvar. Detta går inte att ångra."
     }
   },
   "settings_notifications": {
