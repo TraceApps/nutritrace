@@ -163,7 +163,8 @@ const DB = (() => {
       const s = {};
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k && k.startsWith(prefix)) {
+        // Without an account the prefix is `wl_`, which every other account's key starts with too.
+        if (k && k.startsWith(prefix) && !(prefix === 'wl_' && /^wl_u\d+(@[^_]*)?_/.test(k))) {
           const bare = k.slice(prefix.length);
           try { s[bare] = JSON.parse(localStorage.getItem(k)); }
           catch(e) { s[bare] = localStorage.getItem(k); }

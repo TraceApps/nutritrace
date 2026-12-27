@@ -20,6 +20,7 @@
   import { foodCategories, catName as _catName, bulkSet, customNutriments, mealNames } from '../../stores/settings.js';
   import { storedCategories } from '../../lib/categories.js';
   import { phoneFileAddress } from '../../lib/image-address.js';
+  import { backupSettings } from '../../lib/backup-settings.js';
 
   const isNativeLocal = isNative && !getServerUrl();
 
@@ -36,8 +37,8 @@
     showSuccess(`Saved to Downloads/${filename}`);
   }
 
-  function _downloadBlob(blob, filename) {
-    if (isNative) { _nativeDownload(blob, filename); return; }
+  async function _downloadBlob(blob, filename) {
+    if (isNative) return _nativeDownload(blob, filename);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url; a.download = filename;
@@ -55,12 +56,13 @@
         NtApi.getRecipes(),
         NtApi.getAllDiary(),
       ]);
-      let activity = [];
-      try { activity = await NtApi.getActivityRange('1900-01-01', '2999-12-31') || []; } catch {}
-      let fasts = [];
-      try { fasts = await NtApi.get('/api/fasts?limit=10000') || []; } catch {}
+      // An older server without these has none; any other failure stops the
+      // export instead of leaving them out of it.
+      const optional = p => p.then(r => r || []).catch(e => { if (e?.status === 404 || e?.message === 'API error 404') return []; throw e; });
+      const activity = await optional(NtApi.getActivityRange('1900-01-01', '2999-12-31'));
+      const fasts = await optional(NtApi.get('/api/fasts?limit=100000'));
 
-      const settings = DB.getAllSettings() || {};
+      const settings = backupSettings(DB.getAllSettings());
       const { APP_VERSION } = await import('../../lib/version.js').catch(() => ({ APP_VERSION: 'unknown' }));
       const _manifest = {
         format: 'nutritrace-portable-export',
@@ -69,7 +71,7 @@
         exported_at: new Date().toISOString(),
         source: isNative ? (getServerUrl() ? 'native-server' : 'native-local') : 'web',
         includes_images: false,
-        scope: 'foods, meals, recipes, diary (with notes), activity, fasts, settings. Excluded by design: wellness metrics + Trace-computed scores, workouts, AI chat history, food/meal sharing grants, federation API tokens, and OAuth wearable tokens. Use Local Full Backup (.zip) for those.',
+        scope: 'foods, meals, recipes, diary (with notes), activity, fasts, settings. Excluded by design: API keys and passwords, wellness metrics + Trace-computed scores, workouts, AI chat history, food/meal sharing grants, federation API tokens, and OAuth wearable tokens. Use Local Full Backup (.zip) for those.',
         note: 'For a comprehensive backup with embedded image files, use Local Full Backup (.zip).',
         counts: {
           foods:     foodList?.length || 0,
@@ -87,7 +89,7 @@
         exportedAt: _manifest.exported_at,
       };
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      _downloadBlob(blob, `nutritrace-backup-${new Date().toISOString().slice(0,10)}.json`);
+      await _downloadBlob(blob, `nutritrace-backup-${new Date().toISOString().slice(0,10)}.json`);
       showSuccess($_('settings_import_export.toast.backup_exported'));
     } catch(e) { showError($_('settings_import_export.toast.export_failed_prefix', { values: { error: e.message } })); }
   }
@@ -99,7 +101,12 @@
       const file = e.target.files[0]; if (!file) return;
       try {
         const text = await file.text();
-        const data = JSON.parse(text);
+        let data = null;
+        try { data = JSON.parse(text); } catch { /* below */ }
+        if (!['foodList', 'meals', 'recipes', 'diary'].some(k => Array.isArray(data?.[k]))) {
+          showError($_('settings_backup.toast.not_a_backup'));
+          return;
+        }
         async function migrateImg(item) {
           // An export made in Use Locally names this phone's pictures as shown.
           if (isNativeLocal) item = { ...item, imgUrl: phoneFileAddress(item.imgUrl), ...(Array.isArray(item.items) ? { items: item.items.map(i => (i?.imgUrl ? { ...i, imgUrl: phoneFileAddress(i.imgUrl) } : i)) } : {}) };
@@ -119,18 +126,11 @@
         ]);
 
         if (isNativeLocal) {
-          const dbm = await import('../../lib/db-native.js');
-          for (const food of (foodList || [])) await dbm.dbCreateFood(food).catch(() => {});
-          for (const meal of (meals || [])) await dbm.dbCreateMeal(meal).catch(() => {});
-          for (const meal of (recipes || [])) await dbm.dbCreateMeal({ ...meal, is_recipe: 1 }).catch(() => {});
-          for (const entry of (data.diary || [])) {
-            if (entry.date) await dbm.dbSaveDiaryDate(entry.date, entry).catch(() => {});
-          }
-          for (const a of (data.activity || [])) await dbm.dbCreateActivity(a).catch(() => {});
-          // Fasts too, as on a server (they were left out here).
-          for (const f of (data.fasts || [])) await dbm.dbRestoreFast(f).catch(() => {});
+          const { restoreRows, rowsFromExport } = await import('../../lib/restore-local.js');
+          await restoreRows(rowsFromExport({ ...data, foodList, meals, recipes }));
         } else {
-          await NtApi.post('/api/data/import', { ...data, foodList, meals, recipes });
+          const { settings: _settings, ...rest } = data;
+          await NtApi.post('/api/data/import', { ...rest, foodList, meals, recipes });
         }
 
         if (data.settings && typeof data.settings === 'object') {
@@ -138,7 +138,7 @@
           // server for USER_PREFS keys. A plain DB.setSetting() loop stops at
           // localStorage, so the next 30s server pull would rehydrate the old
           // pre-import values on PWA and silently blow away the imported ones.
-          await bulkSet(data.settings);
+          await bulkSet(backupSettings(data.settings));
         }
 
         // Every category a food, meal or recipe has, not only the first (#332).
@@ -183,7 +183,7 @@
     try {
       if (isNativeLocal) {
         const dbm = await import('../../lib/db-native.js');
-        for (const f of foods) await dbm.dbCreateFood(f).catch(() => {});
+        for (const f of foods) await dbm.dbCreateFood(f);
       } else {
         await NtApi.post('/api/data/import', { foodList: foods });
         // Native server mode: foods now live on the server but won't appear
@@ -220,11 +220,11 @@
       diary.forEach(day => {
         (day.items || []).forEach(item => {
           const n = Nutrition.calculate(item);
-          csv += `${day.date},${item.meal||0},"${item.name||''}",${item.portion||100},${item.unit||'g'},${Math.round(n.calories||0)},${(n.fat||0).toFixed(1)},${(n.carbohydrates||0).toFixed(1)},${(n.proteins||0).toFixed(1)}\n`;
+          csv += `${day.date},${item.meal||0},"${String(item.name||'').replace(/"/g, '""')}",${item.portion||100},${item.unit||'g'},${Math.round(n.calories||0)},${(n.fat||0).toFixed(1)},${(n.carbohydrates||0).toFixed(1)},${(n.proteins||0).toFixed(1)}\n`;
         });
       });
       const blob = new Blob([csv], { type: 'text/csv' });
-      _downloadBlob(blob, `nutritrace-diary-${new Date().toISOString().slice(0,10)}.csv`);
+      await _downloadBlob(blob, `nutritrace-diary-${new Date().toISOString().slice(0,10)}.csv`);
       showSuccess($_('settings_import_export.toast.csv_exported'));
     } catch(e) { showError($_('settings_import_export.toast.export_failed_prefix', { values: { error: e.message } })); }
   }
@@ -282,7 +282,7 @@
       });
       const csv = lines.join('\n') + '\n';
       const blob = new Blob([csv], { type: 'text/csv' });
-      _downloadBlob(blob, `nutritrace-diary-full-${new Date().toISOString().slice(0,10)}.csv`);
+      await _downloadBlob(blob, `nutritrace-diary-full-${new Date().toISOString().slice(0,10)}.csv`);
       showSuccess($_('settings_import_export.toast.csv_exported'));
     } catch(e) { showError($_('settings_import_export.toast.export_failed_prefix', { values: { error: e.message } })); }
   }
@@ -312,7 +312,7 @@
         ].join(',') + '\n';
       });
       const blob = new Blob([csv], { type: 'text/csv' });
-      _downloadBlob(blob, `nutritrace-activity-${new Date().toISOString().slice(0,10)}.csv`);
+      await _downloadBlob(blob, `nutritrace-activity-${new Date().toISOString().slice(0,10)}.csv`);
       showSuccess($_('settings_import_export.toast.activity_csv_exported'));
     } catch(e) { showError($_('settings_import_export.toast.export_failed_prefix', { values: { error: e.message } })); }
   }

@@ -2512,6 +2512,8 @@
       "share_failed_prefix": "Share failed: {error}",
       "share_saved_at": "Saved at: {uri}",
       "full_backup_created": "Full backup created",
+      "not_a_backup": "This is not a NutriTrace backup file. Nothing was changed.",
+      "newer_backup": "This backup was made by a newer version of NutriTrace. Update the app, then restore it.",
       "cant_load_backups": "Couldn't load backups ({status})",
       "upload_too_large": "Upload failed: file exceeds the maximum size allowed by your server or reverse proxy. If accessing remotely, try uploading from your local network.",
       "server_error_prefix": "Server error {status}",
@@ -2543,6 +2545,7 @@
     "full_backup": {
       "desc_server": "A complete snapshot of everything: all user data, diary, foods, meals, recipes, settings, and uploaded images. Saved on the server and available to download or restore at any time.",
       "desc_local": "A complete snapshot of everything: all foods, meals, recipes, diary, wellness data, workouts, settings, AND embedded image files. Saved to your device's Documents folder, ready for phone-to-phone transfer without needing a server.",
+      "desc_local_keys": "API keys and passwords are left out, because other apps can read that folder. Enter them again on a new phone.",
       "auto_backup": "Auto Backup",
       "env_lock_title": "Locked by BACKUP_SCHEDULE / BACKUP_TIME / BACKUP_RETENTION env var",
       "env_lock_pill": "Locked by env",
@@ -2581,13 +2584,13 @@
     },
     "danger": {
       "clear_data": "Clear All Data",
-      "clear_data_desc": "Permanently deletes all diary entries, foods, meals, and body stats. Settings and credentials are kept.",
+      "clear_data_what": "Permanently deletes everything you logged and saved: diary, body stats, foods, meals, recipes, activities, fasts, wellness data, workouts, and the Trace chat. Settings, goals, and coaching are kept.",
       "clear_settings": "Clear All Settings",
       "clear_settings_desc": "Resets all preferences, credentials, and API keys to defaults. Food and diary data are kept."
     },
     "dialogs": {
       "clear_data_title": "Clear All Data",
-      "clear_data_msg": "This will permanently delete all diary entries, foods, meals, and body stats. Settings and credentials are kept. This cannot be undone.",
+      "clear_data_ask": "This will permanently delete everything you logged and saved: diary, body stats, foods, meals, recipes, activities, fasts, wellness data, workouts, and the Trace chat. Settings, goals, and coaching are kept. This cannot be undone.",
       "clear_data_confirm": "Delete All Data",
       "clear_settings_title": "Clear All Settings",
       "clear_settings_msg": "This will reset all preferences, credentials, and API keys to defaults. Food and diary data are kept. This cannot be undone.",

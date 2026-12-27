@@ -2338,6 +2338,21 @@ export async function dbClearUserData() {
   }
 }
 
+// Settings > Clear All Data without a server: everything logged and saved
+// here, all of it or none. Settings and goals stay (user_settings is what
+// the reminders read), and so does what this install is (sync_meta).
+export async function dbClearLocalData() {
+  const db = await getDb();
+  await db.executeSet(['foods', 'meals', 'diary', 'diary_tombstones', 'diary_completion_ops', 'wellness_data', 'workouts', 'activity_log', 'fasts']
+    .map(t => ({ statement: `DELETE FROM ${t}`, values: [] })));
+}
+
+// Settings > Clear All Settings: the phone's own copy, which the reminders
+// read and the next sync would send again.
+export async function dbClearSettings() {
+  await (await getDb()).run(`DELETE FROM user_settings WHERE user_id = ?`, [LOCAL_USER_ID]);
+}
+
 // Connecting to a server after an upload from Settings (lib/migrate.js):
 // rows that went up whole are dropped here (the next pull brings them back
 // with the server's ids); everything else is kept and goes up with the
@@ -2902,7 +2917,7 @@ export async function dbCaptureGoalHistory(effectiveDate, { changedKeys = null, 
 }
 
 /**
- * Every goal day this phone keeps, for a local backup. The rows carry the
+ * Every goal day this phone keeps. The rows carry the
  * same shape the server keeps, plus the fields changed here and not sent yet.
  */
 export async function dbGetGoalHistory() {
@@ -2913,36 +2928,6 @@ export async function dbGetGoalHistory() {
     [LOCAL_USER_ID]
   );
   return _rows(r);
-}
-
-/** Put the goal days of a local backup back, as they were. */
-export async function dbRestoreGoalHistory(rows) {
-  const db = await getDb();
-  let restored = 0;
-  for (const row of Array.isArray(rows) ? rows : []) {
-    if (!isGoalHistoryDate(String(row?.effective_date || ''))) continue;
-    const snapshot = typeof row.snapshot === 'string' ? row.snapshot : JSON.stringify(row.snapshot || {});
-    await db.run(
-      `INSERT INTO goal_history
-         (user_id, effective_date, snapshot, field_times, changed_at, updated_at, source, sync_status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(user_id, effective_date) DO UPDATE SET
-         snapshot=excluded.snapshot,
-         field_times=excluded.field_times,
-         changed_at=excluded.changed_at,
-         updated_at=excluded.updated_at,
-         source=excluded.source,
-         sync_status=excluded.sync_status`,
-      [
-        LOCAL_USER_ID, row.effective_date, snapshot,
-        row.field_times == null ? null : (typeof row.field_times === 'string' ? row.field_times : JSON.stringify(row.field_times)),
-        row.changed_at || _now(), row.updated_at || row.changed_at || _now(),
-        row.source || 'backup', row.sync_status === 'pending' ? 'pending' : 'synced',
-      ]
-    );
-    restored++;
-  }
-  return restored;
 }
 
 // A server before goal history answers a pull without the field. The phone
@@ -3238,35 +3223,6 @@ export async function dbGetFasts(limit = 60) {
     [LOCAL_USER_ID, limit]
   );
   return (r?.values || []).map(_fastRow);
-}
-
-/**
- * A fast from a backup or an export, as it was (start, end, goal, note).
- * dbStartFast refuses while one is running, so restoring newest first lost
- * every fast after a running one. One already here (same start) isn't
- * added twice, and a running one isn't added beside the one running here.
- * Returns true when it was added.
- */
-export async function dbRestoreFast(f) {
-  if (!f || !f.start_at) return false;
-  const db = await getDb();
-  const same = await db.query(`SELECT id, end_at FROM fasts WHERE user_id = ? AND start_at = ? AND deleted_at IS NULL`, [LOCAL_USER_ID, f.start_at]);
-  const here = (same?.values || [])[0];
-  if (here) {
-    // Running here and finished in the backup: it ends as it did there.
-    if (here.end_at || !f.end_at) return false;
-    await dbUpdateFast(here.id, { end_at: f.end_at, ...(f.notes != null ? { notes: String(f.notes).slice(0, 500) } : {}) });
-    return true;
-  }
-  if (!f.end_at && await dbGetActiveFast()) return false;
-  const now = new Date().toISOString();
-  await db.run(
-    `INSERT INTO fasts (user_id, start_at, end_at, goal_hours, notes, created_at, updated_at, sync_status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')`,
-    [LOCAL_USER_ID, f.start_at, f.end_at || null, Number(f.goal_hours) || 16,
-      f.notes != null ? String(f.notes).slice(0, 500) : null, now, now]
-  );
-  return true;
 }
 
 export async function dbStartFast({ goal_hours = 16, start_at = null } = {}) {

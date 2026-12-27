@@ -132,3 +132,37 @@ export function relinkToHere(items, { find, link, keep }) {
     return next;
   });
 }
+
+/** A day's entries: the backup's first, then the ones only here (logged
+ *  since). An entry is the same by its uuid or, where one of the two is from
+ *  before uuids, by what it says; it keeps the uuid it has here. */
+export function mergeEntries(here, backup) {
+  const says = e => JSON.stringify([e?.name, e?.addedAt, e?.meal, e?.portion, e?.unit, e?.quantity, e?.amount, e?.time].map(v => v ?? null));
+  const left = new Set(here);
+  const take = (e, same) => { for (const h of left) if (same(h)) { left.delete(h); return h; } return null; };
+  const byUuid = backup.map(e => (e?.uuid ? take(e, h => h?.uuid === e.uuid) : null));
+  const out = backup.map((e, i) => {
+    const h = byUuid[i] || take(e, x => (!e?.uuid || !x?.uuid) && says(x) === says(e));
+    return h?.uuid && !e?.uuid ? { ...e, uuid: h.uuid } : e;
+  });
+  return [...out, ...left];
+}
+
+/** A day's measurements, each on its own, the backup's before the one here.
+ *  Lengths share one unit tag, so the ones only here are put in the backup's. */
+const LENGTHS = ['neck', 'waist', 'hips', 'chest', 'thighs', 'biceps', 'calves'];
+export function mergeStats(here, backup) {
+  const has = (o, k) => o[k] != null && o[k] !== '';
+  const out = { ...here, ...Object.fromEntries(Object.entries(backup).filter(([k]) => has(backup, k))) };
+  if (has(backup, 'weight') && !backup.weight_unit) delete out.weight_unit;
+  if (LENGTHS.some(k => has(backup, k))) {
+    if (!backup.lengths_unit) delete out.lengths_unit;
+    for (const k of LENGTHS) {
+      if (!has(here, k) || has(backup, k)) continue;
+      const [from, to] = [here.lengths_unit, backup.lengths_unit];
+      out[k] = from && to && from !== to ? Math.round(Number(here[k]) * (to === 'cm' ? 2.54 : 1 / 2.54) * 10) / 10 : here[k];
+    }
+  }
+  for (const k of Object.keys(here)) if (!/_unit$/.test(k) && has(here, k) && !has(out, k)) out[k] = here[k];
+  return out;
+}

@@ -165,6 +165,11 @@
     });
   }
 
+  // Why a file can't be restored, in the app's language.
+  const _restoreError = e => (e?.code === 'NOT_A_BACKUP' ? $_('settings_backup.toast.not_a_backup')
+    : e?.code === 'NEWER_BACKUP' ? $_('settings_backup.toast.newer_backup')
+    : $_('settings_backup.toast.restore_failed_prefix', { values: { error: e?.message || String(e) } }));
+
   async function _runImport(file) {
     localZipBusy = true;
     localZipStatus = $_('settings_backup.progress.reading');
@@ -180,7 +185,7 @@
     } catch (e) {
       console.error('[backup] import failed:', e);
       localZipStatus = '';
-      showError($_('settings_backup.toast.restore_failed_prefix', { values: { error: e.message } }));
+      showError(_restoreError(e));
     } finally {
       localZipBusy = false;
     }
@@ -536,15 +541,12 @@
 
   async function clearAllSettings() {
     try {
-      await fetch(apiUrl('/api/settings'), { method: 'DELETE', ..._fetchOpts() });
-      const { settingPrefix } = await import('../../lib/setting-key.js');
-      const prefix = settingPrefix();
-      const keys = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && k.startsWith(prefix)) keys.push(k);
+      if (!isNativeLocal) {
+        const res = await fetch(apiUrl('/api/settings'), { method: 'DELETE', ..._fetchOpts() });
+        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || $_('settings_backup.toast.server_error_prefix', { values: { status: res.status } }));
       }
-      keys.forEach(k => localStorage.removeItem(k));
+      if (isNative) await (await import('../../lib/db-native.js')).dbClearSettings();
+      for (const key of Object.keys(DB.getAllSettings())) DB.removeSetting(key);
       DB.setSetting('setupComplete', true);
       showSuccess($_('settings_backup.toast.all_settings_cleared'));
       setTimeout(() => location.reload(), 800);
@@ -717,7 +719,7 @@
   <p class="settings-group-sub">On-device backup zip saved to Documents/nutritrace-backups. Manual or scheduled.</p>
   <div class="card settings-card">
     <div style="padding:12px 16px 4px">
-      <p class="setting-desc" style="margin:0 0 12px">{$_('settings_backup.full_backup.desc_local')}</p>
+      <p class="setting-desc" style="margin:0 0 12px">{$_('settings_backup.full_backup.desc_local')} {$_('settings_backup.full_backup.desc_local_keys')}</p>
 
       <!-- Auto Backup (local mode). Runs JS-side while the app is open,
            fires when due, saves to Documents/nutritrace-backups/ with an
@@ -857,7 +859,7 @@
       <span class="material-symbols-rounded si" style="color:var(--danger)">delete_forever</span>
       <div>
         <span class="setting-label" style="color:var(--danger)">{$_('settings_backup.danger.clear_data')}</span>
-        <div class="setting-desc">{$_('settings_backup.danger.clear_data_desc')}</div>
+        <div class="setting-desc">{$_('settings_backup.danger.clear_data_what')}</div>
       </div>
       <span class="material-symbols-rounded" style="font-size:18px;color:var(--danger);flex-shrink:0">chevron_right</span>
     </button>
@@ -876,7 +878,7 @@
 
 <Dialog bind:open={showClearDialog}
   title={$_('settings_backup.dialogs.clear_data_title')}
-  message={$_('settings_backup.dialogs.clear_data_msg')}
+  message={$_('settings_backup.dialogs.clear_data_ask')}
   confirmText={$_('settings_backup.dialogs.clear_data_confirm')}
   cancelText={$_('settings_backup.dialogs.cancel')}
   dangerous

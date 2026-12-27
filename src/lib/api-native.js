@@ -321,17 +321,11 @@ export const NtApiNative = {
     if (path.startsWith('/api/fasts')) return _fastsLocalDelete(path);
     // Handle clear all data locally
     if (path === '/api/data') {
-      const { getDb } = await import('./db-native.js');
-      const db = await getDb();
-      await db.run('DELETE FROM foods WHERE user_id = 1');
-      await db.run('DELETE FROM meals WHERE user_id = 1');
-      await db.run('DELETE FROM diary WHERE user_id = 1');
-      await db.run('DELETE FROM wellness_data WHERE user_id = 1');
-      await db.run('DELETE FROM workouts WHERE user_id = 1');
-      await db.run('DELETE FROM goal_history WHERE user_id = 1');
-      await db.run('DELETE FROM user_settings WHERE user_id = 1');
-      await db.run('DELETE FROM fasts WHERE user_id = 1');
-      await db.run('DELETE FROM sync_meta');
+      const { dbClearLocalData } = await import('./db-native.js');
+      await dbClearLocalData();
+      const { clearPhonePictures } = await import('./phone-pictures.js');
+      const { DB } = await import('./db.js');
+      await clearPhonePictures([DB.getSetting('localUserAvatar', '')]);
       return { ok: true };
     }
     console.warn(`[NtApiNative] DELETE ${path} — not available in local mode`);

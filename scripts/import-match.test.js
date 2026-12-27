@@ -7,6 +7,8 @@
  *   number here.
  * - An item deleted from a day since the export came back, and the next save
  *   of that day took it away again.
+ * - What was logged in a day since the export was gone, though the row says
+ *   importing doesn't erase what is here.
  */
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
@@ -149,4 +151,24 @@ test('a food brought in from a list that is here already leaves the one here as 
   await api('POST', '/api/data/import', { foodList: [{ name: 'Kefir', nutrition: { calories: 50 }, portion: 100, unit: 'g' }] });
   const { foodList } = await exported();
   assert.deepEqual(foodList.map(f => [f.name, f.notes]), [['Kefir', 'Mine']]);
+});
+
+test('a day keeps what was logged in it since the export', async () => {
+  wipe();
+  const at = '2026-10-03T08:00:00.000Z';
+  const old = { date: '2026-10-03', notes: '', water: [{ amount: 250 }, { amount: 250 }], bodyStats: { weight: 80, weight_unit: 'kg' },
+    items: [{ meal: 0, name: 'Toast', portion: 40, unit: 'g', quantity: 1, addedAt: at }] };
+  // From before entries had ids: imported twice, each is there once.
+  await api('POST', '/api/data/import', { diary: [old] });
+  await api('POST', '/api/data/import', { diary: [old] });
+  const read = () => api('GET', '/api/diary/2026-10-03');
+  let day = await read();
+  assert.deepEqual([names(day.items), day.water.length], [['Toast'], 2]);
+  const data = await exported();
+  await api('PUT', '/api/diary/2026-10-03', { items: [...day.items.map(i => ({ ...i, name: 'Toast, changed', updatedAt: new Date().toISOString() })), { uuid: 'new', meal: 1, name: 'Soup', portion: 1, unit: 'g', quantity: 1 }],
+    water: [], notes: 'Felt good', body_stats: { waist: 80, lengths_unit: 'cm' } });
+  await api('POST', '/api/data/import', data);
+  day = await read();
+  assert.deepEqual(names(day.items), ['Soup', 'Toast'], 'the entry as exported, and the one logged since');
+  assert.deepEqual([day.notes, day.body_stats.weight, day.body_stats.waist, day.water.length], ['Felt good', 80, 80, 2]);
 });

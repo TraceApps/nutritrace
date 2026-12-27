@@ -5,7 +5,7 @@ import { requireAuth, userMgmtActive } from '../middleware/auth.js';
 import { ensureUuids } from '../lib/diary-merge.js';
 import { categoriesFromSave } from '../lib/categories.js';
 import { itemFoodMatches } from '../lib/diary-helpers.js';
-import { matchRows, sourceFinder, relinkToHere } from '../lib/import-match.js';
+import { matchRows, sourceFinder, relinkToHere, mergeEntries, mergeStats } from '../lib/import-match.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -101,7 +101,7 @@ router.post('/import', wrap((req, res) => {
   // the marks), so importing a day doesn't take them away.
   // With user management off a day has no account, and SQLite's unique
   // (date, user_id) never matches two NULLs: INSERT OR REPLACE added a
-  // second row for a date already here. The day here is replaced instead,
+  // second row for a date already here. The day here is written instead,
   // the row the app reads and saves (routes/diary.js), as the account's is.
   // Its field times stay: the trigger stamps the measurements that changed
   // (db.js fs_diary_stats), so an older phone edit doesn't win over them.
@@ -113,7 +113,7 @@ router.post('/import', wrap((req, res) => {
       WHERE id=?`
   );
   const prevDay = db.prepare(
-    `SELECT completed_at, completed_meals, completion_marked_at, meal_marks_at FROM diary WHERE date = ? AND user_id IS ? AND deleted_at IS NULL`
+    `SELECT items, water, body_stats, notes, notes_updated_at, completed_at, completed_meals, completion_marked_at, meal_marks_at FROM diary WHERE date = ? AND user_id IS ? AND deleted_at IS NULL`
   );
   const _slots = v => {
     let a = v;
@@ -144,6 +144,8 @@ router.post('/import', wrap((req, res) => {
 
   const dropTombstone = db.prepare(`DELETE FROM diary_tombstones WHERE user_id IS ? AND date = ? AND uuid = ?`);
   const _items = v => { const a = typeof v === 'string' ? (() => { try { return JSON.parse(v); } catch { return []; } })() : v; return Array.isArray(a) ? a : []; };
+
+  const _object = v => { const o = typeof v === 'string' ? (() => { try { return JSON.parse(v); } catch { return {}; } })() : v; return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; };
 
   const run = db.transaction(() => {
     // A deleted copy from the same source still holds its place in the
@@ -234,11 +236,22 @@ router.post('/import', wrap((req, res) => {
     for (const e of diary) {
       if (!e.date) continue;
       const prev = prevDay.get(e.date, u ?? null);
-      const items = ensureUuids(relink(_items(e.items))), water = ensureUuids(_items(e.water));
+      let items = relink(_items(e.items)), water = _items(e.water);
+      let stats = _object(e.bodyStats || e.body_stats);
+      let notes = (typeof e.notes === 'string' && e.notes.trim()) ? e.notes : null, notesAt = e.notes_updated_at;
+      // What was logged here since the export stays (Import JSON Backup says so).
+      if (prev) {
+        items = mergeEntries(_items(prev.items), items);
+        water = mergeEntries(_items(prev.water), water);
+        stats = mergeStats(_object(prev.body_stats), stats);
+        if (!notes) { notes = prev.notes || null; notesAt = prev.notes_updated_at; }
+      }
+      // #239: exports from before per-item uuids carry none; give them one
+      // on the way in, or the app's first save of each day doubles it.
+      [items, water] = [ensureUuids(items), ensureUuids(water)];
       // Deleted from the day since the export: back now, and the next save of
       // the day must not take it away again.
       for (const it of [...items, ...water]) if (it?.uuid) dropTombstone.run(u ?? null, e.date, it.uuid);
-      const notes = (typeof e.notes === 'string' && e.notes.trim()) ? e.notes : null;
       // The marks go as one: the export's when it has them (even "not
       // closed"), the day's own when it's from before the marks.
       const hasMarks = ['completed_at', 'completed_meals', 'completion_marked_at', 'meal_marks_at'].some(k => k in e);
@@ -246,14 +259,12 @@ router.post('/import', wrap((req, res) => {
       const solo = u == null ? soloDay.get(e.date) : null;
       (solo ? (...v) => replaceSoloDay.run(...v.slice(2), solo.id) : (...v) => insDiary.run(...v))(
         u, e.date,
-        // #239: exports from before per-item uuids carry none; give them one
-        // on the way in, or the app's first save of each day doubles it.
         JSON.stringify(items),
-        JSON.stringify(e.bodyStats || e.body_stats || {}),
+        JSON.stringify(stats),
         JSON.stringify(water),
         notes,
         // A note without its time counts from now (the insert trigger).
-        notes ? _text(e.notes_updated_at) : null,
+        notes ? _text(notesAt) : null,
         _text(marks.completed_at),
         _slots(marks.completed_meals),
         _text(marks.completion_marked_at),

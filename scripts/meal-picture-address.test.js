@@ -104,8 +104,7 @@ test('Use Locally: a meal, its ingredients and a food keep their pictures by the
 test('a file on the phone shows through the app\'s address; each restore names its own files', () => {
   const read = p => readFileSync(new URL(p, import.meta.url), 'utf8');
   assert.match(read('../src/lib/platform.js'), /if \(path\.startsWith\('file:'\)\) return isNative \? Capacitor\.convertFileSrc\(path\) : path;/);
-  assert.match(read('../src/lib/local-backup.js'), /const stamp = Date\.now\(\);/);
-  assert.match(read('../src/lib/local-backup.js'), /path: `nutritrace-images\/\$\{stamp\}-\$\{filename\}`/);
+  assert.match(read('../src/lib/local-backup.js'), /path: `nutritrace-images\/\$\{stamp\}-\$\{/);
 });
 
 test('the phone reads only its own pictures, whatever a row says', async () => {

@@ -53,3 +53,18 @@ export async function pictureToSend(url) {
  * only a name with its own time counts.
  */
 export const surelyThisPhones = url => isPhonePicture(url) && /\/(?:uploads\/img_|nutritrace-images\/)\d{13}[_-][^/]*$/.test(url);
+
+/** Clear All Data in Use Locally: the photos go with the foods and meals
+ *  they were of. `keep`: addresses that stay (the profile photo). */
+export async function clearPhonePictures(keep = []) {
+  const kept = new Set(keep.map(u => String(phoneFileAddress(u) || '').split('/').slice(-2).join('/')));
+  const { Filesystem, Directory } = await import('@capacitor/filesystem');
+  for (const dir of ['uploads', 'nutritrace-images']) {
+    // No folder: no pictures yet.
+    const { files } = await Filesystem.readdir({ path: dir, directory: Directory.Data }).catch(() => ({ files: [] }));
+    for (const f of files || []) {
+      const path = `${dir}/${typeof f === 'string' ? f : f.name}`;
+      if (!kept.has(path)) await Filesystem.deleteFile({ path, directory: Directory.Data });
+    }
+  }
+}

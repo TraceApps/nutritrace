@@ -117,17 +117,9 @@ test('a full backup keeps an email changed and not yet confirmed', async () => {
   assert.match(src, /try \{ insEmailChange\.run\(\{ email: null, previous_email: null, \.\.\.c, changed_at: c\.changed_at \?\? Date\.now\(\) \}\); \} catch/);
 });
 
-test('the Android app restores and imports fasts as they were, and keeps per-meal marks', () => {
-  const native = read('src/lib/db-native.js');
-  const fn = native.slice(native.indexOf('export async function dbRestoreFast('), native.indexOf('export async function dbStartFast('));
-  assert.match(fn, /SELECT id, end_at FROM fasts WHERE user_id = \? AND start_at = \?/, 'the same fast is not added twice');
-  assert.match(fn, /if \(here\.end_at \|\| !f\.end_at\) return false;\s*await dbUpdateFast\(here\.id, \{ end_at: f\.end_at/, 'one running here and finished in the backup ends');
-  assert.match(fn, /if \(!f\.end_at && await dbGetActiveFast\(\)\) return false;/, 'a running one only when none runs here');
-  assert.match(fn, /INSERT INTO fasts \(user_id, start_at, end_at, goal_hours, notes/, 'finished ones go in whole');
-  assert.doesNotMatch(read('src/lib/local-backup.js'), /dbStartFast/, 'restore no longer starts them one by one');
-  assert.match(read('src/lib/local-backup.js'), /await dbRestoreFast\(f\)/);
-  assert.match(read('src/components/settings/SettingsImportExport.svelte'), /for \(const f of \(data\.fasts \|\| \[\]\)\) await dbm\.dbRestoreFast\(f\)/);
-  assert.match(native, /typeof data\.completed_meals === 'string' \? _parseSlotArrayLocal\(data\.completed_meals\)/);
+// Its fasts, finished and running, and imports: scripts/local-backup.test.js.
+test('the Android app keeps per-meal marks', () => {
+  assert.match(read('src/lib/db-native.js'), /typeof data\.completed_meals === 'string' \? _parseSlotArrayLocal\(data\.completed_meals\)/);
 });
 
 test('after Clear All Data, an import brings back foods and recipes from CookTrace', async () => {
