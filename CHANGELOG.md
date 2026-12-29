@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **The build tools get a patched tar and minimatch.** The Capacitor CLI 8.7.2 brings tar 8.2.3, and the offline cache builder uses a patched minimatch. Neither is part of the Docker image or the app, which come out the same. `npm audit` reports 0 vulnerabilities for the app and the server.
+
 ---
 
 ## [1.5.0-dev11] - 2026-12-27 (pre-release)
