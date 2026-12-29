@@ -29,6 +29,8 @@ No accounts, no telemetry, no cloud sync unless you opt in.</p>
 
 ---
 
+**[Try the demo](https://traceapps.github.io/nutritrace/).** Runs in your browser with a month of sample meals. Coaching, Trace, wellness devices, sync and server settings aren't included.
+
 **Jump to:** [What it is](#what-nutritrace-is) · [Features](#features) · [Install](#install) · [Env vars](#env-vars) · [Docs](https://traceapps.github.io/docs/nutritrace/)
 
 ---
@@ -60,7 +62,7 @@ NutriTrace runs as a single Docker container on your own hardware, with a PWA fo
 - **Activity + Intermittent Fasting.** Manual workouts + IF widget with presets and streaks. [Full guide](https://traceapps.github.io/docs/nutritrace/activity-if/).
 - **Open Food Facts.** Cloud + local Parquet mirror for air-gap. [Full guide](https://traceapps.github.io/docs/nutritrace/off/).
 - **USDA + Mealie.** Free API key USDA lookups + Mealie recipe import. [Full guide](https://traceapps.github.io/docs/nutritrace/usda-mealie/).
-- **Trace AI.** Reads your diary, meals, wellness, fasting streaks, and Adaptive TDEE state; can log a food, propose one from a photo (you confirm), or add an activity entry, all conversationally. 16 tools total. Smart Log voice/text, propose_food photo flow. [Full guide](https://traceapps.github.io/docs/nutritrace/trace/).
+- **Trace AI.** Reads your diary, meals, wellness, fasting streaks, and Adaptive TDEE state; can log a food, propose one from a photo (you confirm), or add an activity entry, all conversationally. 18 tools, plus 6 for coaching. Smart Log voice/text, propose_food photo flow. [Full guide](https://traceapps.github.io/docs/nutritrace/trace/).
 - **Federation API.** `/api/v1/*` scoped Bearer tokens for CT + LT + external clients. [Full guide](https://traceapps.github.io/docs/nutritrace/federation-api/).
 - **Model Context Protocol (MCP).** Expose your diary, goals, foods, steps and body composition to external AI agents (Claude Desktop, Cursor, Codex) via the standard MCP Streamable HTTP transport. 28 tools: 14 read tools (among them a search of Open Food Facts and USDA, and your goals on any past day), plus logging tools behind `MCP_WRITE_ENABLED=1` and the `mcp:write` scope (among them logging an Open Food Facts or USDA product, saved to your foods once, and up to 100 entries in one call), and tools that edit or delete diary entries and create, change or delete foods, meals and recipes behind `MCP_DESTROY_ENABLED=1`, the `mcp:destroy` scope and a confirm on every call. Off by default; opt in with `MCP_ENABLED=1`. [Full guide](https://traceapps.github.io/docs/nutritrace/mcp/).
 - **Migrations.** MyFitnessPal (with nomad64 scraper), Lose It, Cronometer, Waistline. [Full guide](https://traceapps.github.io/docs/nutritrace/migrate-mfp/).
@@ -148,6 +150,7 @@ Pre-release testers can grab the rolling `dev-latest` APK; occasional milestone 
 | `TWO_STEP_KEY` | No | a generated `two-step.key` next to the database | Key that locks two-step sign-in secrets. Leave it unset unless you keep secrets outside the data folder. |
 | `OIDC_APP_LINK_TOKEN` | No | on | `off` refuses single sign-on from older Android builds that take their sign-in in the deep link. On by default. See [DEPLOY.md](DEPLOY.md#sessions). |
 | `OFF_LOCAL_DB` | No |  | Path to an Open Food Facts Parquet snapshot (or legacy DuckDB file) for an air-gap mirror. |
+| `OFF_LOCAL_COUNTRIES` | No |  | Keep only these countries' products in the local mirror, such as `United States`. |
 | `USDA_API_KEY` | No |  | Optional server-side USDA FoodData Central key (users can also enter their own in Settings). |
 | `MEALIE_URL` | No |  | Base URL of a Mealie instance for recipe import. |
 | `MEALIE_API_KEY` | No |  | Mealie API key. |
