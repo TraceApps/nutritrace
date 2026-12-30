@@ -128,11 +128,15 @@ services:
 | `TRACE_REQUEST_BODIES` | No | unset | Set to `1` with `LOG_LEVEL=trace` to log redacted request bodies temporarily. |
 | `TRACE_REQUEST_PATHS` | No | `/api/diary,/api/sync/push` | Comma-separated body-trace path prefixes; `*` traces all and `none` traces no request bodies. |
 | `TRACE_BODY_MAX_BYTES` | No | `32768` | Maximum serialized bytes emitted for one traced request body. |
-| `RECOVERY_TOKEN` | No | — | Lockout-recovery token. Required to use the "Disable user management" recovery option on the login page. Without this, the recovery endpoint is disabled for safety. |
+| `RECOVERY_TOKEN` | No | (none) | Lockout-recovery token for Locked Out? on the login page. It can reset two-step sign-in for one account (the token must be 16 characters or more for this) or disable user management. Without it, both are off. |
+| `TWO_STEP_KEY` | No | generated | Key that locks two-step sign-in secrets, kept apart from `JWT_SECRET`. Unset, NutriTrace makes `two-step.key` next to the database (the `/data/db` volume) the first time someone sets up two-step sign-in, and keeps it across restarts. Set it (or `TWO_STEP_KEY_FILE`, 32 characters or more) only to keep it outside the data folder. If it changes or is lost, codes from authenticator apps stop working until reset: recovery codes still sign in. See [Two-step sign-in](#two-step-sign-in). |
+| `OIDC_APP_LINK_TOKEN` | No | on | `off` refuses single sign-on from Android builds that take their sign-in in the deep link (from before the one-time code). See [Sessions](#sessions). |
 | `MAX_SESSION_HOURS` | No | `8760` (1 year) | Cap on JWT + cookie lifetime. The per-user setting in app_config can be lower than this but cannot exceed it. |
-| `PUBLIC_URL` | No | unset | The full address people open the app at, subpath included (e.g. `https://nutrition.example.com` or `https://example.com/nt`). Links in password reset, invite and sharing emails use it. Unset, they use an address an admin has opened the app at; until an admin has opened it once, only an admin's own request sends an email. Never taken from request headers. |
-| `INSECURE_COOKIES` | No | `0` | Set `1` only for non-HTTPS deployments. Default uses `secure: true` cookies (HTTPS-only). |
+| `PUBLIC_URL` | No | unset | The full address people open the app at, subpath included (e.g. `https://nutrition.example.com` or `https://example.com/nt`). Links in password reset, invite and sharing emails use it. Unset, they use an address an admin has opened the app at; until an admin has opened it once, only an admin's own request sends an email. Never taken from request headers. The server also takes it as the app's own address when it refuses changes sent from other sites' pages: set it if your reverse proxy passes neither the public `Host` nor `X-Forwarded-Host`; otherwise changes from a browser are refused (403, `cross_site`) over plain http, and over https from older browsers without `Sec-Fetch-Site` (such as Safari before 16.4). |
+| `INSECURE_COOKIES` | No | `0` | Set `1` to send the sign-in cookie over plain HTTP too. The cookie is HTTPS-only by default, so at a plain `http://` address other than `localhost` (a LAN IP, an Unraid WebUI link) the browser drops it and signing in loops back to the sign-in page; the sign-in and setup screens say so. Use `1` only on a trusted LAN, and leave it `0` behind HTTPS. See [Plain-HTTP LAN](https://traceapps.github.io/docs/getting-started/lan-http/). |
 | `BACKUPS_PATH` | No | Inside uploads dir | Where full ZIP backups are stored |
+| `TZ` | No | `UTC` | The server's time zone, such as `America/New_York` (needs no tzdata). Names backups and runs a backup schedule that has no time zone of its own, `BACKUP_TIME` included. A schedule set in Settings > Backup keeps the time zone of the browser that set it. Set it in the container's environment and restart. |
+| `DEFAULT_LANGUAGE` / `DEFAULT_DATE_FORMAT` / `DEFAULT_TIME_FORMAT` / `DEFAULT_ENERGY_UNIT` / `DEFAULT_OFF_SEARCH_LANGUAGE` / `DEFAULT_OFF_SEARCH_COUNTRY` | No | each device's language and region | What everyone who hasn't chosen their own starts with. Each one set locks it in Settings > Users > Defaults for Everyone. Values as `.env.example` lists them. |
 | `SMTP_HOST` | No | — | SMTP server hostname |
 | `SMTP_PORT` | No | `587` | SMTP port |
 | `SMTP_SECURE` | No | `false` | `true` for TLS (port 465), `false` for STARTTLS |
@@ -141,20 +145,51 @@ services:
 | `SMTP_FROM` | No | — | From address, e.g. `"NutriTrace" <noreply@example.com>` |
 | `AI_PROVIDER` | No | — | `claude` \| `openai` \| `gemini` \| `oai-compat`. If set, AI calls are proxied server-side and the provider/model/key fields are locked in Settings for all users. |
 | `AI_API_KEY` | No | — | API key for the chosen provider. Server-only, never reaches the browser. Optional when `AI_PROVIDER=oai-compat`. |
-| `AI_MODEL` | No | provider default | Optional model override (e.g. `claude-haiku-4-5-20251001`, `llama3.1:8b`). Required when `AI_PROVIDER=oai-compat`. |
-| `AI_BASE_URL` | No | — | Required when `AI_PROVIDER=oai-compat`. Base URL of your OpenAI-compatible endpoint, e.g. `http://ollama:11434`. Reached from the server container, not the browser — Docker Compose sidecars on internal networks work. |
+| `AI_MODEL` | No | provider default | Optional model override (e.g. `claude-haiku-5-5`, `llama3.1:8b`). Required when `AI_PROVIDER=oai-compat`. |
+| `AI_BASE_URL` | No | — | Required when `AI_PROVIDER=oai-compat`. Base URL of your OpenAI-compatible endpoint, e.g. `http://ollama:11434`, with or without `/v1` on the end, or the whole `/v1/chat/completions` address. Reached from the server container, not the browser, so Docker Compose sidecars on internal networks work. |
 | `AI_ENABLED` | No | — | If `true`, auto-enables the AI Assistant for all users. |
 | `MCP_ENABLED` | No | `0` | Set to `1` to expose the Model Context Protocol endpoint at `/api/mcp`. Off by default. See [the MCP setup guide](https://traceapps.github.io/docs/nutritrace/mcp/) for Claude Desktop / Cursor / Codex config. |
-| `MCP_WRITE_ENABLED` | No | `0` | Set to `1` to allow MCP write tools (`log_food`, `log_water`, `log_meal`, `log_body_stat`) to be registered. Also requires the calling token to hold `mcp:write`. |
-| `MCP_DESTROY_ENABLED` | No | `0` | Set to `1` to allow MCP destructive tools (`delete_diary_entry`, `edit_diary_entry`, `create_food`). Also requires the token to hold `mcp:destroy` AND every call to include `confirm: true`. |
+| `MCP_WRITE_ENABLED` | No | `0` | Set to `1` to allow MCP write tools (`log_food`, `log_external_food`, `log_water`, `log_meal`, `log_body_stat`, `log_diary_batch`) to be registered. Also requires the calling token to hold `mcp:write`. |
+| `MCP_DESTROY_ENABLED` | No | `0` | Set to `1` to allow MCP destructive tools (`delete_diary_entry`, `edit_diary_entry`, `create_food`, `create_meal`, `update_meal`, `delete_meal`, `update_food`, `delete_food`). Also requires the token to hold `mcp:destroy` AND every call to include `confirm: true`. |
 | `ALLOWED_ORIGINS` | No | — | Comma-separated list of Origins that browser-based MCP clients may use. Server-to-server clients (no Origin header) always pass. Leave empty unless you're specifically using the MCP Inspector in a browser. `*` is refused (DNS-rebinding defense). |
 | `PUBLIC_API_ENABLED` | No | `0` | Set to `1` to expose the general-purpose REST routes for your own scripts and automations: `/api/v1/diary`, `/api/v1/goals`, `/api/v1/meals`, `/api/v1/steps`, `/api/v1/body-composition` and `/api/v1/profile`. Off by default. Reuses the same `mcp:read`/`mcp:write` token scopes as MCP. Does not affect the sister-app federation routes (`/api/v1/me`, `/api/v1/foods`, `/api/v1/workouts`, `/api/v1/activity`, `/api/v1/body-measurements`), which are always on. |
 | `PUBLIC_API_WRITE_ENABLED` | No | `0` | Set to `1` to allow the public API's write routes (logging food, water, a meal, or a body stat). Also requires the calling token to hold `mcp:write`. |
 | `WEBHOOKS_ENABLED` | No | `0` | Set to `1` to let configured outgoing webhooks actually fire. A webhook can be created in Settings before this is set; it just will not deliver until it is. |
 | `ALLOW_PRIVATE_IMAGE_URLS` | No | `0` | Set to `1` to let every account download a food, meal or profile photo given as a link from an address on your own network (private or loopback). Without it only an admin can; on a single-user install with no sign-in, only this variable allows it. Your saved CookTrace or Mealie address always works. Link-local and cloud-metadata addresses stay blocked either way. |
 | `ALLOW_PRIVATE_WEBHOOK_URLS` | No | `0` | Set to `1` to allow a webhook target on a private or loopback address (a same-Docker-network Home Assistant instance, for example). Off by default; public-internet-facing installs should leave this off. |
+| `FRAME_ANCESTORS` | No |  | Addresses allowed to show NutriTrace inside a frame, such as a dashboard (`https://home.example.com`; several separated by spaces or commas). By default only NutriTrace itself may. If you show NutriTrace inside a dashboard (Homarr, Organizr, Home Assistant), it shows blank after this update until you set `FRAME_ANCESTORS` to the dashboard's address, for example `FRAME_ANCESTORS=https://home.example.com`. Origins only; a path is ignored. A proxy that already sets its own frame-ancestors for the dashboard needs `FRAME_ANCESTORS` too. |
 
 > **Note:** SMTP and AI settings can also be configured in **Settings → Email** / **Settings → AI Assistant** (admin only). Environment variables take priority over the UI and lock the corresponding fields when set.
+
+---
+
+## Two-step sign-in
+
+People who sign in with a password can turn on two-step sign-in in Settings > Profile. Their secrets are locked with `two-step.key` in the database folder (or `TWO_STEP_KEY`), never stored in the clear; recovery codes are kept only as hashes. Back up the key file with the database: a backup restored on a server with another key keeps everyone's recovery codes working, but codes from authenticator apps can't be checked until two-step sign-in is reset.
+
+Getting back in, always for one account and never with SQL:
+
+1. **A recovery code**, on the sign-in page (Use a Recovery Code).
+2. **An admin**: Settings > Users, the person's Reset Two-Step Sign-In button. The admin gives their own password (and their own code when they use two-step sign-in), and can't reset their own this way.
+3. **The owner**: Locked Out? on the sign-in page, with `RECOVERY_TOKEN` (16 characters or more) and the username. Or on the server:
+
+   ```bash
+   docker exec -it nutritrace npm run reset-2fa -- <username>
+   ```
+
+   Run it with no username to list the accounts that have two-step sign-in on.
+
+Every reset is logged, and the person is emailed when the server sends email. Single sign-on never links itself by email (Auto-Link) to an account that uses two-step sign-in, or that must set it up; a provider linked to an account before is trusted to do its own two-step sign-in. Linking a provider from Profile asks for the password (and code) first, and finishes only in the browser it started in; an email changed in Profile waits for the same check before single sign-on links by it or a password reset goes to it. Admins can require two-step sign-in for everyone in Settings > Users: anyone who signs in with a password sets it up right after their password. Single sign-on accounts aren't affected.
+
+---
+
+## Sessions
+
+A sign-in lasts until it expires (Settings > Users > Session Duration, up to a year) or until the account signs its sessions out. Changing the password (in Profile, with an emailed reset link, or by an admin), turning two-step sign-in on or off, any reset of it, and **Sign Out Everywhere** in Settings > Profile sign out every browser and phone signed in to the account. The device that made the change stays signed in. The others go to the sign-in page, which says they were signed out, and anything they saved offline waits there and goes up at the next sign-in. Sessions from before this keep working until one of those happens.
+
+API tokens and MCP tokens are separate credentials: none of this signs them out, and each has its own Revoke in Settings > API Tokens. Creating a token asks for the password (and the two-step code when that's on); an account that signs in with single sign-on only must have signed in within the last 15 minutes. A token can expire after 30 days, 90 days or a year, or never; tokens made before this keep working.
+
+The Android app finishes single sign-on with a one-time code that only it can swap for its sign-in. Android builds from before that code get their sign-in in the deep link itself (`nutritrace://oidc-callback`), which another app on the phone could catch. They still sign in, and the server log says so each time; set `OIDC_APP_LINK_TOKEN=off` to refuse them (they're told to update NutriTrace). Off will become the default after the next main release.
 
 ---
 
@@ -163,6 +198,9 @@ services:
 1. **Open the app** — you'll be prompted with a setup wizard on first visit.
 2. **Create your account** — the first account created is automatically admin.
 3. **Single-user mode** — if you never create a second user account, the app runs without authentication (no login required). Add users in Settings → User Management to enable multi-user mode.
+4. **Coaching (optional).** In multi-user mode, an admin can give an account the Coach role in Settings → Users. Coaching uses the server you already run: no extra setup, environment variable or port. Notifications go through each person's ntfy, Gotify or Apprise (Settings → Notifications); the optional email copy uses your SMTP settings. Message photos are kept under `UPLOADS_PATH/coaching` and never served publicly, so keep backing up `UPLOADS_PATH` as usual.
+
+Opening the app from another device at a plain `http://` address (a LAN IP, an Unraid WebUI link)? Signing in only sticks over HTTPS, or with `INSECURE_COOKIES=1` on a trusted LAN; the sign-in and setup screens say so. `http://localhost` on the server itself works in Chrome and Firefox either way. See [Plain-HTTP LAN](https://traceapps.github.io/docs/getting-started/lan-http/).
 
 ---
 
@@ -215,6 +253,8 @@ Self-hosters on air-gapped networks, in strict-egress environments, or just want
    OFF_LOCAL_DB=/data/off-mirror/off.parquet              # in-container path to the file
    # Optional — pin the download URL (defaults to the maintained Hugging Face Parquet dump).
    # OFF_LOCAL_URL=https://huggingface.co/datasets/openfoodfacts/product-database/resolve/main/food.parquet?download=true
+   # Optional: a regional mirror that keeps only these countries' products (names or tags, comma-separated)
+   # OFF_LOCAL_COUNTRIES=United States
    # Optional — full air-gap mode (never call api.openfoodfacts.org)
    # OFF_LOCAL_ONLY=1
    ```
@@ -223,15 +263,30 @@ Self-hosters on air-gapped networks, in strict-egress environments, or just want
 
 3. `docker compose up -d` to recreate the container.
 
-4. **NutriTrace handles the initial download automatically.** On startup, if `OFF_LOCAL_DB` is set and the file is missing, it pulls the full snapshot (~7-8 GB) from `OFF_LOCAL_URL` in the background. Lookups during the initial pull fall through to the public OFF API (or, in air-gap mode, return "not found") until the download completes. Watch the container logs for `[off-local] refresh complete` to confirm readiness, or open Settings → Connected Services → Open Food Facts; the banner shows live download progress.
+4. **NutriTrace handles the initial download automatically.** On startup, if `OFF_LOCAL_DB` is set and the file is missing, it pulls the full snapshot (~7-8 GB) from `OFF_LOCAL_URL` in the background. Lookups during the initial pull fall through to the public OFF API (or, in air-gap mode, fail) until the download completes. Watch the container logs for `[off-local] refresh complete` to confirm readiness, or open Settings > Food Sources > Open Food Facts; the banner shows live download progress.
+
+### Search Country and regional mirrors
+
+Name search on the mirror keeps to each person's **Search Country** (Settings > Food Sources > Open Food Facts), or the instance default, as the public search does: the stock snapshot lists the countries each product is sold in (`countries_tags`). For the United States and Canada, among equally good matches the country's own packaging comes first, judged by the barcode's GS1 prefix, so a US search shows the US listing of a product before its European packaging tagged as also sold in the US. Other countries keep the usual order: where most shelf products are imported, a local barcode says little about what people buy, and GS1 itself says a prefix doesn't prove where a product is made or sold. A custom or legacy mirror file without `countries_tags` searches every country, and the app says the results are from every country.
+
+`OFF_LOCAL_COUNTRIES` makes a **regional mirror**: each download keeps only the products sold in those countries, for example `OFF_LOCAL_COUNTRIES=United States` or `en:united-states,en:canada`. For one country the file shrinks from about 7-8 GB to well under 1 GB, and name searches and barcode lookups get much faster. Things to know:
+
+- A refresh needs room for the mirror you have, the full download and the filtered copy at the same time; the full download is removed once the filtered copy is made, and the old mirror once the new one is in place.
+- A name that matches no product (a misspelling) fails the refresh and keeps the mirror you had, rather than emptying it.
+- A barcode from another country isn't in a regional mirror. Normally that lookup falls through to the public Open Food Facts API; with `OFF_LOCAL_ONLY=1` it is not found.
+- Changing the countries takes effect at the next refresh (**Refresh Now** applies it right away). Settings > Food Sources > Open Food Facts shows the countries the mirror file holds now, and the ones waiting for the next refresh.
+- A scheduled refresh that fails, for whatever reason, waits a day before the next try instead of re-downloading every hour. **Refresh Now** tries right away.
+- Filtering uses at most 2 GB of memory and spills the rest to a temporary folder beside the mirror. `OFF_LOCAL_FILTER_MEMORY` changes the cap (for example `1GB` on a small host).
 
 ### Refreshing the mirror
 
-The mirror refreshes itself on a schedule. Open Settings → Connected Services → Open Food Facts (admin only) and pick **Auto-Refresh**: `Off`, `Daily`, `Weekly` (default), or `Monthly`. Refreshes are full re-downloads (OFF does not publish a delta feed), so weekly is a sensible balance for most installs.
+The mirror refreshes itself on a schedule. Open Settings > Food Sources > Open Food Facts (admin only) and pick **Auto-Refresh**: `Off`, `Daily`, `Weekly` (default), or `Monthly`. Refreshes are full re-downloads (OFF does not publish a delta feed), so weekly is a sensible balance for most installs.
 
 You can also click **Refresh Now** in the same panel to force an immediate refresh, regardless of the schedule. Downloads stream to `<path>.new`, validate the DuckDB opens cleanly, then atomically swap into place. A failed mid-flight download never corrupts the running mirror — the previous snapshot keeps serving until the next attempt succeeds.
 
 **No container restart is needed.** The server closes its read-only connection during the swap and reopens against the new file in milliseconds.
+
+If the mirror file won't open (a damaged download, say), **Settings > Food Sources > Open Food Facts** says so with the reason, and **Retry** downloads a fresh copy. Copying a good file over it works too. Neither needs a restart.
 
 Prefer the command line? You can still drop a fresh file in place manually:
 
@@ -249,7 +304,7 @@ docker compose restart
   2. The mirror returns a clean "not found" for a barcode lookup. Auto-heals false negatives from a stale mirror without you noticing.
   3. A name search against the mirror returns zero hits.
   Products that ARE in the mirror return instantly from local without a network round-trip.
-- **`OFF_LOCAL_DB` set, `OFF_LOCAL_ONLY=1`**: true air-gap mode. The mirror is treated as authoritative; the public OFF API is never contacted for reads. Misses return "product not found". OFF account uploads (contributions) are also refused client-side in this mode, with a clear toast, so an air-gapped admin's users can't accidentally leak data outbound by hitting the upload button.
+- **`OFF_LOCAL_DB` set, `OFF_LOCAL_ONLY=1`** (or `true`; empty, `0`, `false`, `no` or `off` is off): true air-gap mode. The mirror is treated as authoritative; the public OFF API is never contacted for reads, including while the mirror is downloading or if it can't be opened, and even if `OFF_LOCAL_DB` is missing (the log warns at startup). USDA lookups are refused the same way. Product photos still load from `images.openfoodfacts.org`; block it at your firewall if nothing may leave. Misses return "product not found". Sharing products to Open Food Facts is also refused in this mode, by the app and the server, so an air-gapped admin's users can't accidentally leak data outbound by hitting the upload button.
 - **`OFF_LOCAL_DB` unset**: original behavior; always hit the public OFF API.
 
 ### Notes for Android users
@@ -258,13 +313,13 @@ The native Android client normally calls `api.openfoodfacts.org` directly (bypas
 
 ### Backups
 
-The mirror file is **deliberately excluded from NutriTrace's full-backup ZIPs**. It's a ~4 GB reproducible snapshot of public OFF data; bundling it would balloon backups for no real benefit. Backups continue to contain only your SQLite database (foods, meals, diary, settings, etc.) and your uploaded photos. Your chosen Auto-Refresh interval is preserved (it's a tiny `app_config` row), so after restoring on a fresh install the schedule comes back automatically; the next refresh cycle (or a manual Refresh Now) re-populates the mirror file itself.
+The mirror file is **deliberately excluded from NutriTrace's full-backup ZIPs**. It's a reproducible snapshot of 7-8 GB (much less for a regional mirror) of public OFF data; bundling it would balloon backups for no real benefit. Keep it outside the uploads folder, which backups include. Backups continue to contain only your SQLite database (foods, meals, diary, settings, etc.) and your uploaded photos. Your chosen Auto-Refresh interval is preserved (it's a tiny `app_config` row), so after restoring on a fresh install the schedule comes back automatically; the next refresh cycle (or a manual Refresh Now) re-populates the mirror file itself.
 
 If you want a mirror snapshot in your own off-site storage, copy the `off.parquet` (or legacy `off.duckdb`) host file directly with whatever tool you already use (rsync, restic, borg, etc.) — separate from NutriTrace's backup flow.
 
 ### Caveats
 
-- Only the public OFF read endpoints are proxied (barcode lookup `/api/v0/product/<code>.json` and name search `https://search.openfoodfacts.org/search`). Product **contributions** (write-back) go to the public OFF API directly when air-gap mode is off; in air-gap mode (`OFF_LOCAL_ONLY=1`) the upload button is disabled. You cannot contribute to a local mirror file itself; the mirror is read-only and updates only via refresh.
+- Only the public OFF read endpoints are proxied (barcode lookup `/api/v0/product/<code>.json` and name search `https://search.openfoodfacts.org/search`). Product **contributions** (write-back) go to the public OFF API directly when air-gap mode is off; in air-gap mode (`OFF_LOCAL_ONLY=1`) sharing is refused with a message. You cannot contribute to a local mirror file itself; the mirror is read-only and updates only via refresh.
 - The mirror's search is a `LIKE` substring match against `product_name` + `brands`, ranked by whether the term appears at the start of the name. It's not a full-text index, so fuzzy and multi-word matching is less generous than the public OFF search. For air-gap use cases this is usually acceptable; for parity with the public search you'd need to build FTS5 indexes after download (out of scope for v1).
 - DuckDB's schema isn't versioned; if OFF rotates field names in their dump, lookups may return empty `nutriments` until the local DB layer is updated. Watch the server logs for `[off-local]` warnings.
 
@@ -277,6 +332,12 @@ If you use Cloudflare Tunnel for external access, no special NutriTrace configur
 **Free-tier upload limit**: Cloudflare's free plan caps proxied request bodies at **100 MB**. Normal use (auth, sync, food images) is well under this, but a full-backup *restore* upload can exceed it on accounts with many photos. Either run the restore from your local network (bypassing the tunnel), upgrade to a paid plan, or split the backup. Browsing and creating backups is fine — only restore-upload is affected.
 
 ---
+
+## Behind a Sign-In Proxy
+
+Behind a sign-in proxy (an Authentik or Authelia outpost, VoidAuth, Cloudflare Access), let `/api/*` through to NutriTrace without it. The Android and Wear apps can't sign in to the proxy; NutriTrace signs people in itself, with SSO when OIDC is set up (its callback is under `/api/auth/oidc/`). If the proxy answers the app instead, the app says that something other than NutriTrace answered with a web page. Examples: [The Android app behind a sign-in proxy](https://traceapps.github.io/docs/getting-started/reverse-proxy/#android-behind-a-login).
+
+Any reverse proxy must also pass NutriTrace's CORS headers (`Access-Control-Allow-Origin` and the rest) for the Android app, whose pages run at `https://app.nutritrace.local`. A proxy that removes them (Cosmos Cloud does by default) lets the app sign in, then blocks it; the app says so. See [The Android app and CORS](https://traceapps.github.io/docs/getting-started/reverse-proxy/#android-cors).
 
 ## Reverse Proxy with Subpath
 
@@ -338,46 +399,50 @@ If you connect the Android app to a server running at a subpath, enter the full 
 
 ## Connecting from Android
 
-The Android app ships with a strict network security policy on **release-signed APKs** (the ones distributed via Play Store / GitHub Releases): only HTTPS traffic is allowed to a user's NutriTrace server, to protect auth tokens on open WiFi. Debug-signed APKs (built locally) are unrestricted and can use plain HTTP.
+The Android app connects to your NutriTrace server over HTTPS, or over plain HTTP to a server on your own network. Local mode (no server) needs neither.
 
-This only affects **server mode** — local-only Android users never hit this.
+### Plain HTTP on your own network
 
-Four supported paths for server-mode Android users:
+Enter the `http://` address, such as `http://192.168.1.20:3001`. The app first asks **Connect Without Encryption?**: the connection isn't encrypted, and anyone on the same network can read and change what's sent, including your password. Use it only on your home network or over a VPN. Choose **Connect Anyway** and the app remembers the answer for that server. Settings > Server Connection then shows **Not Encrypted** under the address.
 
-### Path 1 — Real domain + Let's Encrypt (recommended)
+Pictures, avatars, audio and video from the server show whether you entered it by IP address or by name: Android's web view won't load them from a plain-HTTP IP address itself, so the app fetches them from your confirmed server.
 
-Point a real domain at your server (`nutritrace.yourdomain.com`) and terminate TLS with a publicly-trusted cert via Caddy, Traefik, nginx + certbot, etc. The DNS-01 challenge works fine even when your server is on an internal IP — no port forwarding needed. Enter `https://nutritrace.yourdomain.com` in the app and you're done.
+Plain HTTP works only with a server at one of these addresses:
 
-### Path 2 — Cloudflare Tunnel / Tailscale Funnel / Tailscale mesh
+- a private IPv4 address: `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, `192.168.x.x`;
+- a Tailscale address (`100.64.x.x` to `100.127.x.x`), loopback `127.x.x.x` or link-local `169.254.x.x`;
+- an IPv6 unique local (`fc00::/7`), link-local (`fe80::/10`) or `::1` address;
+- a one-word name, such as `http://nutritrace:3001`;
+- a name ending in `.local`, `.home.arpa`, `.internal` or `.lan`.
 
-These hand out publicly-trusted certs automatically, no domain or cert management on your end. Enter the tunnel URL (`https://nutritrace.yourtunnel.example.com`) in the app. See the Cloudflare Tunnel section above for the free-tier upload caveat.
+Any other `http://` address (a public domain or IP) is refused before the app sends anything, and the app points to the HTTPS options below. Over a VPN such as Tailscale or WireGuard, the tunnel already encrypts the traffic.
 
-### Path 3 — Self-signed cert + install your CA on Android
+`INSECURE_COOKIES` makes no difference to the app: it signs in with a token, not the cookie. Set it only if browsers also open NutriTrace over plain HTTP.
 
-If you generate your own root CA and use it to sign certs for `nutritrace.home.arpa` (or whatever internal domain you use), the strict APK won't trust it out of the box — but you can install your CA on the device once and the app will accept any cert your CA signed.
+Coming from a build that allowed plain HTTP without asking (a debug build you built yourself)? On first start the app asks the same question before it contacts the server. Until you choose Connect Anyway it works with what's on the phone, nothing syncs, and it asks again on the next start. A saved `http://` server that isn't on your own network is refused the same way; to switch it to an HTTPS address, use Disconnect & Use Locally in Settings > Server Connection and connect again.
+
+### HTTPS
+
+HTTPS works with no prompt. Three ways to get it:
+
+#### Real domain + Let's Encrypt (recommended)
+
+Point a real domain at your server (`nutritrace.yourdomain.com`) and terminate TLS with a publicly-trusted cert via Caddy, Traefik, nginx + certbot, etc. The DNS-01 challenge works even when your server is on an internal IP, with no port forwarding needed. Enter `https://nutritrace.yourdomain.com` in the app and you're done.
+
+#### Cloudflare Tunnel / Tailscale Funnel / Tailscale mesh
+
+These hand out publicly-trusted certs automatically, with no domain or cert management on your end. Enter the tunnel URL (`https://nutritrace.yourtunnel.example.com`) in the app. See the Cloudflare Tunnel section above for the free-tier upload caveat.
+
+#### Self-signed cert + install your CA on Android
+
+If you generate your own root CA and use it to sign certs for `nutritrace.home.arpa` (or whatever internal domain you use), install your CA on the device once and the app accepts any cert your CA signed.
 
 1. Export your CA's certificate as a `.crt` or `.pem` file
-2. On your phone: Settings → Security & Privacy → More security settings → Encryption & credentials → Install a certificate → CA certificate
-3. Browse to the file and install. Android will warn that anyone with this CA can monitor your traffic — that's expected, you're explicitly trusting your own CA
+2. On your phone: Settings > Security & Privacy > More security settings > Encryption & credentials > Install a certificate > CA certificate
+3. Browse to the file and install. Android warns that anyone with this CA can monitor your traffic; that's expected, you're explicitly trusting your own CA
 4. Open NutriTrace and connect to `https://nutritrace.home.arpa`
 
 This survives app updates. You only need to repeat it if you regenerate the CA or factory-reset the device.
-
-### Path 4 — Plain HTTP (build the APK yourself)
-
-If you really don't want HTTPS at all (LAN-only, fully isolated network, willing to accept the risk), the source includes a permissive debug build profile. Clone the repo and run:
-
-```bash
-npm run build && cd android && ./gradlew assembleDebug
-```
-
-The APK at `android/app/build/outputs/apk/debug/app-debug.apk` allows cleartext (`http://`) connections. Sideload it instead of the release APK.
-
-This is also the fallback if you hit any cert issues with paths 1–3 — the debug build connects to anything.
-
-### What you'll see in the app
-
-If a release-built app tries to connect to an `http://` URL, the connection fails and the in-app error explicitly mentions the HTTPS requirement and points back to this section.
 
 ---
 

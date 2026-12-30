@@ -31,7 +31,8 @@
    *
    * Events:
    *   edit         — user tapped Edit. Parent opens FoodEditor.
-   *   addToDiary   — user tapped + Add to Diary. detail: {food, meal}.
+   *   addToDiary   : user tapped + Add to Diary. detail: {food, meal, kind,
+   *                  date}; date is the day picked with the meal (#267).
    *   deleted      — user tapped Delete and confirmed. Parent refreshes
    *                  the foods list.
    *   close        — user dismissed the sheet without action.
@@ -41,12 +42,17 @@
   import { _ } from 'svelte-i18n';
   import Sheet from './Sheet.svelte';
   import ActionSheet from './ActionSheet.svelte';
+  import DayPicker from './DayPicker.svelte';
+  import { currentDate as diaryDate } from '../../stores/diary.js';
+  import { localDateStr } from '../../lib/db.js';
   import NutritionFactsBox from './NutritionFactsBox.svelte';
   import { resolveAssetUrl } from '../../lib/platform.js';
+  import { itemsInBase } from '../../lib/units.js';
   import { Nutrition, energyUnitSuffix } from '../../lib/nutrition.js';
   import { energyUnit, mealNames, disableAnimations } from '../../stores/settings.js';
   import { NtApi } from '../../lib/api.js';
   import { confirmDialog } from '../../stores/confirmDialog.js';
+  import { deleteCatalogItem } from '../../lib/catalog-kind.js';
   import { showSuccess, showError } from '../../stores/toast.js';
 
   export let open = false;
@@ -63,6 +69,9 @@
   // Callback fired by the embedded × button to clear the pane.
   // Only rendered in embedded mode; ignored otherwise.
   export let onDismiss = null;
+  // What `food` is: 'food', 'meal' or 'recipe'. The desktop pane shows
+  // meals and recipes too, and Delete must reach their own table (#282).
+  export let kind = 'food';
 
   const dispatch = createEventDispatcher();
 
@@ -99,6 +108,21 @@
   $: servingDescription = _displayFood
     ? _formatServing(_displayFood)
     : $_('foods.detail.per_serving');
+
+  // The serving the label's values are for, so its right column can read
+  // Per 100 g (#297). A food or recipe serving is its portion + unit (a
+  // recipe stores one serving's weight). A meal's stored portion is only the
+  // column default, so a meal is weighed from its items instead, or left
+  // blank when they can't all be weighed.
+  $: _factsServing = (() => {
+    const f = _displayFood;
+    if (!f) return { portion: null, unit: '', food: null };
+    if (kind === 'meal') {
+      const b = itemsInBase(f.items);
+      return { portion: b?.amount ?? null, unit: b?.basis || '', food: null };
+    }
+    return { portion: f.portion, unit: f.unit || 'g', food: f };
+  })();
 
   function _formatServing(f) {
     const p = Number(f.portion);
@@ -141,35 +165,59 @@
     // the user can still see what they're logging while choosing the meal.
     // Final commit (close detail sheet + dispatch addToDiary) happens in
     // onMealPicked once they tap a meal.
+    // #267: and the day, starting on the one the Diary shows.
+    _addDay = $diaryDate || localDateStr();
     _mealPickerOpen = true;
   }
+  let _addDay = '';
 
   function onMealPicked(e) {
     const meal = Number(e.detail?.value) || 0;
     if (_transitioning) return;
     _transitioning = true;
     open = false;
-    dispatch('addToDiary', { food: _displayFood, meal });
+    // kind rides along so the right row's usage is counted (#282).
+    dispatch('addToDiary', { food: _displayFood, meal, kind, date: _addDay || $diaryDate || localDateStr() });
     setTimeout(() => { _transitioning = false; }, 250);
   }
 
+  const DELETE_TEXT = {
+    food:   { aria: 'foods.detail.delete_aria',        title: 'foods.detail.delete_confirm_title',
+              body: 'foods.detail.delete_confirm_body', done: 'foods.detail.deleted' },
+    meal:   { aria: 'foods.detail.delete_meal_aria',        title: 'foods.detail.delete_meal_confirm_title',
+              body: 'foods.detail.delete_meal_confirm_body', done: 'foods.detail.meal_deleted' },
+    recipe: { aria: 'foods.detail.delete_recipe_aria',        title: 'foods.detail.delete_recipe_confirm_title',
+              body: 'foods.detail.delete_recipe_confirm_body', done: 'foods.detail.recipe_deleted' },
+  };
+  $: _deleteText = DELETE_TEXT[kind] || DELETE_TEXT.food;
+  // Only the user's own saved items can be deleted. Another user's shared
+  // item is not ours to delete (the long-press menu offers only Save to My
+  // Catalog for it), and in the Android app its server id would be read as
+  // a local id and delete one of the user's own items instead.
+  $: _canDelete = !!_displayFood?.id && _displayFood?._shared_by == null;
+
   async function onDeleteTap() {
     if (_transitioning) return;
-    if (!_displayFood?.id) return;
+    if (!_canDelete) return;
+    // Captured before the dialog so the item and its kind can't drift
+    // apart while it is open.
+    const target = _displayFood;
+    const text = _deleteText;
+    const itemKind = kind;
     const ok = await confirmDialog({
-      title: $_('foods.detail.delete_confirm_title'),
-      message: $_('foods.detail.delete_confirm_body', { values: { name: _displayFood.name } }),
-      confirmLabel: $_('common.delete'),
-      cancelLabel: $_('common.cancel'),
+      title: $_(text.title),
+      message: $_(text.body, { values: { name: target.name } }),
+      confirmText: $_('common.delete'),
+      cancelText: $_('common.cancel'),
       dangerous: true,
     });
     if (!ok) return;
     _transitioning = true;
     try {
-      await NtApi.deleteFood(_displayFood.id);
+      await deleteCatalogItem(NtApi, itemKind, target.id);
       open = false;
-      dispatch('deleted', { food: _displayFood });
-      showSuccess($_('foods.detail.deleted'));
+      dispatch('deleted', { food: target });
+      showSuccess($_(text.done));
     } catch (e) {
       showError((e?.message) || $_('common.errors.delete_failed'));
     } finally {
@@ -240,7 +288,10 @@
           <div class="nutrition-wrap">
             <NutritionFactsBox
               nutrition={_displayFood.nutrition || {}}
-              servingDescription={servingDescription} />
+              servingDescription={servingDescription}
+              portion={_factsServing.portion}
+              unit={_factsServing.unit}
+              food={_factsServing.food} />
           </div>
         {:else}
           <div class="off-missing" role="status">
@@ -259,13 +310,15 @@
     </div>
 
     <div class="actions">
+      {#if _canDelete}
       <button class="btn btn-secondary danger-btn"
               on:click={onDeleteTap}
-              aria-label={$_('foods.detail.delete_aria')}
-              disabled={!_displayFood?.id || _transitioning}>
+              aria-label={$_(_deleteText.aria)}
+              disabled={_transitioning}>
         <span class="material-symbols-rounded">delete</span>
         {$_('common.delete')}
       </button>
+      {/if}
       <button class="btn btn-secondary"
               on:click={onEditTap}
               aria-label={$_('foods.detail.edit_aria')}>
@@ -319,7 +372,10 @@
           <div class="nutrition-wrap">
             <NutritionFactsBox
               nutrition={_displayFood.nutrition || {}}
-              servingDescription={servingDescription} />
+              servingDescription={servingDescription}
+              portion={_factsServing.portion}
+              unit={_factsServing.unit}
+              food={_factsServing.food} />
           </div>
         {:else}
           <div class="off-missing" role="status">
@@ -337,13 +393,15 @@
       </div>
     </div>
     <div class="actions">
+      {#if _canDelete}
       <button class="btn btn-secondary danger-btn"
               on:click={onDeleteTap}
-              aria-label={$_('foods.detail.delete_aria')}
-              disabled={!_displayFood?.id || _transitioning}>
+              aria-label={$_(_deleteText.aria)}
+              disabled={_transitioning}>
         <span class="material-symbols-rounded">delete</span>
         {$_('common.delete')}
       </button>
+      {/if}
       <button class="btn btn-secondary"
               on:click={onEditTap}
               aria-label={$_('foods.detail.edit_aria')}>
@@ -363,9 +421,12 @@
   bind:open={_mealPickerOpen}
   title={$_('foods.detail.add_to_which_meal')}
   actions={_mealActions}
-  on:select={onMealPicked} />
+  on:select={onMealPicked}>
+  <svelte:fragment slot="header"><div class="add-day"><DayPicker bind:value={_addDay} /></div></svelte:fragment>
+</ActionSheet>
 
 <style>
+  .add-day { padding: 0 0 4px; }
   /* Two-column grid on desktop, single column on mobile. Mirrors CT's
      PantryItemSheet 1:1 — the only deviation is column ratio (CT uses
      1fr / 1.05fr; we match exactly so the FDA card sits where users see

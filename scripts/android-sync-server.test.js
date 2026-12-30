@@ -85,7 +85,7 @@ test("a winning push keeps its edit's time (on the server clock, never ahead of 
 test('a losing push answers with the server copy, and leaves its time alone', () => {
   const src = read('../server/routes/sync.js');
   for (const [name, t] of [['foods', 'foods'], ['meals', 'meals'], ['activity', 'activity_log'], ['fasts', 'fasts']]) {
-    assert.match(src, new RegExp(`\\} else if \\(_ownsRow\\(existing, u\\)\\) \\{\\s*result\\.${name}\\.push\\(\\{ client_id: \\w\\.client_id, server_id: \\w\\.server_id, row: (parse\\()?winner\\('${t}'`), t);
+    assert.match(src, new RegExp(`\\} else if \\(_ownsRow\\(existing, u\\)\\) \\{\\s*result\\.${name}\\.push\\(\\{ client_id: \\w\\.client_id, server_id: \\w\\.server_id, row: (parse\\(|_out\\()?winner\\('${t}'`), t);
   }
   assert.doesNotMatch(src, /restamp/);
   assert.match(src, /const receivedAt = Date\.now\(\);[\s\S]*clientClock\(req\.body\?\.client_now, receivedAt\)/, 'the clock is read on arrival');
@@ -192,6 +192,51 @@ test('an item logged before its food reached the server takes no food details by
   assert.equal(byServer.barcode, 'BC-CHEESE');
 });
 
+// #277: the browser's photo of an item comes from its source by the
+// server's id too. An item logged in the Android app has the phone's own
+// id in `id`, which names another row here.
+test("a diary item's photo comes from its source by the server's id, not the phone's", (t) => {
+  if (skip(t)) return;
+  for (const u of [user('img'), null]) {
+    const food = (name, img) => Number(db.prepare(`INSERT INTO foods (user_id, name, img_url) VALUES (?, ?, ?)`).run(u, name, img).lastInsertRowid);
+    const meal = (name, img) => Number(db.prepare(`INSERT INTO meals (user_id, name, items, is_recipe, img_url) VALUES (?, ?, '[]', 1, ?)`).run(u, name, img).lastInsertRowid);
+    const a = food('Pear 277', '/a.jpg'), b = food('Pear 277', '/b.jpg');
+    const ma = meal('Pear Crumble 277 ', '/ma.jpg'), mb = meal('Pear Crumble 277 ', '/mb.jpg');
+    const milk = food('Slim Milk 277 ', '/milk.jpg');
+    const got = helpers.freshenItemImages([
+      { id: a, food_server_id: b, name: 'Pear 277' },                     // logged on a phone: its id is a's here
+      { food_server_id: b, name: 'Pear 277' },                            // MCP / API
+      { id: b, food_server_id: b, name: 'Pear 277' },                     // the browser
+      { id: ma, food_server_id: mb, is_recipe: 1, name: 'Pear Crumble 277 ' }, // a recipe, the same
+      { id: b, food_server_id: null, name: 'Pear 277' },                  // the phone's id, before it went up
+      { name: 'Pear 277' },                                               // by name
+      { food_server_id: milk, name: 'Slim Milk 277' },
+      { name: 'slim milk 277' },
+    ], u).map(i => i.imgUrl);
+    assert.deepEqual(got, ['/b.jpg', '/b.jpg', '/b.jpg', '/mb.jpg', got[5], got[5], '/milk.jpg', '/milk.jpg'], `user ${u}`);
+  }
+});
+
+// #277: log_meal (MCP and the API) names each item's food by its server
+// id, whether the meal was saved in the browser (the server's id in `id`)
+// or in the Android app (the phone's own in `id`, the server's in
+// `server_id`).
+test("a meal logged through MCP or the API names each item's food by its server id", async (t) => {
+  if (skip(t)) return;
+  const { logMealCore } = await import('../server/lib/mcp/tools/log-meal.js');
+  const u = user('lm');
+  const food = (name, img) => Number(db.prepare(`INSERT INTO foods (user_id, name, img_url) VALUES (?, ?, ?)`).run(u, name, img).lastInsertRowid);
+  const a = food('Plum 277', '/plum-a.jpg'), b = food('Plum 277', '/plum-b.jpg');
+  const meal = items => Number(db.prepare(`INSERT INTO meals (user_id, name, items, is_recipe) VALUES (?, 'Plums', ?, 0)`).run(u, JSON.stringify(items)).lastInsertRowid);
+  const web = meal([{ id: b, name: 'Plum 277', nutrition: {} }]);
+  const phone = meal([{ id: a, server_id: b, name: 'Plum 277', nutrition: {} }, { id: a, server_id: null, name: 'Plum 277', nutrition: {} }]);
+  logMealCore(u, { meal_id: web, date: '2026-09-29' });
+  logMealCore(u, { meal_id: phone, date: '2026-09-29' });
+  const items = JSON.parse(db.prepare(`SELECT items FROM diary WHERE user_id = ? AND date = '2026-09-29'`).get(u).items);
+  assert.deepEqual(items.map(i => i.food_server_id), [b, b, null]);
+  assert.deepEqual(helpers.freshenItemImages(items, u).map(i => i.imgUrl).slice(0, 2), ['/plum-b.jpg', '/plum-b.jpg']);
+});
+
 test("the browser's offline push sends the day's note and its clock too", async () => {
   const { buildDiaryPush } = await import('../src/lib/offline-edits.js');
   const row = buildDiaryPush([{ type: 'diary', seq: 1, date: '2026-10-05', day: { items: [], notes: 'Late lunch' }, at: Date.now() }], []).diary[0];
@@ -218,7 +263,7 @@ test("an item logged before its food synced (food_server_id null) names no food,
   assert.deepEqual(itemSourceRef({ id: 5 }, { native: false }), { serverId: 5 }, 'older items read as before');
   assert.deepEqual(itemSourceRef({ id: 5 }, { native: true }), { localId: 5, unsent: false });
   assert.match(read('../src/stores/diary.js'), /const ref = itemSourceRef\(item, \{ native: isNative \}\);[\s\S]*dbFindLocalId\('meals', ref\.serverId\)/, 'splitting a recipe on a phone finds it by server id');
-  assert.match(read('../src/routes/Foods.svelte'), /const ref = itemSourceRef\(item, \{ native: isNative \}\);/);
+  assert.match(read('../src/routes/Foods.svelte'), /return catalogImgFor\(item, \{ foods: localFoods \|\| \[\], meals: \[\.\.\.\(localMeals \|\| \[\]\), \.\.\.\(localRecipes \|\| \[\]\)\] \}, \{ native: isNative, mine: _myInstalls \}\);/);
   if (skip(t)) return;
   const { registerRecentFoods } = await import('../server/lib/mcp/tools/recent-foods.js');
   const u = user('recent');
@@ -234,6 +279,284 @@ test("an item logged before its food synced (food_server_id null) names no food,
   const res = await handler({ limit: 10 });
   const names = (res.structuredContent?.items || []).map(i => i.name);
   assert.deepEqual(names, ['Real Recent']);
+});
+
+// #277 follow-up: Yesterday's Meals (Foods.svelte liveImgFor) shows each
+// item's photo the way the diary does: a recipe's from the recipes, by the
+// server id first, then by name, trimmed and case-insensitively. It looked
+// in foods, meals and recipes at once, so a recipe took the photo of a food
+// with the same id, and a name with a space after it or in other letter
+// case found nothing.
+test("Yesterday's Meals shows each item's photo the way the diary does", (t) => {
+  return import('../src/lib/item-source.js').then(({ catalogImgFor }) => {
+    // The browser: a row's id is the server's.
+    const foods = [{ id: 3, name: 'Toast', imgUrl: '/toast.jpg' }, { id: 4, name: 'Slim Milk ', imgUrl: '/milk.jpg' }, { id: 5, name: 'pear', brand: 'Orchard', imgUrl: '/pear.jpg' }];
+    const meals = [{ id: 3, name: 'Overnight Oats', is_recipe: 1, imgUrl: '/oats.jpg' }];
+    const web = it => catalogImgFor(it, { foods, meals });
+    assert.equal(web({ id: 3, food_server_id: 3, is_recipe: 1, name: 'Overnight Oats' }), '/oats.jpg', "a recipe's photo, not the food with its id");
+    assert.equal(web({ id: 3, food_server_id: 3, name: 'Toast' }), '/toast.jpg');
+    assert.equal(web({ food_server_id: 99, name: 'slim milk', imgUrl: '' }), '/milk.jpg', 'by name, trimmed, any case');
+    assert.equal(web({ name: 'PEAR ', brand: 'orchard' }), '/pear.jpg', 'name and brand, trimmed, any case');
+    assert.equal(web({ name: 'Pear', brand: 'Other' }), '/pear.jpg', 'then the name alone, as the diary');
+    assert.equal(web({ food_server_id: 3, name: 'Butter', imgUrl: '/own.jpg' }), '/own.jpg', "an id whose row has another name isn't it");
+    assert.equal(web({ id: 4, food_server_id: null, name: 'Slim Milk' }), '/milk.jpg', "another phone's id names nothing; the name decides");
+    // The Android app: its own ids in id, the server's in server_id.
+    const pf = [{ id: 1, server_id: 3, name: 'Toast', imgUrl: '/p-toast.jpg' }, { id: 3, server_id: 9, name: 'Toast', imgUrl: '/p-toast9.jpg' }, { id: 7, server_id: null, name: 'New Food', imgUrl: '/p-new.jpg' }];
+    const phone = it => catalogImgFor(it, { foods: pf, meals: [] }, { native: true });
+    assert.equal(phone({ id: 3, food_server_id: 3, name: 'Toast' }), '/p-toast.jpg', "by the server's id, not the phone's");
+    assert.equal(phone({ id: 7, food_server_id: null, name: 'new food' }), '/p-new.jpg', 'logged before it went up');
+    const twoNew = { foods: [{ id: 7, server_id: null, name: 'Soup', imgUrl: '/old-soup.jpg' }, { id: 8, server_id: null, name: 'Soup', imgUrl: '/new-soup.jpg' }], meals: [] };
+    const other = { id: 7, food_server_id: null, food_device: 'other-phone', name: 'Soup' };
+    assert.equal(catalogImgFor(other, twoNew, { native: true, mine: new Set(['me']) }), catalogImgFor({ name: 'Soup' }, twoNew, { native: true }), "another phone's id names nothing here: by name, as the diary");
+    assert.equal(catalogImgFor({ ...other, food_device: 'me' }, twoNew, { native: true, mine: new Set(['me']) }), '/old-soup.jpg', "this phone's: by its id");
+  });
+});
+
+// The same, against the diary's own lookup on the server: for each item
+// Yesterday's Meals and the diary show the same photo.
+test("Yesterday's Meals and the diary agree on each item's photo", (t) => {
+  if (skip(t)) return;
+  return import('../src/lib/item-source.js').then(({ catalogImgFor }) => {
+    const u = user('yday');
+    const food = (name, img, brand = null) => ({ id: Number(db.prepare(`INSERT INTO foods (user_id, name, brand, img_url) VALUES (?, ?, ?, ?)`).run(u, name, brand, img).lastInsertRowid), name, brand, imgUrl: img });
+    const meal = (name, img) => ({ id: Number(db.prepare(`INSERT INTO meals (user_id, name, items, is_recipe, img_url) VALUES (?, ?, '[]', 1, ?)`).run(u, name, img).lastInsertRowid), name, is_recipe: 1, imgUrl: img });
+    const toast = food('Toast Y', '/y-toast.jpg'), milk = food('Slim Milk Y ', '/y-milk.jpg'), cheese = food('Cheese Y', '/y-cheese.jpg', 'Dairy Co');
+    const oats = meal('Oats Y', '/y-oats.jpg');
+    const items = [
+      { id: toast.id, food_server_id: toast.id, name: 'Toast Y' },
+      { id: oats.id, food_server_id: oats.id, is_recipe: 1, name: 'Oats Y' },
+      { id: toast.id, food_server_id: toast.id, is_recipe: 1, name: 'Oats Y' },
+      { food_server_id: null, id: 1, name: 'slim milk y' },
+      { name: 'CHEESE Y ', brand: ' dairy co' },
+      { name: 'cheese y', brand: 'Another' },
+    ];
+    const server = helpers.freshenItemImages(items, u).map(i => i.imgUrl);
+    const catalogue = { foods: [toast, milk, cheese], meals: [oats] };
+    assert.deepEqual(items.map(i => catalogImgFor(i, catalogue)), server);
+    assert.deepEqual(server, ['/y-toast.jpg', '/y-oats.jpg', '/y-oats.jpg', '/y-milk.jpg', '/y-cheese.jpg', '/y-cheese.jpg']);
+  });
+});
+
+// #277 follow-up: of several foods (or recipes) of one name, with no id to
+// tell them apart, the server showed the oldest one's photo and the phone
+// the newest's. Both show the newest now, by one rule
+// (fixtures/same-name.mjs); the phone's side is in android-sync.test.js.
+test('same-named foods: the server and Yesterday\'s Meals show the newest one\'s photo', async (t) => {
+  const { ROWS, ITEMS, expectedPhotos } = await import('./fixtures/same-name.mjs');
+  const { catalogImgFor } = await import('../src/lib/item-source.js');
+  const want = expectedPhotos();
+  const items = ITEMS.map(x => x.item);
+  if (!skip(t)) {
+    const u = user('same-name');
+    for (const r of ROWS.foods) db.prepare(`INSERT INTO foods (user_id, name, brand, img_url) VALUES (?, ?, ?, ?)`).run(u, r.name, r.brand || null, r.img);
+    for (const r of ROWS.meals) db.prepare(`INSERT INTO meals (user_id, name, items, is_recipe, img_url) VALUES (?, ?, '[]', 1, ?)`).run(u, r.name, r.img);
+    assert.deepEqual(helpers.freshenItemImages(items, u).map(i => i.imgUrl), want, 'the server, with accounts');
+    assert.deepEqual(helpers.freshenItemImages(items, null).map(i => i.imgUrl), want, 'the server, without');
+  }
+  // Yesterday's Meals, in the browser (the server's ids) and on a phone
+  // (its own ids, listed in another order than the server's).
+  const ids = { foods: ROWS.foods.map((r, i) => 100 + i), meals: ROWS.meals.map((r, i) => 200 + i) };
+  const web = { foods: ROWS.foods.map((r, i) => ({ id: ids.foods[i], name: r.name, brand: r.brand, imgUrl: r.img })),
+    meals: ROWS.meals.map((r, i) => ({ id: ids.meals[i], name: r.name, is_recipe: 1, imgUrl: r.img })) };
+  assert.deepEqual(items.map(i => catalogImgFor(i, web)), want, 'the browser');
+  assert.deepEqual(items.map(i => catalogImgFor(i, { foods: [...web.foods].reverse(), meals: [...web.meals].reverse() })), want, 'in any order');
+  const phone = { foods: web.foods.map((r, i) => ({ ...r, id: 50 - i, server_id: r.id })), meals: web.meals.map((r, i) => ({ ...r, id: 50 - i, server_id: r.id })) };
+  assert.deepEqual(items.map(i => catalogImgFor(i, phone, { native: true })), want, 'a phone');
+  // A row not on the server yet is the newest.
+  const unsent = { ...phone, foods: [...phone.foods, { id: 1, server_id: null, name: 'Twin Pear', imgUrl: '/same/new.jpg' }] };
+  assert.equal(catalogImgFor(items[0], unsent, { native: true }), '/same/new.jpg');
+});
+
+// #277 follow-up: when the phone's foods, meals and recipes go up as new
+// rows (Connect > Upload or Merge, Push all), each diary item that names
+// one of them follows it, and nothing else moves.
+test("diary items follow their food, meal or recipe to its new server id, and only theirs", async () => {
+  const { relinkItems } = await import('../src/lib/item-source.js');
+  const rows = {
+    foods: [{ id: 1, server_id: 101, name: 'Milk' }, { id: 2, server_id: 102, name: 'Pear' }, { id: 3, server_id: null, name: 'Made Here' }, { id: 4, server_id: 104, name: 'Not Up' }],
+    meals: [{ id: 1, server_id: 201, name: 'Oats' }],
+  };
+  const newIds = { foods: [[1, 501], [2, 502], [3, 503]], meals: [[1, 601]] };
+  const opts = { rows, newIds, install: 'me', mine: new Set(['me', 'me-before']) };
+  const items = [
+    { uuid: 'a', id: 101, food_server_id: 101, name: 'Milk' },                    // logged in the browser
+    { uuid: 'b', id: 2, food_server_id: 102, name: 'Pear (renamed)' },            // logged here: the server id decides, not the name
+    { uuid: 'c', id: 3, food_server_id: null, food_device: 'me-before', name: 'Made Here' }, // before it went up, this phone
+    { uuid: 'd', id: 3, food_server_id: null, food_device: 'another', name: 'Made Here' },   // another phone's id
+    { uuid: 'e', id: 1, food_server_id: 101, is_recipe: 1, name: 'Milk' },        // a recipe's server id 101 is no recipe here
+    { uuid: 'f', id: 7, food_server_id: 201, is_recipe: 1, name: 'Oats' },        // the recipe
+    { uuid: 'g', food_server_id: 999, name: 'Elsewhere' },                         // not one of the phone's
+    { uuid: 'h', id: 104, food_server_id: 104, name: 'Not Up' },                  // its food didn't go up: the phone's id until it does
+    { uuid: 'i', id: 2, name: 'Pear' },                                            // older, untagged: same name
+    { uuid: 'j', id: 2, name: 'Apple' },                                           // older, another name: left alone
+    { uuid: 'k', id: 3, food_server_id: null, name: 'made here ' },               // untagged before it went up: same name
+    { uuid: 'l', name: 'Split', is_recipe: 1, _splitItems: [{ uuid: 'l1', id: 101, food_server_id: 101, name: 'Milk' }] },
+    { uuid: 'm', id: 102, name: 'Pear' },                                          // older, logged in the browser: the server's id, same name
+    { uuid: 'n', id: 102, name: 'Plum' },                                          // the same, another name: left alone
+  ];
+  const { items: out, changed } = relinkItems(items, opts);
+  assert.equal(changed, true);
+  assert.deepEqual(out.map(i => [i.uuid, i.id ?? null, i.food_server_id, i.food_device ?? null]), [
+    ['a', 101, 501, null], ['b', 2, 502, null], ['c', 3, 503, null], ['d', 3, null, 'another'],
+    ['e', 1, 101, null], ['f', 7, 601, null], ['g', null, 999, null], ['h', 4, null, 'me'],
+    ['i', 2, 502, null], ['j', 2, undefined, null], ['k', 3, 503, null], ['l', null, undefined, null],
+    ['m', 102, 502, null], ['n', 102, undefined, null],
+  ]);
+  assert.deepEqual(out[11]._splitItems.map(i => i.food_server_id), [501]);
+  assert.equal(out[6], items[6], 'untouched items are the same objects');
+  // Again, on what it gave (an upload sent twice): the same.
+  assert.deepEqual(relinkItems(out, { ...opts, rows: { foods: rows.foods.map(r => ({ ...r, server_id: Object.fromEntries(newIds.foods)[r.id] ?? r.server_id })), meals: [{ id: 1, server_id: 601, name: 'Oats' }] } }).items, out);
+  // Push all: no new ids yet, so the phone's own until they come back; again, the same.
+  const pushAll = relinkItems(items, { ...opts, newIds: {} });
+  assert.deepEqual(pushAll.items.slice(0, 3).map(i => [i.id, i.food_server_id, i.food_device]), [[1, null, 'me'], [2, null, 'me'], [3, null, 'me']]);
+  assert.equal(relinkItems(pushAll.items, { ...opts, newIds: {} }).changed, false);
+  assert.deepEqual(relinkItems([items[6], items[3]], opts), { items: [items[6], items[3]], changed: false });
+});
+
+// #277 follow-up: a saved meal's or recipe's ingredients follow their food
+// the same way, in whichever shape they name it, and nothing else moves.
+test("a meal's ingredients follow their food or recipe to its new server id, and only theirs", async () => {
+  const { relinkIngredients } = await import('../src/lib/item-source.js');
+  const rows = {
+    foods: [{ id: 1, server_id: 101, name: 'Milk' }, { id: 2, server_id: null, name: 'Made Here' }, { id: 3, server_id: 103, name: 'Not Up' }],
+    meals: [{ id: 1, server_id: 201, name: 'Bowl' }],
+  };
+  const opts = { rows, newIds: { foods: [[1, 501], [2, 502]], meals: [[1, 601]] }, install: 'me', mine: new Set(['me']) };
+  const items = [
+    { id: 101, name: 'Milk' },                                              // saved in the browser
+    { id: 1, server_id: 101, name: 'Milk (renamed)' },                       // saved on the phone: the server id decides
+    { id: 2, server_id: null, name: 'Made Here' },                           // before its food went up, untagged: same name
+    { id: 2, server_id: null, food_device: 'other', name: 'Made Here' },     // another phone's
+    { id: 9, food_server_id: 101, name: 'Milk' },                            // saved from the diary
+    { id: 1, server_id: 201, is_recipe: 1, name: 'Bowl' },                   // a recipe inside
+    { id: 103, name: 'Not Up' },                                             // its food goes up later
+    { id: 999, name: 'Elsewhere' },                                          // not one of the phone's
+    { id: 101, name: 'Plum' },                                               // the browser's id, another name: left alone
+  ];
+  const { items: out, changed } = relinkIngredients(items, opts);
+  assert.equal(changed, true);
+  assert.deepEqual(out.map(i => [i.id, i.server_id, i.food_server_id, i.food_device]), [
+    [1, 501, undefined, undefined], [1, 501, undefined, undefined], [2, 502, undefined, undefined], [2, null, undefined, 'other'],
+    [1, 501, 501, undefined], [1, 601, undefined, undefined], [3, null, undefined, 'me'], [999, undefined, undefined, undefined],
+    [101, undefined, undefined, undefined],
+  ]);
+  assert.equal(out[7], items[7]);
+  const again = relinkIngredients(out, { ...opts, rows: { foods: [{ id: 1, server_id: 501, name: 'Milk' }, { id: 2, server_id: 502, name: 'Made Here' }, { id: 3, server_id: 103, name: 'Not Up' }], meals: [{ id: 1, server_id: 601, name: 'Bowl' }] } });
+  assert.deepEqual(again.items, out, 'sent twice: the same');
+  // Push all: no new ids yet, so the phone's own until they come back; again, the same.
+  const pushAll = relinkIngredients(items, { ...opts, newIds: {} });
+  assert.deepEqual(pushAll.items.slice(0, 3).map(i => [i.id, i.server_id, i.food_device]), [[1, null, 'me'], [1, null, 'me'], [2, null, 'me']]);
+  assert.equal(relinkIngredients(pushAll.items, { ...opts, newIds: {} }).changed, false);
+  // The split and log_meal read them the same way.
+  assert.match(read('../src/stores/diary.js'), /const food_server_id = \(typeof ing\.food_server_id === 'number' \|\| ing\.food_server_id === null\)/);
+});
+
+// #277 follow-up: an item's id can be out of date (another server's, after
+// Connect > Upload or Push all, whose food never came along). The food it
+// names here lends its units and barcode only if it is the item's: the
+// same name, trimmed and any case, or there when the item was logged (a
+// food renamed since). One rule on the server and the phone.
+const FOOD_MATCH_CASES = [
+  // [food name, food made, item name, item addedAt, lends?]
+  ['Banana', '2026-01-02 10:00:00', ' banana ', '2026-01-01T00:00:00.000Z', true],    // the same name, whenever made
+  ['Unrelated', '2026-01-02 10:00:00', 'Banana', '2026-01-01T00:00:00.000Z', false],  // another food, made after: an id out of date
+  ['Whole Milk', '2025-12-01 08:00:00', 'Milk', '2026-01-01T00:00:00.000Z', true],    // renamed since it was logged
+  ['Whole Milk', '2026-01-01 00:00:00', 'Milk', '2026-01-01T00:00:00.000Z', true],    // made the same second
+  ['Whole Milk', '2025-12-01 08:00:00', 'Milk', undefined, false],                    // no addedAt: the name decides
+  ['Whole Milk', null, 'Milk', '2026-01-01T00:00:00.000Z', false],                    // no made time: the name decides
+];
+test("a food lends an item its units and barcode only if it is the item's, the same on the server and the phone", async (t) => {
+  if (!skip(t)) {
+  const u = user('lend');
+  const food = (name, made, barcode) => Number(db.prepare(`INSERT INTO foods (user_id, name, barcode, alt_units, created_at) VALUES (?, ?, ?, '[{"abbr":"cup","grams":200}]', ?)`).run(u, name, barcode, made).lastInsertRowid);
+  const stale = food('Unrelated Lend', '2026-01-02 10:00:00', 'BC-UNRELATED');
+  const renamed = food('Whole Milk Lend', '2025-12-01 08:00:00', 'BC-MILK');
+  const same = food('Banana Lend', '2026-01-02 10:00:00', 'BC-BANANA');
+  const got = helpers.hydrateItems([
+    { food_server_id: stale, name: 'Banana Lend', addedAt: '2026-01-01T00:00:00.000Z' },
+    { food_server_id: renamed, name: 'Milk Lend', addedAt: '2026-01-01T00:00:00.000Z' },
+    { food_server_id: same, name: 'banana lend ', addedAt: '2026-01-01T00:00:00.000Z' },
+    { id: stale, name: 'Banana Lend' },
+  ], u).map(i => [i.barcode || null, i.alt_units?.[0]?.abbr || null]);
+  assert.deepEqual(got, [[null, null], ['BC-MILK', 'cup'], ['BC-BANANA', 'cup'], [null, null]]);
+  // A day of only a split recipe: its parts are filled in too.
+  const [bowl] = helpers.hydrateItems([{ is_recipe: 1, name: 'Bowl Lend', _splitItems: [
+    { food_server_id: same, name: 'Banana Lend', addedAt: '2026-01-01T00:00:00.000Z' },
+    { food_server_id: stale, name: 'Banana Lend', addedAt: '2026-01-01T00:00:00.000Z' },
+  ] }], u);
+  assert.deepEqual(bowl._splitItems.map(i => i.barcode || null), ['BC-BANANA', null]);
+  }
+  const phone = (await import('../src/lib/item-source.js')).itemFoodMatches;
+  for (const [name, created_at, itemName, addedAt, want] of FOOD_MATCH_CASES) {
+    const args = [{ name, created_at }, { name: itemName, addedAt }];
+    assert.equal(phone(...args), want, `phone: ${name} / ${itemName}`);
+    if (helpers) assert.equal(helpers.itemFoodMatches(...args), want, `server: ${name} / ${itemName}`);
+  }
+});
+
+// #277 follow-up: a relinked item wins the server's merge over an older
+// copy of itself, and loses to any later edit.
+test('a relinked item is a millisecond newer than the copy it came from, by the merge', async () => {
+  const { relinkedAt, relinkItems } = await import('../src/lib/item-source.js');
+  const { mergeEntries } = await import('../server/lib/diary-merge.js');
+  for (const [was, want] of [
+    [{ updatedAt: '2026-05-30T08:00:00.000Z' }, '2026-05-30T08:00:00.001Z'],
+    [{ addedAt: '2026-05-30T08:00:00.999Z' }, '2026-05-30T08:00:01.000Z'],
+    [{ updatedAt: '2026-05-30T08:00:00Z' }, '2026-05-30T08:00:00Z1'],
+    [{}, '1970-01-01T00:00:00.001Z'],
+  ]) assert.equal(relinkedAt(was), want);
+  const old = { uuid: 'x', food_server_id: 1, name: 'Milk', addedAt: '2026-05-30T08:00:00.000Z' };
+  const [linked] = relinkItems([old], { rows: { foods: [{ id: 5, server_id: 1, name: 'Milk' }] }, newIds: { foods: [[5, 9]] } }).items;
+  assert.equal(linked.updatedAt, '2026-05-30T08:00:00.001Z');
+  assert.equal(mergeEntries([linked], [old], [], []).merged[0].food_server_id, 9, 'the older copy sent again loses');
+  const edit = { ...old, quantity: 2, updatedAt: '2026-05-30T08:00:05.000Z' };
+  assert.equal(mergeEntries([linked], [edit], [], []).merged[0].quantity, 2, 'a later edit wins');
+  assert.equal(mergeEntries([edit], [linked], [], []).merged[0].quantity, 2, 'whichever arrives first');
+  assert.equal(relinkItems([linked], { rows: { foods: [{ id: 5, server_id: 9, name: 'Milk' }] }, newIds: { foods: [[5, 9]] } }).changed, false, 'again: no change, the same time');
+});
+
+// Review round: a food renamed since an item was logged, then made again
+// by Upload or Merge (newer than the item), still lends it units and
+// barcode: the phone keeps the food's name on the item it links (food_name).
+test('a renamed food made again by an upload still lends the items linked to it', async (t) => {
+  const { relinkItems, itemFoodMatches } = await import('../src/lib/item-source.js');
+  const it = { uuid: 'r1', food_server_id: 101, name: 'Chicken Breast', addedAt: '2026-01-01T00:00:00.000Z' };
+  const rows = { foods: [{ id: 1, server_id: 101, name: 'Chicken Breast, Raw' }] };
+  const [linked] = relinkItems([it], { rows, newIds: { foods: [[1, 501]] } }).items;
+  assert.equal(linked.food_name, 'Chicken Breast, Raw');
+  const [same] = relinkItems([{ ...it, name: 'chicken breast, raw ' }], { rows, newIds: { foods: [[1, 501]] } }).items;
+  assert.equal('food_name' in same, false, 'not where the names agree');
+  const madeAgain = { name: 'Chicken Breast, Raw', created_at: '2026-06-01 10:00:00' };
+  assert.equal(itemFoodMatches(madeAgain, it), false, 'without it: newer, another name');
+  assert.equal(itemFoodMatches(madeAgain, linked), true, 'with it');
+  if (helpers) assert.equal(helpers.itemFoodMatches(madeAgain, linked), true, 'the server too');
+  assert.match(read('../src/stores/diary.js'), /'food_name',\s+\/\/ its food's name when linked again/, 'kept when the day is saved');
+  assert.match(read('../src/lib/db-native.js'), /source_url, updated_at, created_at(, server_base)?, sync_status\)/, "a pulled food keeps the server's created_at");
+  if (skip(t)) return;
+  const u = user('renamed');
+  const id = Number(db.prepare(`INSERT INTO foods (user_id, name, barcode, created_at) VALUES (?, 'Chicken Breast, Raw', 'BC-CHICKEN', '2026-06-01 10:00:00')`).run(u).lastInsertRowid);
+  const [got] = helpers.hydrateItems([{ ...linked, food_server_id: id }], u);
+  assert.equal(got.barcode, 'BC-CHICKEN');
+});
+
+// Review round: an edit of a split recipe or a move between meals is an
+// edit (its own updatedAt), so a relinked copy never wins over it; a meal's
+// ingredient keeps the phone it names; MCP's get_meal_details names an
+// Android-saved ingredient's food by its server id.
+test('split and move edits carry their time; ingredients keep their phone; get_meal_details reads server_id', async (t) => {
+  const diary = read('../src/stores/diary.js');
+  assert.match(diary, /items: entry\.items\.map\(\(it, i\) => i === index \? \{ \.\.\.item, _splitItems: splitItems, updatedAt: now \}/);
+  assert.equal((diary.match(/_splitItems: (remaining|newChildren), updatedAt: new Date\(\)\.toISOString\(\)/g) || []).length, 2);
+  assert.match(diary, /return \{ \.\.\.it, meal: Number\(toMealIdx\), updatedAt: new Date\(\)\.toISOString\(\) \};/);
+  assert.match(diary, /typeof foodItem\.id === 'number' && !foodItem\.food_device\)/);
+  if (skip(t)) return;
+  const { getMealDetailsCore } = await import('../server/lib/mcp/tools/get-meal-details.js');
+  const u = user('details');
+  const meal = Number(db.prepare(`INSERT INTO meals (user_id, name, items) VALUES (?, 'Details', ?)`).run(u, JSON.stringify([
+    { id: 4, server_id: 77, name: 'Phone Shape' }, { id: 4, server_id: null, name: 'Not Up' }, { id: 88, name: 'Browser Shape' }, { id: 9, food_server_id: 99, name: 'Diary Shape' },
+  ])).lastInsertRowid);
+  const r = getMealDetailsCore(u, { meal_id: meal });
+  assert.deepEqual((r.items || r.meal?.items).map(i => [i.id, i.food_server_id]), [[77, 77], [null, null], [88, 88], [9, 99]]);
 });
 
 test('a note: unchanged keeps its time, an edit with no time is now, an older edit loses', async () => {

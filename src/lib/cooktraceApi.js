@@ -45,7 +45,73 @@ async function _proxyRaw(path, method = 'GET') {
   });
   let body = null;
   try { body = await res.json(); } catch { body = null; }
-  return { ok: res.ok, status: res.status, body };
+  // Seconds CookTrace asks to wait after a 429 (its per-token rate limit).
+  const raw = res.headers?.get?.('Retry-After');
+  const ra = raw == null || raw === '' ? NaN : Number(raw);
+  return { ok: res.ok, status: res.status, body, retryAfter: Number.isFinite(ra) && ra >= 0 ? ra : null };
+}
+
+// An item CookTrace couldn't scale (a pinch against values per 100 g)
+// carries the values for its pantry serving. Show it at that serving so
+// the row's values match its amount and Edit rescales from there, and
+// keep CookTrace's amount to say what couldn't be converted (#296).
+function _ctUnscaled(it, item) {
+  const b = it?.basis;
+  if (it?.scaled !== false || !b || !(Number(b.amount) > 0) || !b.unit) return item;
+  const amount = typeof it.amount_text === 'string' ? it.amount_text
+    : it.qty_text ? String(it.qty_text) : `${item.portion} ${item.unit}`.trim();
+  return { ...item, portion: Number(b.amount), unit: String(b.unit).slice(0, 16), quantity: 1, ct_amount: amount.slice(0, 60) };
+}
+
+/**
+ * Run one CookTrace request, waiting out its rate limit (#330). CookTrace
+ * allows each token so many requests a minute (60 unless its admin changed
+ * API_RATE_LIMIT_PER_MIN) and answers 429 with Retry-After past that. Waits
+ * that long plus a second (30s if it doesn't say, at most 2 minutes), then
+ * asks again; after `maxWaits` waits in a row it returns the 429.
+ * `onWait(secondsLeft)` counts down while waiting, then gets 0. The wait
+ * ends at a set time, not after so many 1-second timers: a hidden tab or a
+ * locked phone runs timers late, which would stretch every wait.
+ * A request that throws (the server can't be reached) answers status 0.
+ */
+export async function withRateLimitWait(call, {
+  onWait = () => {}, maxWaits = 5,
+  sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now(),
+} = {}) {
+  for (let waits = 0; ; waits++) {
+    let r;
+    try { r = await call(); } catch { r = { ok: false, status: 0, body: null, retryAfter: null }; }
+    if (r?.status !== 429 || waits >= maxWaits) return r;
+    const secs = Math.min(120, Math.max(1, Math.ceil(r.retryAfter ?? 30)) + 1);
+    const until = now() + secs * 1000;
+    for (let left = until - now(); left > 0; left = until - now()) {
+      onWait(Math.ceil(left / 1000));
+      await sleep(Math.min(1000, left));
+    }
+    onWait(0);
+  }
+}
+
+/**
+ * Every recipe id in the catalog, a page at a time up to the total CookTrace
+ * reports, each request through `paced` (withRateLimitWait). A page that
+ * can't be read ends it: { ok: false, failed } (the answer), so the import
+ * says why instead of importing part of the catalog. Ids are kept once each:
+ * a recipe edited while the list is read moves to the front and can show up
+ * on two pages.
+ */
+export async function listAllRecipeIds(paced, { page = 50, cap = 10000 } = {}) {
+  const ids = [];
+  for (let offset = 0; ; ) {
+    const r = await paced(() => CookTrace.listRecipesRaw(offset, page));
+    if (!r?.ok) return { ok: false, failed: r, ids: [] };
+    const items = Array.isArray(r.body?.items) ? r.body.items : [];
+    for (const it of items) if (it?.id != null) ids.push(it.id);
+    offset += items.length;
+    const total = Number(r.body?.total);
+    if (items.length === 0 || !(offset < total) || offset >= cap) break;
+  }
+  return { ok: true, ids: [...new Set(ids)] };
 }
 
 const CookTrace = {
@@ -74,21 +140,38 @@ const CookTrace = {
   /**
    * Paginated search with metadata for infinite-scroll callers, same
    * envelope shape Foods.svelte expects for OFF / USDA / Mealie.
+   * An empty query returns nothing (Import All Recipes lists the catalog
+   * with listRecipesRaw).
    */
   async searchWithMeta(query, page = 1, perPage = 10) {
     if (!query) return { items: [], totalHits: 0, page, hasMore: false };
     try {
       const offset = Math.max(0, (page - 1) * perPage);
       const p = `/api/v1/recipes?q=${encodeURIComponent(query)}&limit=${perPage}&offset=${offset}`;
-      const data = await _proxy(p);
+      const raw = await _proxyRaw(p);
+      // Set up but no answer: a failed search, said on screen (#355).
+      if (raw && !raw.ok) return { items: [], totalHits: 0, page, hasMore: false, failed: true };
+      const data = raw?.body;
       const items = data?.items || [];
       const totalHits = typeof data?.total === 'number' ? data.total : items.length;
       const hasMore = offset + items.length < totalHits;
       return { items, totalHits, page, hasMore };
     } catch (e) {
       console.error('[CookTrace] search failed:', e);
-      return { items: [], totalHits: 0, page, hasMore: false };
+      return { items: [], totalHits: 0, page, hasMore: false, failed: true };
     }
+  },
+
+  /**
+   * For long jobs (Import All Recipes, #330): one request, answered as
+   * { ok, status, body, retryAfter }, or null when not configured. A 429
+   * means CookTrace's rate limit; `retryAfter` says how long to wait.
+   */
+  async listRecipesRaw(offset = 0, limit = 50) {
+    return _proxyRaw(`/api/v1/recipes?q=&limit=${limit}&offset=${offset}`);
+  },
+  async getRecipeRaw(id) {
+    return _proxyRaw(`/api/v1/recipes/${encodeURIComponent(id)}`);
   },
 
   /** Full recipe by numeric id, with flattened items[] and per-item nutrition. */
@@ -148,13 +231,16 @@ const CookTrace = {
     try {
       const offset = Math.max(0, (page - 1) * perPage);
       const p = `/api/v1/pantry?q=${encodeURIComponent(query)}&limit=${perPage}&offset=${offset}`;
-      const data = await _proxy(p);
+      const raw = await _proxyRaw(p);
+      // Set up but no answer: a failed search, said on screen (#355).
+      if (raw && !raw.ok) return { items: [], totalHits: 0, page, hasMore: false, failed: true };
+      const data = raw?.body;
       const items = data?.items || [];
       const totalHits = typeof data?.total === 'number' ? data.total : items.length;
       return { items, totalHits, page, hasMore: offset + items.length < totalHits };
     } catch (e) {
       console.error('[CookTrace] pantry search failed:', e);
-      return { items: [], totalHits: 0, page, hasMore: false };
+      return { items: [], totalHits: 0, page, hasMore: false, failed: true };
     }
   },
 
@@ -211,7 +297,7 @@ const CookTrace = {
    */
   mapRecipe(recipe) {
     if (!recipe) return null;
-    const items = Array.isArray(recipe.items) ? recipe.items.map(it => ({
+    const items = Array.isArray(recipe.items) ? recipe.items.map(it => _ctUnscaled(it, {
       name: String(it?.name || '').slice(0, 200),
       brand: it?.brand ? String(it.brand).slice(0, 120) : '',
       // Preserve CT's exact unit (empty string when the ingredient has
@@ -226,6 +312,9 @@ const CookTrace = {
       // linked pantry row's photo as `img_url`. Without this mapping every
       // imported ingredient falls back to the grey placeholder icon.
       ...(it?.img_url ? { imgUrl: String(it.img_url) } : {}),
+      // CookTrace scales each item's values to its amount and says so
+      // (#296). Older CookTrace servers send neither field.
+      ...(typeof it?.scaled === 'boolean' ? { ct_scaled: it.scaled } : {}),
     })) : [];
 
     // CT stores recipe.nutrition as PER-SERVING values (that's what its

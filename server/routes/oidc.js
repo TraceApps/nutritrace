@@ -9,13 +9,17 @@ import { wrap } from '../logger.js';
 import { logger } from '../logger.js';
 import { signToken, sessionMaxAge, requireAuth, userMgmtActive } from '../middleware/auth.js';
 import { claimAnonymousData } from '../lib/claim-anonymous-data.js';
+import { consumeLinkGrant, newLinkBinding, linkBindingMatches } from '../lib/link-grant.js';
+import { sessionVersion } from '../lib/session-version.js';
 import {
   listProviders, publicProvider, getProvider, getClient,
   generateAuthChecks, persistState, consumeState,
   resolveUser, applyAdminMapping, linkUser, unlinkUser, listUserLinks,
-  isPasswordLoginEnabled, isValidAppChallenge, persistHandoff, consumeHandoff,
+  isPasswordLoginEnabled, isValidAppChallenge, persistHandoff, consumeHandoff, appLinkTokenAllowed,
 } from '../lib/oidc.js';
 import db from '../db.js';
+import { oidcReturnHash } from '../lib/oidc-return.js';
+import { rememberAppLink, recentAppLink, sendAppLinkPage } from '../lib/oidc-app-link.js';
 
 const router = Router();
 
@@ -27,6 +31,8 @@ const COOKIE_OPTS = {
   secure:   !_insecureCookies,
 };
 const LOGOUT_COOKIE = 'nt_oidc_logout';
+// The browser a link was started in (lib/link-grant.js): only it finishes the link.
+const LINK_COOKIE = 'nt_oidc_link';
 
 /** Choose a redirect URI for this provider that matches one of the configured ones. */
 function _resolveRedirectUri(provider, req) {
@@ -58,11 +64,30 @@ router.get('/providers', wrap((req, res) => {
  * GET /api/auth/oidc/login/:providerId
  * Generates PKCE+state+nonce, persists, redirects to IdP.
  * Optional ?return=<hash-path> preserves the post-login destination.
- * Optional ?link=1 (only when authenticated) starts the link-via-Profile flow.
+ * Optional ?link=1&link_grant=<grant> starts the link-via-Profile flow: the
+ * grant comes from POST /api/auth/two-step/link-grant (password, and code
+ * when two-step sign-in is on), never from the session alone.
  */
 router.get('/login/:providerId', wrap(async (req, res) => {
   const provider = getProvider(req.params.providerId);
   if (!provider || !provider.is_active) return res.status(404).send('Provider not found');
+
+  // Linking a provider (Profile > Linked Accounts) takes a grant bought with
+  // a fresh check (lib/link-grant.js): a session alone, or any other token,
+  // never links. A page on another site can't start it in this browser, and
+  // a browser signed in as someone else can't take another account's grant.
+  let linkTo = null;
+  if (req.query.link === '1') {
+    const site = req.get('sec-fetch-site');
+    const refuse = (why) => {
+      logger.warn(`[oidc] link refused: ${why}`);
+      return res.status(403).send('Linking a provider needs a fresh check. Start it again from Profile, Linked Accounts.');
+    };
+    if (site === 'cross-site' || site === 'same-site') return refuse(`started from another site (${site})`);
+    linkTo = consumeLinkGrant(req.query.link_grant);
+    if (!linkTo) return refuse('no grant, or an expired, used or changed one');
+    if (req.user?.id && req.user.id !== linkTo.id) return refuse('the grant is for another account');
+  }
 
   const redirectUri = _resolveRedirectUri(provider, req);
   if (!redirectUri) return res.status(500).send('Provider has no redirect_uris configured');
@@ -75,7 +100,12 @@ router.get('/login/:providerId', wrap(async (req, res) => {
   }
 
   const checks = generateAuthChecks();
-  const linkMode = req.query.link === '1' && !!req.user;
+  const linkMode = !!linkTo;
+  let binding = null;
+  if (linkMode) {
+    binding = newLinkBinding();
+    res.cookie(LINK_COOKIE, binding.value, { ...COOKIE_OPTS, maxAge: 15 * 60 * 1000 });
+  }
   const isMobile = req.query.mobile === '1';
   // Newer Android builds send app_challenge so the deep link at the end can
   // carry a single-use code instead of the session token (see /handoff).
@@ -89,7 +119,8 @@ router.get('/login/:providerId', wrap(async (req, res) => {
     state: checks.state,
     nonce: checks.nonce,
     mobile: isMobile,
-    linkUserId: linkMode ? req.user.id : null,
+    linkUserId: linkMode ? linkTo.id : null,
+    linkBinding: binding ? binding.hash : null,
     appChallenge,
   });
 
@@ -120,7 +151,16 @@ async function handleCallback(req, res) {
   if (!state) return res.status(400).send('Missing state');
 
   const stored = consumeState(state);
-  if (!stored) return res.status(400).send('Invalid or expired state');
+  if (!stored) {
+    // The same callback again: a browser that didn't follow the redirect to
+    // the app loads it a second time (Brave, #364). Offer the link it was
+    // sent as a button instead of a dead end.
+    const again = recentAppLink(state);
+    if (again) return sendAppLinkPage(res, again, 'NutriTrace');
+    return res.status(400).send('Invalid or expired state');
+  }
+  // Back to the app, kept for that second load (lib/oidc-app-link.js).
+  const toApp = (link) => { rememberAppLink(state, link); return res.redirect(link); };
   const providerId = req.params.providerId ?? stored.providerId;
   if (Number(stored.providerId) !== Number(providerId)) {
     return res.status(400).send('State / provider mismatch');
@@ -152,20 +192,30 @@ async function handleCallback(req, res) {
     }
   } catch (e) {
     logger.warn(`[oidc] callback failed for provider ${provider.id}: ${e?.message || e}`);
-    if (stored.mobile) return res.redirect(`nutritrace://oidc-callback/?error=callback_failed`);
+    if (stored.mobile) return toApp(`nutritrace://oidc-callback/?error=callback_failed`);
     return _redirectToLogin(res, stored.returnPath, 'callback_failed');
   }
 
   // Branch: link flow (existing user) vs login flow
   if (stored.linkUserId) {
+    // Only the browser that started the link finishes it: an address to the
+    // provider sent to someone else can't link their identity to this account.
+    const bound = linkBindingMatches(req.cookies?.[LINK_COOKIE], stored.linkBinding);
+    res.clearCookie(LINK_COOKIE);
+    if (!bound) {
+      logger.warn(`[oidc] link refused: finished in another browser than the one it started in (provider ${provider.id})`);
+      const msg = encodeURIComponent('Linking has to finish in the browser it started in. Start it again from Profile, Linked Accounts.');
+      if (stored.mobile) return toApp(`nutritrace://oidc-callback/?error=${msg}`);
+      return _redirectToLogin(res, stored.returnPath, msg);
+    }
     try {
       linkUser(stored.linkUserId, provider.id, claims.sub, !!claims.email_verified);
     } catch (e) {
       const msg = encodeURIComponent(e?.message || 'link_failed');
-      if (stored.mobile) return res.redirect(`nutritrace://oidc-callback/?error=${msg}`);
+      if (stored.mobile) return toApp(`nutritrace://oidc-callback/?error=${msg}`);
       return _redirectToLogin(res, stored.returnPath, msg);
     }
-    if (stored.mobile) return res.redirect(`nutritrace://oidc-callback/?linked=1`);
+    if (stored.mobile) return toApp(`nutritrace://oidc-callback/?linked=1`);
     return _redirectToLogin(res, stored.returnPath, null, 'linked');
   }
 
@@ -175,7 +225,7 @@ async function handleCallback(req, res) {
   } catch (e) {
     logger.info(`[oidc] resolveUser rejected for sub=${claims.sub}: ${e.message}`);
     const msg = encodeURIComponent(e.message);
-    if (stored.mobile) return res.redirect(`nutritrace://oidc-callback/?error=${msg}`);
+    if (stored.mobile) return toApp(`nutritrace://oidc-callback/?error=${msg}`);
     return _redirectToLogin(res, stored.returnPath, msg);
   }
   applyAdminMapping(provider, result.user, claims);
@@ -190,8 +240,6 @@ async function handleCallback(req, res) {
     logger.info(`[oidc] first-user OIDC bootstrap: ${result.user.username} → admin`);
   }
 
-  // Mint identical nt_token to password path
-  const token = signToken(result.user);
   if (stored.mobile) {
     // Native (Capacitor) flow — Bearer token cannot be set as a cookie that
     // crosses back into the WebView. Hand the token off to the app via a
@@ -205,13 +253,22 @@ async function handleCallback(req, res) {
       // Single-use code the app swaps for the token at POST /handoff.
       const code = persistHandoff({
         appChallenge: stored.appChallenge,
-        token,
+        userId: result.user.id,
+        sv: sessionVersion(result.user.id),
         idTokenHint: tokenSet?.id_token,
         providerId: provider.id,
       });
-      return res.redirect(`nutritrace://oidc-callback/?code=${encodeURIComponent(code)}`);
+      return toApp(`nutritrace://oidc-callback/?code=${encodeURIComponent(code)}`);
     }
-    // Older app builds (no app_challenge) still get the token in the link.
+    // Older app builds (no app_challenge) still get the token in the link,
+    // said in the log, unless OIDC_APP_LINK_TOKEN=off (lib/oidc.js).
+    if (!appLinkTokenAllowed()) {
+      logger.warn(`[oidc] refused an older NutriTrace app's single sign-on for ${result.user.username} (id ${result.user.id}): it takes the session in the sign-in link, and OIDC_APP_LINK_TOKEN is off`);
+      const msg = encodeURIComponent('Update NutriTrace to sign in with single sign-on.');
+      return toApp(`nutritrace://oidc-callback/?error=${msg}`);
+    }
+    logger.warn(`[oidc] an older NutriTrace app signed ${result.user.username} (id ${result.user.id}) in with the session in the sign-in link. Update the app; OIDC_APP_LINK_TOKEN=off refuses this.`);
+    const token = signToken(result.user);
     let deepLink = `nutritrace://oidc-callback/?token=${encodeURIComponent(token)}`;
     if (tokenSet?.id_token) {
       deepLink += `&id_token_hint=${encodeURIComponent(tokenSet.id_token)}`;
@@ -219,7 +276,7 @@ async function handleCallback(req, res) {
     }
     return res.redirect(deepLink);
   }
-  res.cookie('nt_token', token, { ...COOKIE_OPTS, maxAge: sessionMaxAge() });
+  res.cookie('nt_token', signToken(result.user), { ...COOKIE_OPTS, maxAge: sessionMaxAge() });
   // Save enough OIDC session context for RP-initiated logout later.
   if (tokenSet?.id_token) {
     res.cookie(LOGOUT_COOKIE, JSON.stringify({ providerId: provider.id, idTokenHint: tokenSet.id_token }), {
@@ -242,20 +299,17 @@ router.get('/callback', wrap(handleCallback));
  */
 router.post('/handoff', wrap((req, res) => {
   const data = consumeHandoff(req.body?.code, req.body?.verifier);
-  if (!data) return res.status(400).json({ error: 'Sign-in expired. Please try again.' });
-  res.json({ token: data.token, id_token_hint: data.idTokenHint, provider_id: data.providerId });
+  const user = data ? db.prepare('SELECT * FROM users WHERE id = ?').get(data.userId) : null;
+  // Signed out everywhere since the code was made (a password change, Sign
+  // Out Everywhere): the code went with the rest.
+  if (!user || sessionVersion(user.id) !== data.sv) return res.status(400).json({ error: 'Sign-in expired. Please try again.' });
+  res.json({ token: signToken(user), id_token_hint: data.idTokenHint, provider_id: data.providerId });
 }));
 
 function _redirectToLogin(res, returnPath, error, ok) {
   const basePath = (process.env.BASE_URL || '').replace(/\/$/, '');
-  let dest = `${basePath}/`;
   // Always come back through the SPA root + hash so svelte-spa-router can route.
-  let hash = returnPath || '/';
-  if (!hash.startsWith('/')) hash = '/' + hash;
-  let qs = '';
-  if (error) qs = `?oidc_error=${error}`;
-  else if (ok) qs = `?oidc=${ok}`;
-  res.redirect(`${dest}#${hash}${qs}`);
+  res.redirect(`${basePath}/#${oidcReturnHash(returnPath, error, ok)}`);
 }
 
 /**

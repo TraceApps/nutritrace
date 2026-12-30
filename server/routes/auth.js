@@ -4,13 +4,23 @@ import { localizeImage } from '../lib/image-localizer.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import db from '../db.js';
+import { normalizeGender } from '../lib/profile-fields.js';
 import { wrap } from '../logger.js';
-import { signToken, sessionMaxAge, userMgmtActive, requireAuth, requireAdmin } from '../middleware/auth.js';
+import { signToken, sessionMaxAge, userMgmtActive, setupRequired, requireAuth, requireAdmin } from '../middleware/auth.js';
 import { listProviders as oidcListProviders, publicProvider as oidcPublicProvider, isPasswordLoginEnabled, listUserLinks } from '../lib/oidc.js';
 import { sendPasswordReset, sendInvite, isEmailConfigured } from '../email.js';
 import { estimate as estimatePasswordStrength, STRONG_MIN_SCORE } from '../lib/password-strength.js';
 import { claimAnonymousData, purgeUnreferencedUserData, purgeUserRows } from '../lib/claim-anonymous-data.js';
 import { ownerOrOptIn } from '../lib/outbound-policy.js';
+import { deletePhotosForUser, deleteAllPhotos } from '../lib/coaching-messages.js';
+import { COACHING_VERSION, coachingState, endCoachingIfNotCoach, requestFromInvite, canCoach, roleOf, personName } from '../lib/coaching.js';
+import { challengeFor, issuePending, isEnabled as twoStepEnabled, checkRecoveryToken } from '../lib/two-step.js';
+import { freshSignIn, FRESH_SIGN_IN_MINUTES, noteEmailChange, resetRecipient } from '../lib/link-grant.js';
+import { bumpSessionVersion } from '../lib/session-version.js';
+import { ensureGoalHistoryBaseline } from '../lib/goal-history-baseline.js';
+
+// The roles an admin can give. A Coach is a User everywhere except coaching.
+const ROLES = ['user', 'coach', 'admin'];
 
 const router = Router();
 
@@ -58,7 +68,7 @@ function _bumpBucket(map, key, max) {
   return true;
 }
 
-function rateLimitLogin(req, res, next) {
+export function rateLimitLogin(req, res, next) {
   const ip = req.ip || req.connection.remoteAddress;
   const username = (req.body?.username || '').trim().toLowerCase();
   if (!_bumpBucket(_ipAttempts, ip, IP_MAX)) {
@@ -109,7 +119,53 @@ function safeUser(u) {
   // can render badges and the Unlink/Link UI without an extra round-trip.
   let linked_providers = [];
   try { linked_providers = listUserLinks(u.id); } catch {}
-  return { ...rest, has_password: !!password_hash, linked_providers };
+  // Whether two-step sign-in is on (#222): Settings, Users offers its reset.
+  let two_step_enabled = false;
+  try { two_step_enabled = twoStepEnabled(u.id); } catch {}
+  return { ...rest, has_password: !!password_hash, linked_providers, two_step_enabled };
+}
+
+/** Signs someone in: the session cookie, and { user, token } for the app. */
+export function finishSignIn(req, res, user, extra = {}) {
+  const token = signToken(user);
+  warnIfPlainHttp(req);
+  res.cookie('nt_token', token, { ...COOKIE_OPTS, maxAge: sessionMaxAge() });
+  res.json({ ...extra, user: safeUser(user), token });
+}
+
+/**
+ * A new session for the device that just signed every other one out (a
+ * password change, two-step sign-in turned on or off, Sign Out Everywhere):
+ * the cookie, and { token, csrf } for the answer's `session`, so the app
+ * keeps going.
+ * It keeps the time of the last real sign-in (signToken's authTime).
+ */
+export function reissueSession(req, res, user) {
+  const token = signToken(user, { authTime: Number(req.user?.auth_time ?? req.user?.iat) });
+  res.cookie('nt_token', token, { ...COOKIE_OPTS, maxAge: sessionMaxAge() });
+  let csrf = null;
+  try { csrf = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')).csrf || null; } catch { /* none */ }
+  return { token, csrf };
+}
+
+// A browser session (cookie) sends its CSRF token: everything under
+// /api/auth skips the CSRF middleware, so the routes a session uses check it.
+function csrfOk(req) {
+  if (req.authVia !== 'cookie' || !req.user?.csrf) return true;
+  return req.headers['x-csrf-token'] === req.user.csrf;
+}
+
+// Two-step sign-in (#222): the password was right, but a code is due
+// ('verify') or must be set up first ('setup'). No session, no token: a
+// pending token that opens only /api/auth/two-step. The answer is a 401
+// with a plain error, so an app or a cached web page from before two-step
+// sign-in says so instead of signing in without the code.
+export const TWO_STEP_OLD_CLIENT = {
+  verify: 'This account uses two-step sign-in. Update NutriTrace (or reload this page) to enter your code.',
+  setup: 'Your admin requires two-step sign-in. Update NutriTrace (or reload this page) to set it up.',
+};
+function sendTwoStepChallenge(res, user, kind, extra = {}) {
+  res.status(401).json({ error: TWO_STEP_OLD_CLIENT[kind], two_step: kind, pending_token: issuePending(user, kind), ...extra });
 }
 
 // ── Status: is user management active? ────────────────────────────────────
@@ -139,7 +195,7 @@ router.get('/status', wrap((req, res) => {
   const policy = db.prepare(`SELECT value FROM app_config WHERE key = 'password_policy'`).get()?.value || 'standard';
   res.json({
     active,
-    setup_required: !active && !singleUser,
+    setup_required: setupRequired(),
     single_user_mode: singleUser,
     oidc: { providers, enable_email_password_login: isPasswordLoginEnabled() },
     password_policy: policy,                  // 'standard' | 'strong'
@@ -155,21 +211,34 @@ router.get('/status', wrap((req, res) => {
     // day's note. Servers before this report none, and treat a save
     // without a note as clearing it, so the app sends its note every time.
     sync_version: 2,
+    // Coaching (1.5). Servers before it report none, and the app hides
+    // coaching there.
+    coaching: COACHING_VERSION,
   });
 }));
 
 // ── Who am I? ─────────────────────────────────────────────────────────────
-// `features` is kept in the response shape for forward compatibility but is
-// currently empty. The federation API (Settings → API Tokens) used to be
+// `features` carries server facts a signed-in person's app needs: `email`,
+// whether this server sends email (the weekly summary can go by email). The
+// federation API (Settings → API Tokens) used to be
 // gated by NT_FEATURES_API=1; that gate was removed in rc.42 once the API
 // matured and sister apps (LiftTrace public, CookTrace in private beta)
 // started relying on it as a documented product feature. New feature flags
 // can be added back to this object as needed.
 router.get('/me', wrap((req, res) => {
   const features = {};
-  if (!req.user) return res.json({ user: null, csrf: null, features });
+  // session_ended: this device was signed out (lib/session-version.js), for
+  // the sign-in page to say so.
+  if (!req.user) return res.json({ user: null, csrf: null, features, ...(req.sessionEnded ? { session_ended: true } : {}) });
+  // Whether this server sends email: signed-in people only (the weekly
+  // summary toggle shows for someone with no push service when it can go
+  // by email). Never told to anyone signed out.
+  features.email = isEmailConfigured();
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
-  res.json({ user: user ? safeUser(user) : null, csrf: req.user.csrf || null, features });
+  // Where this person stands in coaching, so the app knows whether to show
+  // the Coach and Clients tabs without asking again.
+  const coaching = user && userMgmtActive() ? coachingState(user.id) : null;
+  res.json({ user: user ? safeUser(user) : null, csrf: req.user.csrf || null, features, coaching });
 }));
 
 // ── Login ──────────────────────────────────────────────────────────────────
@@ -180,16 +249,20 @@ router.post('/login', rateLimitLogin, wrap((req, res) => {
   const { username, password } = req.body;
   if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
 
+  // A fresh install has no account to sign in to yet. Said plainly: Android
+  // apps from before /api/health reported it show this message as is.
+  if (setupRequired()) {
+    return res.status(503).json({ error: "This server isn't set up yet. Open it in a browser to create the first account.", setup_required: true });
+  }
+
   const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username.trim().toLowerCase());
   if (!user || !user.password_hash || !bcrypt.compareSync(password, user.password_hash)) {
     return res.status(401).json({ error: 'Invalid username or password' });
   }
 
-  const token = signToken(user);
-  const cookieOpts = { ...COOKIE_OPTS, maxAge: sessionMaxAge() };
-  warnIfPlainHttp(req);
-  res.cookie('nt_token', token, cookieOpts);
-  res.json({ user: safeUser(user), token });
+  const kind = challengeFor(user);
+  if (kind) return sendTwoStepChallenge(res, user, kind);
+  finishSignIn(req, res, user);
 }));
 
 // ── Logout ─────────────────────────────────────────────────────────────────
@@ -212,14 +285,14 @@ router.post('/register', wrap((req, res) => {
   { const pwErr = validatePassword(password, [username, email, full_name].filter(Boolean)); if (pwErr) return res.status(400).json({ error: pwErr }); }
 
   const hash = bcrypt.hashSync(password, 12);
-  const assignedRole = isFirst ? 'admin' : (role === 'admin' ? 'admin' : 'user');
+  const assignedRole = isFirst ? 'admin' : (ROLES.includes(role) ? role : 'user');
 
   const result = db.prepare(
     `INSERT INTO users (username, password_hash, full_name, nickname, birthday, gender, role, email)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     username.trim().toLowerCase(), hash,
-    full_name || null, nickname || null, birthday || null, gender || null, assignedRole,
+    full_name || null, nickname || null, birthday || null, normalizeGender(gender), assignedRole,
     email ? email.trim().toLowerCase() : null
   );
 
@@ -236,21 +309,39 @@ router.post('/register', wrap((req, res) => {
     warnIfPlainHttp(req);
     res.cookie('nt_token', signToken(user), COOKIE_OPTS);
   }
+  // Goal history starts with the account: its settings (the first user's
+  // claimed ones included) are the configuration in effect from today.
+  ensureGoalHistoryBaseline(db, user.id);
 
   res.json({ user: safeUser(user) });
 }));
 
 // ── Update own profile ─────────────────────────────────────────────────────
 router.put('/profile', requireAuth, wrap(async (req, res) => {
-  const { full_name, nickname, birthday, gender, email } = req.body;
+  const body = req.body || {};
+  const before = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id) || {};
+  // A field the request leaves out stays as it is. Profile always sends all
+  // of them (an empty one clears it); turning user accounts on sends only
+  // what this device knew, and used to wipe the email just registered (#269).
+  const given = (k) => Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined;
+  const full_name = given('full_name') ? body.full_name : before.full_name;
+  const nickname = given('nickname') ? body.nickname : before.nickname;
+  const birthday = given('birthday') ? body.birthday : before.birthday;
+  const gender = given('gender') ? body.gender : before.gender;
+  const email = given('email') ? body.email : before.email;
   // A picture chosen with no connection arrives embedded in this request,
   // since there was nowhere to upload it to. It becomes a file here, the
   // same way a food's photo does.
-  const avatar_url = await localizeImage(req.body?.avatar_url, { allowPrivate: ownerOrOptIn(req, 'ALLOW_PRIVATE_IMAGE_URLS') });
+  const avatar_url = given('avatar_url')
+    ? await localizeImage(body.avatar_url, { allowPrivate: ownerOrOptIn(req, 'ALLOW_PRIVATE_IMAGE_URLS') })
+    : before.avatar_url;
   db.prepare(
     `UPDATE users SET full_name=?, nickname=?, birthday=?, gender=?, avatar_url=?, email=? WHERE id=?`
-  ).run(full_name || null, nickname || null, birthday || null, gender || null, avatar_url || null,
-        email ? email.trim().toLowerCase() : null, req.user.id);
+  ).run(full_name || null, nickname || null, birthday || null, normalizeGender(gender), avatar_url || null,
+        email ? String(email).trim().toLowerCase() : null, req.user.id);
+  // Unconfirmed until the account confirms it (#222): no single sign-on
+  // link by it, and a reset goes to the address before it.
+  noteEmailChange(req.user.id, before.email, email);
 
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   res.json({ user: safeUser(user) });
@@ -271,13 +362,31 @@ router.put('/password', requireAuth, wrap((req, res) => {
     if (!bcrypt.compareSync(current_password, user.password_hash)) {
       return res.status(401).json({ error: 'Current password is incorrect' });
     }
+  } else if (!freshSignIn(req.user)) {
+    // A first password for a single sign-on account: a sign-in this recent,
+    // or a stolen session could give itself a password (#222).
+    return res.status(401).json({ error: `To set a password, sign out and sign in again with your provider, then set it within ${FRESH_SIGN_IN_MINUTES} minutes.`, reauth: true });
   }
 
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(new_password, 12), req.user.id);
-  // Rotate JWT (and its CSRF token) so existing sessions on other devices stop working.
+  // Every other device signs out (lib/session-version.js); this one is
+  // given a new session in the answer, and keeps going.
+  bumpSessionVersion(req.user.id, user.password_hash ? 'password changed' : 'password set', { req });
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
-  res.cookie('nt_token', signToken(updated), { ...COOKIE_OPTS, maxAge: sessionMaxAge() });
-  res.json({ ok: true });
+  res.json({ ok: true, session: reissueSession(req, res, updated) });
+}));
+
+// ── Sign Out Everywhere ────────────────────────────────────────────────────
+// Every session this account has ends, on every device; this one is given
+// a new session in the answer. API tokens and MCP tokens are separate, with
+// their own Revoke, and keep working.
+router.post('/sign-out-everywhere', requireAuth, wrap((req, res) => {
+  if (!req.user) return res.status(400).json({ error: 'Sign Out Everywhere needs an account.' });
+  if (!csrfOk(req)) return res.status(403).json({ error: 'Invalid CSRF token' });
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!user) return res.status(401).json({ error: 'Not authenticated' });
+  bumpSessionVersion(user.id, 'Sign Out Everywhere', { req });
+  res.json({ ok: true, session: reissueSession(req, res, user) });
 }));
 
 // ── List peers for the sharing picker ─────────────────────────────────────
@@ -308,6 +417,8 @@ router.delete('/me', requireAuth, wrap((req, res) => {
   // CASCADE handles foods, meals, diary, settings, wellness_data, ai_chat_history, etc.
   // Tables with no FK to users(id) do not cascade — clear this user's rows.
   purgeUserRows(userId);
+  // Coaching conversations cascade with the pairing; their photo files go too.
+  deletePhotosForUser(userId);
   db.prepare('DELETE FROM users WHERE id = ?').run(userId);
   res.clearCookie('nt_token');
   res.json({ ok: true });
@@ -354,6 +465,7 @@ router.delete('/users/:id', requireAuth, requireAdmin, wrap((req, res) => {
   }
   // Tables with no FK to users(id) do not cascade — clear this user's rows.
   purgeUserRows(id);
+  deletePhotosForUser(id);
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   res.json({ ok: true });
 }));
@@ -363,15 +475,22 @@ router.put('/users/:id/password', requireAuth, requireAdmin, wrap((req, res) => 
   const id = parseInt(req.params.id);
   const { new_password } = req.body;
   { const pwErr = validatePassword(new_password); if (pwErr) return res.status(400).json({ error: pwErr }); }
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  if (!target) return res.status(404).json({ error: 'User not found' });
+  // Your own goes through Profile, which asks for the current password: a
+  // session alone never sets it, or a stolen one could take the account (#222).
+  if (req.user && id === req.user.id) return res.status(400).json({ error: 'Change your own password in Settings > Profile.' });
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(new_password, 12), id);
+  // Their sessions end everywhere.
+  bumpSessionVersion(id, 'password set by an admin', { by: req.user, req });
   res.json({ ok: true });
 }));
 
-// ── Admin: change another user's role (user | admin) ──────────────────────
+// ── Admin: change another user's role (user | coach | admin) ──────────────
 router.put('/users/:id/role', requireAuth, requireAdmin, wrap((req, res) => {
   const id = parseInt(req.params.id);
   const { role } = req.body;
-  if (!['admin', 'user'].includes(role)) return res.status(400).json({ error: 'Invalid role' });
+  if (!ROLES.includes(role)) return res.status(400).json({ error: 'Invalid role' });
   if (id === req.user.id) return res.status(400).json({ error: 'Cannot change your own role' });
   // Last-admin guard — refuse to demote the only admin and lock the instance out.
   if (role !== 'admin') {
@@ -384,7 +503,10 @@ router.put('/users/:id/role', requireAuth, requireAdmin, wrap((req, res) => {
     }
   }
   db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, id);
-  res.json({ ok: true });
+  // Someone who can no longer coach stops coaching: their requests and
+  // pairings end.
+  const ended = endCoachingIfNotCoach(id, req.user.id);
+  res.json({ ok: true, coaching_ended: ended });
 }));
 
 // ── Admin: disable user management (delete all users) ─────────────────────
@@ -392,6 +514,7 @@ router.delete('/management', requireAuth, requireAdmin, wrap((req, res) => {
   db.prepare('DELETE FROM users').run();
   // Tables without an FK to users(id) survive the cascade — clear them too.
   purgeUnreferencedUserData();
+  deleteAllPhotos();
   // Remember this was an intentional disable, not a fresh install — so
   // /status returns setup_required=false and the client doesn't re-route
   // to the wizard's mandatory account-creation step. Cleared on next
@@ -406,18 +529,16 @@ router.delete('/management', requireAuth, requireAdmin, wrap((req, res) => {
 // Requires RECOVERY_TOKEN env var to prevent unauthenticated account wipes.
 router.post('/recover', rateLimitLogin, wrap((req, res) => {
   if (req.user) return res.status(400).json({ error: 'You are already signed in. Use Settings to disable user management.' });
-  const token = process.env.RECOVERY_TOKEN;
-  if (!token) return res.status(503).json({ error: 'Recovery not available. Set RECOVERY_TOKEN environment variable.' });
-  // Constant-time comparison to defeat timing-attack guesses against the token.
-  const provided = req.body?.token || '';
-  const a = Buffer.from(token, 'utf8');
-  const b = Buffer.from(provided, 'utf8');
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    return res.status(403).json({ error: 'Invalid recovery token.' });
-  }
+  // Constant time, with wrong tokens from every address counted together,
+  // shared with Locked Out?'s two-step reset (lib/two-step.js).
+  const check = checkRecoveryToken(req.body?.token, { ip: req.ip });
+  if (check === 'limited') return res.status(429).json({ error: 'Too many wrong recovery tokens. Try again later, or use npm run reset-2fa on the server.' });
+  if (check === 'unset') return res.status(503).json({ error: 'Recovery not available. Set RECOVERY_TOKEN environment variable.' });
+  if (check !== 'ok') return res.status(403).json({ error: 'Invalid recovery token.' });
   db.prepare('DELETE FROM users').run();
   // Tables without an FK to users(id) survive the cascade — clear them too.
   purgeUnreferencedUserData();
+  deleteAllPhotos();
   // Same single-user-mode flag as DELETE /management (intentional disable,
   // not a fresh install). Without this the lockout-recovery path also
   // re-triggers the wizard on next load.
@@ -443,7 +564,10 @@ router.post('/forgot-password', rateLimitLogin, wrap(async (req, res) => {
   if (!email) return respondOk();
   if (!isEmailConfigured()) return respondOk();
 
-  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email.trim().toLowerCase());
+  // An email changed without confirming it gets no reset: the address before
+  // it does (lib/link-grant.js, #222).
+  const found = resetRecipient(email);
+  const user = found?.user;
   if (!user) return respondOk();
 
   // Invalidate any existing tokens for this user
@@ -455,7 +579,7 @@ router.post('/forgot-password', rateLimitLogin, wrap(async (req, res) => {
 
   const baseUrl = linkBase(req);
   try {
-    if (baseUrl) await sendPasswordReset(user.email, `${baseUrl}/#/reset-password?token=${token}`);
+    if (baseUrl) await sendPasswordReset(found.to, `${baseUrl}/#/reset-password?token=${token}`);
   } catch (e) {
     // Don't surface email-send errors to the client — it would leak existence.
     // The token is still issued; the admin can investigate the email backend.
@@ -475,8 +599,21 @@ router.post('/reset-password', wrap((req, res) => {
 
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(password, 12), row.user_id);
   db.prepare('UPDATE password_reset_tokens SET used = 1 WHERE token = ?').run(token);
+  // Whoever had a session, a stolen one included, is signed out.
+  bumpSessionVersion(row.user_id, 'password reset by email link', { req });
 
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
+  // An emailed link proves the inbox, not the second step: with two-step
+  // sign-in on (or required), the new password signs in on the sign-in
+  // page, which asks for the code. A 401 so a page from before this says
+  // the message instead of signing in.
+  const due = challengeFor(user);
+  if (due) {
+    const error = due === 'setup'
+      ? 'Your password was changed. Sign in with it to set up two-step sign-in, which your admin requires.'
+      : 'Your password was changed. Sign in with it and your two-step sign-in code.';
+    return res.status(401).json({ error, password_changed: true });
+  }
   res.cookie('nt_token', signToken(user), COOKIE_OPTS);
   res.json({ user: safeUser(user) });
 }));
@@ -484,6 +621,13 @@ router.post('/reset-password', wrap((req, res) => {
 // ── Admin: create invite ───────────────────────────────────────────────────
 router.post('/invite', requireAuth, requireAdmin, wrap(async (req, res) => {
   const { email, role = 'user' } = req.body;
+  if (!ROLES.includes(role)) return res.status(400).json({ error: 'Invalid role' });
+  // An invite can name a coach (a Coach or an admin). The request is made
+  // when the account is created and waits for the person to answer it.
+  let coachId = req.body?.coach_id == null || req.body.coach_id === '' ? null : Number(req.body.coach_id);
+  if (coachId != null && (!Number.isInteger(coachId) || !canCoach(roleOf(coachId)))) {
+    return res.status(400).json({ error: 'That person is not a coach.' });
+  }
 
   // Refuse if the email is already registered — silently sending an invite
   // to an existing user would let the recipient create a second account.
@@ -499,8 +643,8 @@ router.post('/invite', requireAuth, requireAdmin, wrap(async (req, res) => {
 
   const token = crypto.randomBytes(32).toString('hex');
   const expires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(); // 7 days
-  db.prepare('INSERT INTO invite_tokens (token, email, role, created_by, expires_at) VALUES (?, ?, ?, ?, ?)')
-    .run(token, email ? email.trim().toLowerCase() : null, role, req.user.id, expires);
+  db.prepare('INSERT INTO invite_tokens (token, email, role, created_by, expires_at, coach_id) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(token, email ? email.trim().toLowerCase() : null, role, req.user.id, expires, coachId);
 
   const baseUrl = linkBase(req);
   if (!baseUrl) return res.status(500).json({ error: 'The app\'s address is unknown. Set PUBLIC_URL, then try again.' });
@@ -519,12 +663,16 @@ router.post('/invite', requireAuth, requireAdmin, wrap(async (req, res) => {
 // ── Admin: list pending invites (not used, not expired) ───────────────────
 router.get('/invites', requireAuth, requireAdmin, wrap((req, res) => {
   const rows = db.prepare(
-    `SELECT token, email, role, expires_at, created_by
-     FROM invite_tokens
-     WHERE used = 0 AND expires_at > datetime('now')
-     ORDER BY expires_at DESC`
+    `SELECT i.token, i.email, i.role, i.expires_at, i.created_by, i.coach_id,
+            c.full_name AS coach_full_name, c.username AS coach_username
+     FROM invite_tokens i LEFT JOIN users c ON c.id = i.coach_id
+     WHERE i.used = 0 AND i.expires_at > datetime('now')
+     ORDER BY i.expires_at DESC`
   ).all();
-  res.json(rows);
+  res.json(rows.map(({ coach_full_name, coach_username, ...r }) => ({
+    ...r,
+    coach: r.coach_id != null ? { id: r.coach_id, name: personName({ full_name: coach_full_name, username: coach_username }) } : null,
+  })));
 }));
 
 // ── Admin: revoke a pending invite ────────────────────────────────────────
@@ -563,8 +711,14 @@ router.post('/accept-invite', wrap((req, res) => {
   );
 
   db.prepare('UPDATE invite_tokens SET used = 1 WHERE token = ?').run(token);
+  // The coach the invite named asks now; the request waits for an answer.
+  requestFromInvite(invite.coach_id ?? null, Number(result.lastInsertRowid));
+  ensureGoalHistoryBaseline(db, Number(result.lastInsertRowid));
 
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid);
+  // The admin requires two-step sign-in: it's set up before the first session.
+  const kind = challengeFor(user);
+  if (kind) return sendTwoStepChallenge(res, user, kind, { account_created: true });
   res.cookie('nt_token', signToken(user), COOKIE_OPTS);
   res.json({ user: safeUser(user) });
 }));

@@ -3,8 +3,21 @@
 import { setAppVersion } from './lib/log-capture.js';
 import { APP_VERSION } from './lib/version.js';
 import { installRequestIdFetch } from './lib/request-id-fetch.js';
+import { Capacitor } from '@capacitor/core';
+import { imagePolicy } from './lib/plain-http.js';
+import { shareServerMediaOrigins } from './lib/server-media.js';
 setAppVersion(APP_VERSION);
-installRequestIdFetch();
+const _native = Capacitor.isNativePlatform();
+installRequestIdFetch({ native: _native });
+// Android app: images over plain http:// only from a confirmed server on your
+// own network, as fetch and CapacitorHttp (lib/plain-http.js, #194).
+if (_native) {
+  const csp = document.createElement('meta');
+  csp.httpEquiv = 'Content-Security-Policy';
+  csp.content = imagePolicy();
+  document.head.prepend(csp);
+  shareServerMediaOrigins();
+}
 import { startViewportProbe } from './lib/viewport-probe.js';
 startViewportProbe();
 // Exposed for iconUrl() in platform.js: appended to every icon <img>
@@ -20,23 +33,27 @@ import './styles/buttons.css';
 import './styles/forms.css';
 // Last, so its rules win over the layouts they move off a crease.
 import './styles/fold.css';
+import './lib/bar-theme.js';
 import App from './App.svelte';
 import { DB } from './lib/db.js';
+import { waitLocale, locale } from 'svelte-i18n';
 import { initI18n } from './i18n/index.js';
 
 // Pick browser-detected locale for first paint; the App-level subscription to
 // the `language` store flips it to the user's saved preference once that loads.
 initI18n();
 
-// Sync system theme changes when appearance = 'system'
-window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => {
-  const appearance = localStorage.getItem('wl_appearance') || 'system';
-  if (appearance === 'system') {
-    document.documentElement.setAttribute('data-theme', e.matches ? 'dark' : 'light');
-    const meta = document.getElementById('theme-color-meta');
-    if (meta) meta.content = e.matches ? '#0A0B0F' : '#F5F7FA';
-  }
-});
+// The system's light or dark is followed only when the choice saved for this
+// account is System (DB.getSetting, as the settings store reads it). The
+// browser bar keeps the accent's color, as applyAppearance leaves it; only
+// before an accent is set does it take the theme's own.
+function followSystemTheme(e) {
+  if (DB.getSetting('appearance', 'system') !== 'system') return;
+  document.documentElement.setAttribute('data-theme', e.matches ? 'dark' : 'light');
+  const meta = document.getElementById('theme-color-meta');
+  if (meta && ['#0A0B0F', '#F5F7FA'].includes(meta.content)) meta.content = e.matches ? '#0A0B0F' : '#F5F7FA';
+}
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', followSystemTheme);
 
 // Boot
 DB.init()
@@ -47,6 +64,17 @@ DB.init()
     if (isNative) {
       const { loadImageMap } = await import('./lib/platform.js');
       await loadImageMap();
+    }
+    // The locale file loads asynchronously. Mounting before it resolves
+    // makes the first $_() throw and the boot catch reports a fake
+    // database error.
+    // A language file that can't load (an old cached copy after an update,
+    // say) falls back to English rather than stopping the app from opening.
+    try {
+      await waitLocale();
+    } catch (err) {
+      console.warn('Language file failed to load, using English:', err);
+      try { locale.set('en'); await waitLocale('en'); } catch { /* mount anyway */ }
     }
     new App({ target: document.getElementById('app') });
   })

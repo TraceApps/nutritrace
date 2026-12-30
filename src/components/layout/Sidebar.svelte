@@ -1,7 +1,8 @@
 <script>
   import { fly, fade } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
-  import { location, push } from 'svelte-spa-router';
+  import { location } from 'svelte-spa-router';
+  import { goTab } from '../../lib/tab-nav.js';
   import { _ } from 'svelte-i18n';
   import { createEventDispatcher } from 'svelte';
   import { resolveAssetUrl, iconUrl, isNative, getNativeMode } from '../../lib/platform.js';
@@ -11,6 +12,7 @@
   import { APP_VERSION } from '../../lib/version.js';
   import { syncState } from '../../lib/sync.js';
   import { updateAvailable } from '../../lib/updates.js';
+  import { coachingBadge } from '../../stores/coaching.js';
   import { pwaUpdateReady } from '../../lib/pwa-update.js';
 
   export let open = false;
@@ -53,7 +55,7 @@
     : BASE_NAV;
 
   function go(path) {
-    push(path);
+    goTab(path);
     if (!persistent) {
       open = false;
       dispatch('close');
@@ -143,6 +145,9 @@
           {:else}
             <span class="material-symbols-rounded sidebar-icon">
               {item.icon}
+              {#if item.path === '/goals' && $coachingBadge}
+                <span class="nav-update-dot" aria-label={$_('coaching.badge')}></span>
+              {/if}
               {#if item.path === '/settings' && ($updateAvailable.available || $pwaUpdateReady)}
                 <span class="nav-update-dot" aria-label="Update available"></span>
               {/if}

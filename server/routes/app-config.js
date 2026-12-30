@@ -4,7 +4,10 @@ import db from '../db.js';
 import { wrap } from '../logger.js';
 import { requireAuth, requireAdmin, userMgmtActive } from '../middleware/auth.js';
 import { testSmtp, isSmtpEnvLocked } from '../email.js';
-import { isAiEnvLocked } from '../ai.js';
+import { getAiConfig, isAiEnvLocked } from '../ai.js';
+import { sentModel } from './ai.js';
+import { getInstanceDefaults, setInstanceDefaults } from '../lib/instance-defaults.js';
+import { airGapEnv } from '../lib/off-local.js';
 
 const router = Router();
 
@@ -22,6 +25,8 @@ const ALLOWED_KEYS = new Set([
   'bulk_vis_foods', 'bulk_vis_meals', 'bulk_vis_recipes',
   'bulk_users_foods', 'bulk_users_meals', 'bulk_users_recipes',
   'password_policy',
+  // Require Two-Step Sign-In for Everyone (#222): 'true' or off.
+  'two_step_required',
 ]);
 
 // ── GET /api/app-config/env-locks — which sections are locked by env vars ──
@@ -29,16 +34,13 @@ const ALLOWED_KEYS = new Set([
 router.get('/env-locks', requireAuth, wrap(async (req, res) => {
   // Lazy import — oidc-env is only meaningful when OIDC is configured.
   const { getEnvLockedProviderIds, isPasswordLoginEnvLocked } = await import('../lib/oidc-env.js');
-  // Surface ai_enabled too when the AI section is env-locked. Without it
-  // the client can disable the toggle but has no way to know whether the
-  // env operator wanted AI ON or OFF — the toggle just sticks at the
-  // per-user setting, which is OFF by default. Fixes #36.
+  // Surface non-secret server settings when AI is env-locked so the UI
+  // displays the proxy's configuration instead of stale per-user values.
   const aiLocked = isAiEnvLocked();
-  let ai_enabled = false;
-  if (aiLocked) {
-    const row = db.prepare(`SELECT value FROM app_config WHERE key = 'ai_enabled'`).get();
-    ai_enabled = row?.value === 'true';
-  }
+  const aiConfig = aiLocked ? getAiConfig() : {};
+  const ai_provider = aiLocked ? (aiConfig.ai_provider || 'claude') : '';
+  const ai_model = aiLocked ? sentModel(aiConfig) : '';
+  const ai_enabled = aiConfig.ai_enabled === 'true';
   // off_local: signals to the Android client that the server has a local
   // OFF mirror configured (OFF_LOCAL_DB set). The native client uses this
   // to decide whether to route OFF lookups through the server proxy
@@ -48,7 +50,8 @@ router.get('/env-locks', requireAuth, wrap(async (req, res) => {
   // section. off_local_only surfaces the air-gap policy so the UI can
   // call it out separately. See server/lib/off-local.js. Issue #22.
   const off_local = !!process.env.OFF_LOCAL_DB;
-  const off_local_only = off_local && !!process.env.OFF_LOCAL_ONLY;
+  // Air-gap holds on the setting alone, mirror or not (lib/off-local.js).
+  const off_local_only = airGapEnv();
   // lifttrace_connected: true when this user has at least one active
   // (non-expired) API token with the write:workouts scope. That scope is
   // what LiftTrace pushes workouts through, so its presence is the
@@ -76,6 +79,8 @@ router.get('/env-locks', requireAuth, wrap(async (req, res) => {
     smtp: isSmtpEnvLocked(),
     ai: aiLocked,
     ai_enabled,
+    ai_provider,
+    ai_model,
     off_local,
     off_local_only,
     oidc_provider_ids: getEnvLockedProviderIds(),
@@ -87,6 +92,24 @@ router.get('/env-locks', requireAuth, wrap(async (req, res) => {
     lifttrace_connected,
     backup_locked,
   });
+}));
+
+// ── /api/app-config/defaults: language, formats and energy for everyone ──
+// who hasn't chosen their own (nutritrace#326). Anyone may read them, signed
+// in or not and before setup (index.js lets this through): the sign-in page
+// and the setup wizard start from them, and they say nothing private.
+router.get('/defaults', wrap((req, res) => {
+  res.json(getInstanceDefaults());
+}));
+
+// body: { values: { key: value | null } }; null takes a default away.
+router.put('/defaults', requireAuth, requireAdmin, wrap((req, res) => {
+  try {
+    res.json(setInstanceDefaults(req.body?.values));
+  } catch (e) {
+    if (!e.status) throw e;
+    res.status(e.status).json({ error: e.message });
+  }
 }));
 
 // ── GET /api/app-config/sharing — sharing status + per-category counts (any auth user) ───

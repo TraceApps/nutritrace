@@ -18,6 +18,7 @@ import { offNutritionStatus, needsFullLookup } from './off-nutrition.js';
 import { callAI, callAIProxy } from './aiChat.js';
 import { envLocks } from '../stores/settings.js';
 import { foldText } from './search-text.js';
+import { dayBefore } from './prev-day.js';
 
 // ── Step 1: AI parses the input string into structured items ──────────────
 
@@ -180,11 +181,11 @@ export async function parseInput(text, userMealNames) {
  */
 export function resolveMealSlot(mealName, mealNames) {
   if (!mealName || !Array.isArray(mealNames) || mealNames.length === 0) return null;
-  const target = String(mealName).toLowerCase().trim();
+  const target = foldText(mealName).trim();
   if (!target) return null;
 
-  // 1. Exact case-insensitive match
-  const direct = mealNames.findIndex(n => String(n).toLowerCase() === target);
+  // 1. Exact match, ignoring case and accents ("Dejeuner" is "Déjeuner")
+  const direct = mealNames.findIndex(n => foldText(n) === target);
   if (direct >= 0) return direct;
 
   // 2. Substring match — prefer the SHORTEST matching slot name to avoid
@@ -192,7 +193,7 @@ export function resolveMealSlot(mealName, mealNames) {
   let bestSubstr = -1;
   let bestSubstrLen = Infinity;
   for (let i = 0; i < mealNames.length; i++) {
-    const ln = String(mealNames[i]).toLowerCase();
+    const ln = foldText(mealNames[i]);
     if (ln === target) return i; // double-check exact (shouldn't reach here but safe)
     if (ln.includes(target) || target.includes(ln)) {
       if (ln.length < bestSubstrLen) {
@@ -216,12 +217,12 @@ export function resolveMealSlot(mealName, mealNames) {
     // (handles "Snack 1" picking up "snack" as a prefix). Returns the first
     // such slot which is typically the user's "first" snack.
     for (let i = 0; i < mealNames.length; i++) {
-      const ln = String(mealNames[i]).toLowerCase();
+      const ln = foldText(mealNames[i]);
       if (aliasList.some(a => ln.startsWith(a))) return i;
     }
     // Second pass: any substring match (e.g. "Mid-afternoon Snack")
     for (let i = 0; i < mealNames.length; i++) {
-      const ln = String(mealNames[i]).toLowerCase();
+      const ln = foldText(mealNames[i]);
       if (aliasList.some(a => ln.includes(a))) return i;
     }
   }
@@ -245,18 +246,19 @@ export function resolveMealSlot(mealName, mealNames) {
  *   - For 'yesterday': best is a synthetic { name, items: [...yesterday's foods] }
  *     where the inner items are full food records ready to write to today's diary
  */
-export async function matchItem(parsedItem) {
+export async function matchItem(parsedItem, { date } = {}) {
   const kind = parsedItem.kind || 'food';
   if (kind === 'meal') return _matchMeal(parsedItem, false);
   if (kind === 'recipe') return _matchMeal(parsedItem, true);
-  if (kind === 'yesterday') return _matchYesterday(parsedItem);
+  if (kind === 'yesterday') return _matchYesterday(parsedItem, date);
   if (kind === 'water') return _matchWater(parsedItem);
   return _matchFood(parsedItem);
 }
 
-/** Match all parsed items in parallel. */
-export async function matchItems(parsedItems) {
-  return Promise.all(parsedItems.map(matchItem));
+/** Match all parsed items in parallel. `date`: the day they'll be logged
+ *  to ("same as yesterday" is the day before it; today when not given). */
+export async function matchItems(parsedItems, { date } = {}) {
+  return Promise.all(parsedItems.map(it => matchItem(it, { date })));
 }
 
 // ── _matchFood: existing food search (local + OFF) ────────────────────────
@@ -267,10 +269,10 @@ async function _matchFood(parsedItem) {
   // ── 1. Local foods ──────────────────────────────────────────────────────
   try {
     const allFoods = await NtApi.getFoods();
-    const ql = query.toLowerCase();
+    const ql = foldText(query);
     const matches = (allFoods || []).filter(f => {
-      const n = (f.name || '').toLowerCase();
-      const b = (f.brand || '').toLowerCase();
+      const n = foldText(f.name);
+      const b = foldText(f.brand);
       return ql.split(/\s+/).every(tok => n.includes(tok) || b.includes(tok));
     });
 
@@ -289,8 +291,8 @@ async function _matchFood(parsedItem) {
         const fa = freqMap[a.id || a.name] || 0;
         const fb = freqMap[b.id || b.name] || 0;
         if (fb !== fa) return fb - fa;
-        const ea = (a.name || '').toLowerCase() === ql ? 1 : 0;
-        const eb = (b.name || '').toLowerCase() === ql ? 1 : 0;
+        const ea = foldText(a.name) === ql ? 1 : 0;
+        const eb = foldText(b.name) === ql ? 1 : 0;
         if (eb !== ea) return eb - ea;
         return (a.name || '').length - (b.name || '').length;
       });
@@ -361,8 +363,8 @@ async function _matchMeal(parsedItem, isRecipe) {
     }
     // Sort by exact-name boost, then shortest name (most specific match)
     const ranked = [...matches].sort((a, b) => {
-      const ea = (a.name || '').toLowerCase() === query ? 1 : 0;
-      const eb = (b.name || '').toLowerCase() === query ? 1 : 0;
+      const ea = foldText(a.name) === query ? 1 : 0;
+      const eb = foldText(b.name) === query ? 1 : 0;
       if (eb !== ea) return eb - ea;
       return (a.name || '').length - (b.name || '').length;
     });
@@ -378,12 +380,12 @@ async function _matchMeal(parsedItem, isRecipe) {
 // The AI sets `name` to the meal slot name they want to repeat (e.g. "Lunch").
 // We resolve that to a slot index, fetch yesterday's diary, and return all
 // items in that slot as a synthetic "meal" so saveItems can expand them.
-async function _matchYesterday(parsedItem) {
+// Yesterday is the day before the one being logged to (#280), not before
+// today.
+async function _matchYesterday(parsedItem, date) {
   const out = { item: parsedItem, candidates: [], best: null, source: 'yesterday' };
   try {
-    const yesterday = new Date();
-    yesterday.setDate(yesterday.getDate() - 1);
-    const yDateStr = yesterday.toLocaleDateString('sv-SE');
+    const yDateStr = dayBefore(date);
     const entry = await NtApi.getDiaryDate(yDateStr);
     if (!entry || !entry.items || entry.items.length === 0) return out;
 

@@ -1,93 +1,85 @@
 /**
- * local-backup.js — full device-to-device backup as a single .zip file.
+ * local-backup.js: the Android app's own backup when it has no server, one
+ * .zip file.
  *
- * Used when the user is on local-only mode (no server) and wants to migrate
- * from one device to another, OR when a server-connected user wants a
- * portable snapshot they can carry around.
+ * Format 2 (since v1.5.0):
+ *   - manifest.json   { version, exportedAt, appVersion, counts, installs }
+ *                     (installs: this phone's ids, which its diary items carry)
+ *   - <table>.json    every row of BACKUP_TABLES (restore-local.js), as stored
+ *   - settings.json   the settings (backup-settings.js: no keys or passwords)
+ *   - pictures.json   { address a row has: file in images/ }
+ *   - images/*        the pictures themselves
+ * Format 1 had the rows as the app shows them, without the wearable data
+ * (it was always empty), and still restores.
  *
- * The bundle contains:
- *   - manifest.json     (version, exportedAt, counts)
- *   - foods.json        (all local foods)
- *   - meals.json        (all local meals + recipes, recipes have is_recipe=1)
- *   - diary.json        (all diary entries with body_stats and water)
- *   - wellness.json     (all wellness_data rows: fitbit, garmin, withings, health_connect)
- *   - workouts.json     (all workout entries)
- *   - activity.json     (manual activity entries from the Diary's Activity section)
- *   - settings.json     (all USER_PREFS — DEVICE_PREFS and SERVER_ADMIN are excluded)
- *   - images/<id>.jpg   (binary image files for each food/meal that has an imgUrl,
- *                       referenced from the JSON via "img:images/<id>.jpg")
- *
- * Restore reverses the process: extracts the ZIP, writes images back to the
- * Capacitor Filesystem (or keeps them as data: URLs on PWA), rewrites img_url
- * fields to point to the new file paths, then upserts everything into the
- * local database.
+ * Making one either has everything or fails and says why. Restoring adds and
+ * brings back, and never takes away (restore-local.js); a file it can't read
+ * changes nothing.
  */
 
 import JSZip from 'jszip';
-import { isNative } from './platform.js';
+import { resolveAssetUrl } from './platform.js';
+import { isPhonePicture, surelyThisPhones } from './phone-pictures.js';
+import { phoneFileAddress } from './image-address.js';
+import { BACKUP_TABLES, readBackupRows, restoreRows, rowsFromExport } from './restore-local.js';
+import { backupSettings } from './backup-settings.js';
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
+const FORMAT = 2;
+const PICTURE_TIMEOUT_MS = 15_000;
 
-/**
- * Read an image at any local URL and return its bytes + extension.
- * Handles: data: URLs, http(s):// URLs, file:// paths, blob: URLs.
- * Returns null if the image can't be loaded (network error, missing file, etc.)
- */
-async function _loadImageBytes(imgUrl) {
-  if (!imgUrl || typeof imgUrl !== 'string') return null;
+const parsed = v => { if (typeof v !== 'string') return v; try { return JSON.parse(v); } catch { return null; } };
+
+/** Read a picture. Null when there is none to read (deleted, or on the web
+ *  with no connection): its address stays in the row. A file that is there
+ *  and can't be read is an error, not a backup without it. */
+async function _loadPicture(url, unreachable) {
+  const own = phoneFileAddress(url);
+  if (isPhonePicture(own)) {
+    const { Filesystem } = await import('@capacitor/filesystem');
+    try { await Filesystem.stat({ path: own }); } catch { return null; }
+    const { data } = await Filesystem.readFile({ path: own });
+    return { data, base64: true, ext: own.split('.').pop() };
+  }
+  if (own.startsWith('file:')) return null;
+  const shown = resolveAssetUrl(url);
+  let host = '';
+  try { host = new URL(shown, globalThis.location?.href).host; } catch { return null; }
+  if ((unreachable.get(host) || 0) >= 3) return null;
   try {
-    // data: URLs — decode the base64 portion directly
-    if (imgUrl.startsWith('data:')) {
-      const m = imgUrl.match(/^data:(image\/[a-z]+);base64,(.+)$/);
-      if (!m) return null;
-      const mime = m[1];
-      const b64 = m[2];
-      const bin = atob(b64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      const ext = mime.split('/')[1] || 'jpg';
-      return { bytes, ext };
-    }
-    // file:// on native — use Capacitor Filesystem
-    if (isNative && imgUrl.startsWith('file://')) {
-      try {
-        const { Filesystem } = await import('@capacitor/filesystem');
-        // Try to read as base64. The directory is encoded in the URI itself.
-        const result = await Filesystem.readFile({ path: imgUrl });
-        const b64 = result.data;
-        if (typeof b64 !== 'string') return null;
-        const bin = atob(b64);
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        const ext = imgUrl.match(/\.([a-z0-9]+)(\?|$)/i)?.[1] || 'jpg';
-        return { bytes, ext };
-      } catch (e) {
-        // Fall through to fetch() attempt
-      }
-    }
-    // Everything else — try a regular fetch
-    const r = await fetch(imgUrl);
-    if (!r.ok) return null;
-    const blob = await r.blob();
-    const buf = await blob.arrayBuffer();
-    const ext = (blob.type && blob.type.split('/')[1]) || imgUrl.match(/\.([a-z0-9]+)(\?|$)/i)?.[1] || 'jpg';
-    return { bytes: new Uint8Array(buf), ext };
+    const r = await fetch(shown, { signal: globalThis.AbortSignal?.timeout?.(PICTURE_TIMEOUT_MS) });
+    const type = r.ok ? String(r.headers.get('content-type') || '') : '';
+    if (!type.startsWith('image/')) return null;
+    return { data: new Uint8Array(await r.arrayBuffer()), ext: type.slice(6) };
   } catch {
+    unreachable.set(host, (unreachable.get(host) || 0) + 1);
     return null;
   }
 }
 
-/** Build a deterministic image filename inside the ZIP for a food/meal record. */
-function _imageFilename(prefix, id, ext) {
-  return `images/${prefix}-${id}.${ext}`;
+/** Each picture address in `rows` and `settings` through `fn`. */
+function _mapPictures(rows, settings, fn) {
+  const inItems = v => {
+    const items = parsed(v);
+    if (!Array.isArray(items)) return v;
+    return items.map(it => (it && typeof it === 'object' ? {
+      ...it, ...(it.imgUrl ? { imgUrl: fn(it.imgUrl, 'item') } : {}), ...(Array.isArray(it._splitItems) ? { _splitItems: inItems(it._splitItems) } : {}),
+    } : it));
+  };
+  const own = r => (r.img_url ? { ...r, img_url: fn(r.img_url, 'row') } : r);
+  return {
+    rows: {
+      ...rows,
+      foods: rows.foods.map(own),
+      meals: rows.meals.map(m => ({ ...own(m), items: inItems(m.items) })),
+      diary: rows.diary.map(d => ({ ...d, items: inItems(d.items) })),
+    },
+    settings: settings.localUserAvatar ? { ...settings, localUserAvatar: fn(settings.localUserAvatar, 'row') } : settings,
+  };
 }
 
-// ── Export ──────────────────────────────────────────────────────────────────
-
 /**
- * Build a full local backup ZIP and return it as a Blob.
- * Images are ALWAYS embedded — backups must be self-contained for true
- * phone-to-phone transfer (matching the server-side full-backup behavior).
+ * Build a full local backup ZIP and return it as a Blob. Pictures are always
+ * in it: it must be enough on its own to move to another phone.
  *
  * @param {Object} opts
  * @param {(progress: number, label: string) => void} [opts.onProgress]
@@ -95,338 +87,123 @@ function _imageFilename(prefix, id, ext) {
  */
 export async function exportLocalBackup(opts = {}) {
   const onProgress = opts.onProgress || (() => {});
-
   onProgress(0, 'Reading data…');
 
-  // Pull everything from local DB. Use the unified API so PWA + native
-  // both work — NtApi auto-routes to native SQLite or server depending on mode.
-  const { NtApi } = await import('./api.js');
-  const { DB }     = await import('./db.js');
+  const { DB } = await import('./db.js');
+  const { dbOwnInstallIds } = await import('./db-native.js');
+  const rows = await readBackupRows();
+  const settings = backupSettings(DB.getAllSettings());
 
-  let foods = [], meals = [], recipes = [], diary = [], wellness = [], workouts = [], activity = [], fasts = [];
-
-  try { foods    = await NtApi.getFoods()    || []; } catch {}
-  try { meals    = await NtApi.getMeals()    || []; } catch {}
-  try { recipes  = await NtApi.getRecipes()  || []; } catch {}
-  try { diary    = await NtApi.getAllDiary() || []; } catch {}
-  // Activity — manual exercise calorie entries (server-only path)
-  try { activity = await NtApi.getActivityRange('1900-01-01', '2999-12-31') || []; } catch {}
-  // Intermittent fasting log — completed + active fasts
-  try { fasts    = await NtApi.get('/api/fasts?limit=10000') || []; } catch {}
-
-  // Wellness + workouts are native-only (PWA reads from server endpoints not unified API)
-  if (isNative) {
-    try {
-      const { dbGetWellnessGrouped, dbGetWorkouts, dbGetWellnessByDate } = await import('./db-native.js');
-      const grouped = await dbGetWellnessGrouped('1900-01-01', '2999-12-31');
-      // Flatten { date: { metric: value } } back to row form. Include `source`
-      // + `metadata` so a restore preserves which wearable produced each row
-      // (fitbit vs garmin vs google_health) and Sleep Quality sub-metrics.
-      // Without these the restore would default every row to 'health_connect'
-      // and drop the stage-breakdown / workout-detail metadata JSON.
-      wellness = [];
-      for (const date of Object.keys(grouped || {})) {
-        try {
-          const rows = await dbGetWellnessByDate(date) || [];
-          for (const r of rows) {
-            wellness.push({
-              date: r.date,
-              metric_type: r.metric_type,
-              value: r.value,
-              source: r.source || 'health_connect',
-              metadata: r.metadata || null,
-            });
-          }
-        } catch {}
-      }
-      try { workouts = await dbGetWorkouts('1900-01-01', '2999-12-31') || []; } catch {}
-    } catch {}
-  }
-
-  // Settings — only USER_PREFS, never DEVICE_PREFS or admin keys
-  const allSettings = DB.getAllSettings();
-  let userPrefSet = null;
-  try {
-    const mod = await import('../stores/settings.js');
-    userPrefSet = mod.USER_PREFS;
-  } catch {}
-  const settings = {};
-  for (const [k, v] of Object.entries(allSettings || {})) {
-    if (!userPrefSet || userPrefSet.has(k)) settings[k] = v;
-  }
-
-  onProgress(15, 'Packing data…');
+  // A food's picture on the web comes along; the copies of its address in
+  // the diary and in meals find it there. A photo on this phone always does.
+  const wanted = new Set();
+  _mapPictures(rows, settings, (url, where) => {
+    if (typeof url === 'string' && !url.startsWith('data:') && (where === 'row' || isPhonePicture(phoneFileAddress(url)))) wanted.add(url);
+    return url;
+  });
 
   const zip = new JSZip();
-  const manifest = {
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    appVersion: (await import('./version.js').then(m => m.APP_VERSION).catch(() => 'unknown')),
-    counts: {
-      foods: foods.length,
-      meals: meals.length,
-      recipes: recipes.length,
-      diary: diary.length,
-      wellness: wellness.length,
-      workouts: workouts.length,
-      activity: activity.length,
-      fasts: fasts.length,
-      settings: Object.keys(settings).length,
-    },
-    includesImages: true,
-  };
-  zip.file('manifest.json', JSON.stringify(manifest, null, 2));
-
-  // ── Embed images (always — backups are self-contained) ──────────────────
-  // Walk foods + meals + recipes, load each imgUrl, embed in zip,
-  // rewrite the JSON's imgUrl to a relative "images/..." path so the
-  // restore process can find them.
-  {
-    const totalItems = foods.length + meals.length + recipes.length;
-    let processed = 0;
-
-    async function embedItem(item, prefix) {
-      processed++;
-      if (processed % 10 === 0) {
-        onProgress(15 + (processed / totalItems) * 60, `Packing images (${processed}/${totalItems})…`);
-      }
-      const url = item.imgUrl || item.img_url;
-      if (!url) return item;
-      const loaded = await _loadImageBytes(url);
-      if (!loaded) return { ...item, imgUrl: '', img_url: '' };
-      const filename = _imageFilename(prefix, item.id || item.client_id || processed, loaded.ext);
-      zip.file(filename, loaded.bytes);
-      return { ...item, imgUrl: filename, img_url: filename };
-    }
-
-    foods   = await Promise.all(foods.map(f   => embedItem(f, 'food')));
-    meals   = await Promise.all(meals.map(m   => embedItem(m, 'meal')));
-    recipes = await Promise.all(recipes.map(r => embedItem(r, 'recipe')));
+  const pictures = {}, unreachable = new Map(), urls = [...wanted];
+  for (let i = 0; i < urls.length; i += 6) {
+    onProgress(15 + (i / urls.length) * 60, `Packing images (${i}/${urls.length})…`);
+    await Promise.all(urls.slice(i, i + 6).map(async (url, n) => {
+      const got = await _loadPicture(url, unreachable);
+      if (!got) return;
+      const ext = String(got.ext).toLowerCase().replace(/[^a-z0-9].*$/, '').slice(0, 5) || 'jpg';
+      pictures[url] = `images/${i + n + 1}.${ext}`;
+      zip.file(pictures[url], got.data, got.base64 ? { base64: true } : {});
+    }));
   }
 
   onProgress(80, 'Writing JSON…');
-
-  zip.file('foods.json',    JSON.stringify(foods,    null, 2));
-  zip.file('meals.json',    JSON.stringify(meals,    null, 2));
-  zip.file('recipes.json',  JSON.stringify(recipes,  null, 2));
-  zip.file('diary.json',    JSON.stringify(diary,    null, 2));
-  zip.file('wellness.json', JSON.stringify(wellness, null, 2));
-  zip.file('workouts.json', JSON.stringify(workouts, null, 2));
-  zip.file('activity.json', JSON.stringify(activity, null, 2));
-  zip.file('fasts.json',    JSON.stringify(fasts,    null, 2));
+  const counts = Object.fromEntries(BACKUP_TABLES.map(t => [t, rows[t].length]));
+  zip.file('manifest.json', JSON.stringify({
+    app: 'nutritrace',
+    version: FORMAT,
+    exportedAt: new Date().toISOString(),
+    appVersion: (await import('./version.js').then(m => m.APP_VERSION).catch(() => 'unknown')),
+    installs: [...await dbOwnInstallIds()],
+    counts: { ...counts, settings: Object.keys(settings).length, pictures: Object.keys(pictures).length },
+  }, null, 2));
+  for (const t of BACKUP_TABLES) zip.file(`${t}.json`, JSON.stringify(rows[t]));
   zip.file('settings.json', JSON.stringify(settings, null, 2));
+  zip.file('pictures.json', JSON.stringify(pictures));
 
   onProgress(90, 'Compressing…');
-
   const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
-
   onProgress(100, 'Done');
   return blob;
 }
 
-// ── Import ──────────────────────────────────────────────────────────────────
+const _error = (code, message) => Object.assign(new Error(message), { code });
 
 /**
- * Restore a local backup ZIP into the device's local database.
- * Existing data is NOT cleared first — items are upserted.
+ * Restore a local backup ZIP into this phone's database. What is here and
+ * not in the backup stays.
  *
  * @param {Blob|File|ArrayBuffer} zipFile
  * @param {Object} opts
  * @param {(progress: number, label: string) => void} [opts.onProgress]
- * @returns {Promise<{counts: object}>}
+ * @returns {Promise<{counts: object, manifest: object}>}
  */
 export async function importLocalBackup(zipFile, opts = {}) {
   const onProgress = opts.onProgress || (() => {});
   onProgress(0, 'Reading backup…');
 
   const buf = zipFile instanceof Blob ? await zipFile.arrayBuffer() : zipFile;
-  const zip = await JSZip.loadAsync(buf);
-
-  // ── Parse the JSON files ─────────────────────────────────────────────────
-  async function readJson(name, def) {
-    const f = zip.file(name);
-    if (!f) return def;
-    try { return JSON.parse(await f.async('string')); } catch { return def; }
+  const zip = await JSZip.loadAsync(buf).catch(() => null);
+  if (!['manifest.json', 'foods.json', 'diary.json'].every(n => zip?.file(n))) {
+    throw _error('NOT_A_BACKUP', 'Not a NutriTrace backup file');
   }
+  // A file that is there and can't be read stops the restore.
+  const read = async (name, def) => (zip.file(name) ? JSON.parse(await zip.file(name).async('string')) : def);
 
-  const manifest = await readJson('manifest.json', { version: 1 });
-  if (manifest.version !== 1) {
-    throw new Error(`Unsupported backup version ${manifest.version}`);
+  const manifest = await read('manifest.json');
+  if (![1, FORMAT].includes(manifest?.version)) throw _error(manifest?.version > FORMAT ? 'NEWER_BACKUP' : 'NOT_A_BACKUP', `Unsupported backup version ${manifest?.version}`);
+
+  let rows, pictures = {};
+  if (manifest.version === 1) {
+    const [foods, meals, recipes, diary, activity, fasts, wellness, workouts, goalHistory] = await Promise.all(
+      ['foods', 'meals', 'recipes', 'diary', 'activity', 'fasts', 'wellness', 'workouts', 'goal_history'].map(n => read(`${n}.json`, [])));
+    rows = rowsFromExport({ foods, meals, recipes, diary, activity, fasts, wellness, workouts, goalHistory });
+  } else {
+    rows = {};
+    for (const t of BACKUP_TABLES) rows[t] = await read(`${t}.json`, []);
+    pictures = await read('pictures.json', {});
   }
+  let settings = backupSettings(await read('settings.json', {}));
 
-  let foods    = await readJson('foods.json', []);
-  let meals    = await readJson('meals.json', []);
-  let recipes  = await readJson('recipes.json', []);
-  const diary    = await readJson('diary.json', []);
-  const wellness = await readJson('wellness.json', []);
-  const workouts = await readJson('workouts.json', []);
-  const activity = await readJson('activity.json', []);
-  const fasts    = await readJson('fasts.json', []);
-  const settings = await readJson('settings.json', {});
-
+  // The pictures first: a full phone stops here, with nothing changed yet.
+  // Named with the time of the backup: 1.jpg of another one is another
+  // food's picture, and restoring this one again writes the same files.
   onProgress(20, 'Extracting images…');
-
-  // ── Restore images ───────────────────────────────────────────────────────
-  // For each item with imgUrl pointing to "images/...", extract the file from
-  // the ZIP and either write it back to the device's filesystem (native) or
-  // re-encode as a data: URL (PWA), then rewrite the imgUrl.
-  async function restoreItemImage(item) {
-    const path = item.imgUrl || item.img_url;
-    if (!path || !path.startsWith('images/')) return item;
-    const f = zip.file(path);
-    if (!f) return { ...item, imgUrl: '', img_url: '' };
-    try {
-      if (isNative) {
-        // Write to Capacitor Filesystem and store the resulting file:// URL
-        const { Filesystem, Directory } = await import('@capacitor/filesystem');
-        const b64 = await f.async('base64');
-        const filename = path.split('/').pop();
-        const writeRes = await Filesystem.writeFile({
-          path: `nutritrace-images/${filename}`,
-          data: b64,
-          directory: Directory.Data,
-          recursive: true,
-        });
-        return { ...item, imgUrl: writeRes.uri, img_url: writeRes.uri };
-      } else {
-        // PWA: encode as data: URL and let it ride
-        const blob = await f.async('blob');
-        const dataUrl = await new Promise((resolve) => {
-          const r = new FileReader();
-          r.onloadend = () => resolve(r.result);
-          r.readAsDataURL(blob);
-        });
-        return { ...item, imgUrl: dataUrl, img_url: dataUrl };
-      }
-    } catch {
-      return { ...item, imgUrl: '', img_url: '' };
-    }
+  const { Filesystem, Directory } = await import('@capacitor/filesystem');
+  const stamp = Date.parse(manifest.exportedAt) || Date.now();
+  const placed = new Map(), urls = new Set();
+  _mapPictures(rows, settings, url => { urls.add(url); return url; });
+  for (const url of urls) {
+    // Format 1 names the file itself.
+    const inZip = typeof url !== 'string' ? null : url.startsWith('images/') ? url : pictures[url];
+    if (!inZip) continue;
+    const file = zip.file(inZip);
+    if (!file) { if (url === inZip) placed.set(url, ''); continue; }
+    const own = phoneFileAddress(url);
+    // Still on this phone.
+    if (surelyThisPhones(own) && await Filesystem.stat({ path: own }).then(() => true, () => false)) continue;
+    const written = await Filesystem.writeFile({
+      path: `nutritrace-images/${stamp}-${inZip.split('/').pop().replace(/[^\w.-]/g, '_')}`,
+      data: await file.async('base64'), directory: Directory.Data, recursive: true,
+    });
+    placed.set(url, written.uri);
   }
-
-  foods   = await Promise.all(foods.map(restoreItemImage));
-  meals   = await Promise.all(meals.map(restoreItemImage));
-  recipes = await Promise.all(recipes.map(restoreItemImage));
+  ({ rows, settings } = _mapPictures(rows, settings, url => (placed.has(url) ? placed.get(url) : phoneFileAddress(url))));
 
   onProgress(50, 'Importing data…');
+  const counts = await restoreRows(rows, { installs: Array.isArray(manifest.installs) ? new Set(manifest.installs) : null });
 
-  // ── Write everything to the local DB ─────────────────────────────────────
-  const { NtApi } = await import('./api.js');
-  const { DB }     = await import('./db.js');
-
-  const counts = { foods: 0, meals: 0, recipes: 0, diary: 0, wellness: 0, workouts: 0, activity: 0, fasts: 0, settings: 0 };
-
-  if (isNative) {
-    try {
-      const {
-        dbCreateFood, dbCreateMeal, dbSaveDiaryDate, dbUpsertWellness,
-        dbUpsertFromServer, dbUpsertWorkoutFromServer, dbUpsertActivityFromServer,
-        dbStartFast, dbUpdateFast,
-      } = await import('./db-native.js');
-      // Foods / meals / recipes — prefer the *FromServer upsert path when the
-      // export carries an `id` (or `server_id`). Falling back to dbCreateFood
-      // for id-less exports keeps backward compat with old backups. The upsert
-      // path also means a second restore on top of an existing DB doesn't
-      // double up every row (previous behaviour created a new row each pass).
-      for (const food of foods) {
-        try {
-          if (food.id != null || food.server_id != null) {
-            await dbUpsertFromServer('foods', { ...food, id: food.id ?? food.server_id });
-          } else {
-            await dbCreateFood(food);
-          }
-          counts.foods++;
-        } catch {}
-      }
-      for (const meal of meals) {
-        try {
-          if (meal.id != null || meal.server_id != null) {
-            await dbUpsertFromServer('meals', { ...meal, id: meal.id ?? meal.server_id });
-          } else {
-            await dbCreateMeal(meal);
-          }
-          counts.meals++;
-        } catch {}
-      }
-      for (const recipe of recipes) {
-        try {
-          if (recipe.id != null || recipe.server_id != null) {
-            await dbUpsertFromServer('meals', { ...recipe, is_recipe: 1, id: recipe.id ?? recipe.server_id });
-          } else {
-            await dbCreateMeal({ ...recipe, is_recipe: 1 });
-          }
-          counts.recipes++;
-        } catch {}
-      }
-      for (const entry of diary) {
-        if (!entry.date) continue;
-        try { await dbSaveDiaryDate(entry.date, entry); counts.diary++; } catch {}
-      }
-      for (const w of wellness) {
-        if (!w.date || !w.metric_type) continue;
-        try {
-          await dbUpsertWellness(w.date, w.source || 'health_connect', w.metric_type, w.value, w.metadata || {});
-          counts.wellness++;
-        } catch {}
-      }
-      // Workouts — replay via server-shaped upsert so we survive a second
-      // restore without doubling rows and so gps_data carries through.
-      counts.workouts = 0;
-      for (const w of workouts) {
-        try {
-          await dbUpsertWorkoutFromServer({ ...w, id: w.server_id ?? w.id });
-          counts.workouts++;
-        } catch {}
-      }
-      // Manual activity_log entries (rc.7) — same upsert-from-server pattern.
-      counts.activity = 0;
-      for (const a of activity) {
-        try {
-          await dbUpsertActivityFromServer({ ...a, id: a.server_id ?? a.id });
-          counts.activity++;
-        } catch {}
-      }
-      // Fasts — replay completed + active fasts. Use dbStartFast + dbUpdateFast
-      // so the local sync_status pipeline applies correctly.
-      for (const f of fasts) {
-        if (!f.start_at) continue;
-        try {
-          const row = await dbStartFast({ goal_hours: f.goal_hours, start_at: f.start_at });
-          if (f.end_at) await dbUpdateFast(row.id, { end_at: f.end_at });
-          if (f.notes)  await dbUpdateFast(row.id, { notes: f.notes });
-          counts.fasts++;
-        } catch {}
-      }
-    } catch (e) {
-      console.warn('[backup] native import failed:', e.message);
-    }
-  } else {
-    // PWA: server import endpoint
-    try {
-      await NtApi.post('/api/data/import', { foodList: foods, meals, recipes, diary, wellness, workouts, activity, fasts });
-      counts.foods    = foods.length;
-      counts.meals    = meals.length;
-      counts.recipes  = recipes.length;
-      counts.diary    = diary.length;
-      counts.wellness = wellness.length;
-      counts.workouts = workouts.length;
-      counts.activity = activity.length;
-      counts.fasts    = fasts.length;
-    } catch {}
-  }
-
-  // Settings — go through the bulk-set helper so server gets a single push
-  if (settings && typeof settings === 'object') {
-    try {
-      const { bulkSet } = await import('../stores/settings.js');
-      await bulkSet(settings);
-      counts.settings = Object.keys(settings).length;
-    } catch {
-      // Fallback: write each one directly
-      for (const [k, v] of Object.entries(settings)) {
-        try { DB.setSetting(k, v); counts.settings++; } catch {}
-      }
-    }
-  }
+  const { bulkSet } = await import('../stores/settings.js');
+  await bulkSet(settings);
+  counts.settings = Object.keys(settings).length;
 
   onProgress(100, 'Done');
   return { counts, manifest };

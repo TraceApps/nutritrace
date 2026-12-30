@@ -3,6 +3,12 @@ import path from 'path';
 import fs from 'fs';
 import { randomUUID } from 'crypto';
 import { foldText } from './lib/search-text.js';
+import { fillProfileFromSetup } from './lib/profile-fields.js';
+import { fieldTimesSql } from './lib/field-sync.js';
+import { SYNC_FIELDS } from './lib/sync-fields.js';
+import { ensureGoalHistoryBaseline } from './lib/goal-history-baseline.js';
+import { hydrationPct } from './lib/withings-hydration.js';
+import { clearDeletedValues } from './lib/setting-merge.js';
 
 const dbPath = process.env.DB_PATH || './nutritrace.db';
 fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -99,6 +105,28 @@ db.exec(`
     updated_at TEXT DEFAULT (datetime('now')),
     PRIMARY KEY (user_id, key)
   );
+
+  -- The goals in effect on each local calendar day (lib/goal-history.js):
+  -- one complete configuration per person per date, so a report on a past
+  -- week can compare intake with the target that was in effect then. Dates
+  -- before the first row are unknown on purpose; nothing is invented from
+  -- today's settings. field_times is part of the first version of the table;
+  -- a build that created goal_history without it is not supported.
+  CREATE TABLE IF NOT EXISTS goal_history (
+    user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    effective_date TEXT NOT NULL,
+    snapshot       TEXT NOT NULL,
+    changed_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL DEFAULT (datetime('now')),
+    source         TEXT DEFAULT NULL,
+    -- When each field of the snapshot last changed ({ field: time }), so
+    -- two devices changing different settings on one day merge as the
+    -- settings themselves do (lib/goal-history.js captureGoalSnapshot).
+    field_times    TEXT DEFAULT NULL,
+    PRIMARY KEY (user_id, effective_date)
+  );
+  CREATE INDEX IF NOT EXISTS idx_goal_history_user_date
+    ON goal_history(user_id, effective_date);
 
   CREATE TABLE IF NOT EXISTS app_config (
     key   TEXT PRIMARY KEY,
@@ -204,6 +232,25 @@ db.exec(`
     access_token   TEXT NOT NULL,
     access_secret  TEXT NOT NULL,
     garmin_user_id TEXT
+  );
+
+  -- Garmin Personal API (#279): the person's own API key and the access
+  -- token it buys, both encrypted (lib/token-crypto.js). One row per user
+  -- (0 in single-user mode), no FK like the other wearable token tables.
+  CREATE TABLE IF NOT EXISTS garmin_personal (
+    user_id          INTEGER PRIMARY KEY,
+    api_key          TEXT NOT NULL,
+    region           TEXT NOT NULL DEFAULT 'global',
+    access_token     TEXT,
+    token_expires_at TEXT,
+    key_expires_at   TEXT,
+    state            TEXT NOT NULL DEFAULT 'ok',
+    last_error       TEXT,
+    last_attempt_at  TEXT,
+    last_sync_at     TEXT,
+    backfilled_at    TEXT,
+    expiry_notice    TEXT,
+    created_at       TEXT DEFAULT (datetime('now'))
   );
 
   CREATE TABLE IF NOT EXISTS ai_chat_history (
@@ -635,53 +682,8 @@ if (!columnExists('user_settings', 'deleted_at')) {
   db.exec(`ALTER TABLE user_settings ADD COLUMN deleted_at TEXT DEFAULT NULL`);
 }
 
-// Issue #37: single-user mode (user_id IS NULL) accumulated duplicate diary
-// rows because SQLite UNIQUE(date, user_id) treats NULL as distinct, so the
-// PUT handler's UPSERT never fired. Each save inserted a new row and GET
-// returned the oldest, so the client's currentEntry never advanced past
-// [item1]. Subsequent saves sent [item1, itemN] (not the full cumulative
-// list), so no single row holds the user's full day — items are scattered.
-// Recovery: per date, union items across all rows (dedup by addedAt),
-// keep the latest-id row, replace its items with the merged set, delete
-// the older duplicates. Idempotent.
-try {
-  const dupDates = db.prepare(
-    `SELECT date FROM diary WHERE user_id IS NULL GROUP BY date HAVING COUNT(*) > 1`
-  ).all();
-  if (dupDates.length) {
-    let totalDeleted = 0;
-    const tx = db.transaction(() => {
-      for (const { date } of dupDates) {
-        const rows = db.prepare(
-          `SELECT id, items FROM diary WHERE user_id IS NULL AND date = ? ORDER BY id ASC`
-        ).all(date);
-        const merged = [];
-        const seen = new Set();
-        for (const r of rows) {
-          let items = [];
-          try { items = JSON.parse(r.items || '[]'); } catch {}
-          if (!Array.isArray(items)) continue;
-          for (const it of items) {
-            const key = it && it.addedAt ? `t:${it.addedAt}` : `f:${JSON.stringify(it)}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            merged.push(it);
-          }
-        }
-        merged.sort((a, b) => String(a?.addedAt || '').localeCompare(String(b?.addedAt || '')));
-        const keepId = rows[rows.length - 1].id;
-        db.prepare(`UPDATE diary SET items=?, updated_at=datetime('now') WHERE id=?`)
-          .run(JSON.stringify(merged), keepId);
-        const r = db.prepare(`DELETE FROM diary WHERE user_id IS NULL AND date = ? AND id != ?`).run(date, keepId);
-        totalDeleted += r.changes;
-      }
-    });
-    tx();
-    console.log(`[db] #37: merged single-user diary items across ${dupDates.length} dates, removed ${totalDeleted} duplicate rows`);
-  }
-} catch (e) {
-  console.warn(`[db] #37 diary consolidation failed:`, e.message || e);
-}
+
+
 
 // ── When the server last wrote a row (the Android pull's cursor) ──────────
 // updated_at on foods, meals, activities and fasts is when the edit was
@@ -711,6 +713,86 @@ for (const t of ['foods', 'meals', 'activity_log', 'fasts']) {
 for (const t of ['foods', 'meals', 'activity_log', 'fasts']) {
   if (!columnExists(t, 'client_key')) db.exec(`ALTER TABLE ${t} ADD COLUMN client_key TEXT DEFAULT NULL`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_${t}_client_key ON ${t}(user_id, client_key)`);
+}
+
+// ── When each field of a synced row last changed ──────────────────────────
+// field_times: { field: time, _base: time } (lib/field-sync.js). Two edits
+// of one row meet field by field, and the newer edit of each field stays
+// (routes/sync.js, and the routes a save sends what it changed to).
+// Triggers stamp every write that changes a field (the web, Trace, MCP,
+// imports, restores), unless the write stamps its own (a merged edit, at
+// the time it was made). A delete, or a row brought back, stamps
+// deleted_at: a delete made before a later edit doesn't win. Rows from
+// before count from their updated_at until their first write. A day's
+// measurements are fields of their own (body_stats.<key>,
+// lib/body-stats-merge.js): every write that changes one stamps it, set,
+// changed or taken away, and a day made with them stamps them from its own
+// time. A day's own updated_at moves with every food logged, so it stands
+// for none of them. Server only: never sent to an app.
+// ── Categories as a list (#332) ─────────────────────────────────────────
+// The app picks several categories; foods kept one (`category`, still the
+// first, for older apps, the API and exports) and meals none. Both keep the
+// list in `categories` (JSON); a food's single category becomes its list.
+// Before the field-time triggers below, which name every synced column.
+if (!columnExists('foods', 'categories')) {
+  db.exec(`ALTER TABLE foods ADD COLUMN categories TEXT DEFAULT NULL`);
+  db.exec(`UPDATE foods SET categories = json_array(trim(category)) WHERE category IS NOT NULL AND trim(category) != ''`);
+}
+if (!columnExists('meals', 'categories')) {
+  db.exec(`ALTER TABLE meals ADD COLUMN categories TEXT DEFAULT NULL`);
+}
+
+{
+  const stamped = { ...SYNC_FIELDS, user_settings: ['value'] };
+  for (const [t, fields] of Object.entries(stamped)) {
+    if (!columnExists(t, 'field_times')) db.exec(`ALTER TABLE ${t} ADD COLUMN field_times TEXT`);
+    db.exec(fieldTimesSql(t, [...fields, 'deleted_at']));
+    // A row from before the times counts from its last write (updated_at)
+    // until its first edit. A write that moves updated_at without changing
+    // any of these (logging a food bumps how often it was used) isn't an
+    // edit of them: their times start first, from the write before.
+    db.exec(`DROP TRIGGER IF EXISTS fs_${t}_base;
+      CREATE TRIGGER fs_${t}_base AFTER UPDATE OF updated_at ON ${t} FOR EACH ROW
+      WHEN OLD.updated_at IS NOT NULL AND NEW.updated_at IS NOT OLD.updated_at AND NEW.field_times IS OLD.field_times
+        AND (OLD.field_times IS NULL OR NOT json_valid(OLD.field_times) OR OLD.field_times = '{}')
+      BEGIN UPDATE ${t} SET field_times = CASE WHEN json_valid(field_times) AND field_times != '{}' THEN field_times ELSE json_object('_base', OLD.updated_at) END WHERE rowid = NEW.rowid; END;`);
+  }
+  if (!columnExists('diary', 'field_times')) db.exec(`ALTER TABLE diary ADD COLUMN field_times TEXT`);
+  const now = `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
+  const obj = c => `(CASE WHEN json_valid(${c}) AND json_type(${c}) = 'object' THEN ${c} ELSE '{}' END)`;
+  // The keys whose value differs between two body_stats (or that only one has).
+  // (20 and 20.0 are the same number.)
+  const changed = (o, n) => `SELECT n.key FROM json_each(${obj(n)}) n WHERE NOT EXISTS (
+      SELECT 1 FROM json_each(${obj(o)}) o WHERE o.key = n.key
+        AND (o.type = n.type OR (o.type IN ('integer', 'real') AND n.type IN ('integer', 'real')))
+        AND o.atom IS n.atom AND (o.atom IS NOT NULL OR o.type = 'null' OR o.value = n.value))
+    UNION SELECT o.key FROM json_each(${obj(o)}) o WHERE NOT EXISTS (SELECT 1 FROM json_each(${obj(n)}) n WHERE n.key = o.key)`;
+  const stamp = (o, n, at) => `(SELECT json_group_object(k, v) FROM (
+      SELECT key AS k, value AS v FROM json_each(CASE WHEN json_valid(field_times) THEN field_times ELSE '{}' END) WHERE key NOT IN (SELECT 'body_stats.' || key FROM (${changed(o, n)}))
+      UNION ALL SELECT 'body_stats.' || key, ${at} FROM (${changed(o, n)})))`;
+  db.exec(`
+    DROP TRIGGER IF EXISTS fs_diary_stats;
+    CREATE TRIGGER fs_diary_stats AFTER UPDATE OF body_stats ON diary FOR EACH ROW
+      WHEN OLD.body_stats IS NOT NEW.body_stats AND NEW.field_times IS OLD.field_times
+      BEGIN UPDATE diary SET field_times = ${stamp('OLD.body_stats', 'NEW.body_stats', now)} WHERE rowid = NEW.rowid; END;
+    DROP TRIGGER IF EXISTS fs_diary_stats_ins;
+    CREATE TRIGGER fs_diary_stats_ins AFTER INSERT ON diary FOR EACH ROW WHEN NEW.field_times IS NULL
+      BEGIN UPDATE diary SET field_times = ${stamp(`'{}'`, 'NEW.body_stats', `COALESCE(NEW.updated_at, ${now})`)} WHERE rowid = NEW.rowid; END;
+  `);
+}
+
+// Goal history starts now. An account that has none yet gets a snapshot of
+// its current settings dated today, so a report can tell "target known from
+// this day" from "before history": dates before it stay unknown on purpose,
+// because the settings of that time were never recorded. A full-backup
+// restore does the same for a backup from before goal history
+// (routes/full-backup.js), through the same helper.
+try {
+  for (const { id } of db.prepare('SELECT id FROM users').all()) {
+    ensureGoalHistoryBaseline(db, id);
+  }
+} catch (e) {
+  console.warn('[db] goal history baseline skipped:', e.message);
 }
 
 // ── When a day's note was last edited ─────────────────────────────────────
@@ -1037,6 +1119,106 @@ try {
   console.warn('[db] diary items shrink migration failed:', e.message || e);
 }
 
+// Issue #37: single-user mode (user_id IS NULL) accumulated duplicate diary
+// rows because SQLite UNIQUE(date, user_id) treats NULL as distinct, so an
+// UPSERT never fired. The PUT handler (#37), a diary import (#356) and a
+// Withings sync each added a row for a date that had one.
+//
+// Recovery, per date. Every reader and writer of a single-user day uses the
+// lowest-id row, so that row is the day as the app showed and saved it; the
+// others are copies that stopped changing when they were made. Of the live
+// rows (all rows when every one is deleted), the lowest-id one is kept:
+//   - items and water: the union, the kept row's first, without an entry
+//     that has a tombstone (deleted from the day) and without a copy of one
+//     already there (the same uuid, or the same time and content: a copy
+//     can carry a different uuid after the uuid backfill);
+//   - measurements: the kept row's, plus a measurement only another row has
+//     and the kept row never set or cleared (its field time), with its unit;
+//   - the note: the kept row's, else (never cleared there) the first other
+//     row's; completion: the kept row's set of marks, else the first other
+//     row's that has any, never mixed.
+// The others are deleted. It used to take the items only and keep the newest
+// row's water, note and measurements, so a Withings row with only a weight
+// lost the day's water. Runs after the diary's columns exist and before the
+// uuid backfill (which gives each copy of an entry a uuid of its own).
+// Idempotent.
+try {
+  const dupDates = db.prepare(
+    `SELECT date FROM diary WHERE user_id IS NULL GROUP BY date HAVING COUNT(*) > 1`
+  ).all();
+  if (dupDates.length) {
+    let totalDeleted = 0;
+    const _list = v => { try { const a = JSON.parse(v || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
+    const _obj = v => { try { const o = JSON.parse(v || '{}'); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch { return {}; } };
+    const _content = it => {
+      if (!it || typeof it !== 'object') return `f:${JSON.stringify(it)}`;
+      const { uuid: _u, ...rest } = it;
+      return `c:${JSON.stringify(rest)}`;
+    };
+    // A copy is matched against the rows before its own, never within its
+    // row: two identical glasses of water in one row are two glasses.
+    const _union = (lists, gone) => {
+      const out = [], seenUuid = new Set(), seenContent = new Set();
+      for (const list of lists) {
+        const kept = [];
+        for (const it of list) {
+          if (it?.uuid && gone.has(it.uuid)) continue;
+          if ((it?.uuid && seenUuid.has(it.uuid)) || seenContent.has(_content(it))) continue;
+          kept.push(it);
+        }
+        for (const it of kept) { if (it?.uuid) seenUuid.add(it.uuid); seenContent.add(_content(it)); }
+        out.push(...kept);
+      }
+      return out;
+    };
+    const LENGTHS = ['neck', 'waist', 'hips', 'chest', 'thighs', 'biceps', 'calves'];
+    const _unitOf = k => (k === 'weight' ? 'weight_unit' : LENGTHS.includes(k) ? 'lengths_unit' : null);
+    const tx = db.transaction(() => {
+      for (const { date } of dupDates) {
+        const all = db.prepare(`SELECT * FROM diary WHERE user_id IS NULL AND date = ? ORDER BY id ASC`).all(date);
+        const live = all.filter(r => !r.deleted_at);
+        const rows = live.length ? live : all;
+        const keep = rows[0];
+        const others = rows.slice(1);
+        const gone = kind => new Set(db.prepare(
+          `SELECT uuid FROM diary_tombstones WHERE user_id IS NULL AND date = ? AND kind = ?`
+        ).all(date, kind).map(t => t.uuid));
+        const items = _union(rows.map(r => _list(r.items)), gone('item'));
+        const water = _union(rows.map(r => _list(r.water)), gone('water'));
+        const keptTimes = _obj(keep.field_times);
+        const stats = _obj(keep.body_stats);
+        for (const r of others) {
+          const theirs = _obj(r.body_stats);
+          for (const [k, v] of Object.entries(theirs)) {
+            if (k === 'weight_unit' || k === 'lengths_unit') continue;
+            if (k in stats || keptTimes[`body_stats.${k}`]) continue;
+            stats[k] = v;
+            const unit = _unitOf(k);
+            if (unit && !(unit in stats) && theirs[unit] != null) stats[unit] = theirs[unit];
+          }
+        }
+        const noted = r => r.notes != null && r.notes !== '';
+        const noteRow = noted(keep) || keep.notes_updated_at ? keep : (others.find(noted) || keep);
+        const marked = r => r.completed_at != null || r.completed_meals != null || r.completion_marked_at != null || r.meal_marks_at != null;
+        const markRow = marked(keep) ? keep : (others.find(marked) || keep);
+        db.prepare(`UPDATE diary SET items = ?, water = ?, body_stats = ?, notes = ?, notes_updated_at = ?,
+            completed_at = ?, completion_marked_at = ?, completed_meals = ?, meal_marks_at = ?,
+            updated_at = datetime('now') WHERE id = ?`)
+          .run(JSON.stringify(items), JSON.stringify(water), JSON.stringify(stats),
+            noteRow.notes ?? null, noteRow.notes_updated_at ?? null,
+            markRow.completed_at ?? null, markRow.completion_marked_at ?? null, markRow.completed_meals ?? null, markRow.meal_marks_at ?? null,
+            keep.id);
+        const r = db.prepare(`DELETE FROM diary WHERE user_id IS NULL AND date = ? AND id != ?`).run(date, keep.id);
+        totalDeleted += r.changes;
+      }
+    });
+    tx();
+    console.log(`[db] #37: merged single-user diary days across ${dupDates.length} dates, removed ${totalDeleted} duplicate rows`);
+  }
+} catch (e) {
+  console.warn(`[db] #37 diary consolidation failed:`, e.message || e);
+}
+
 // ── Diary uuid backfill (Option C — per-item identity) ────────────────────
 // Every diary item and every water entry gets a stable uuid. New writes
 // carry a client-generated uuid; this one-shot pass fills in uuids on
@@ -1192,5 +1374,147 @@ try {
 } catch (e) {
   console.warn('[db] foods nutriment key canonicalization failed:', e?.message || e);
 }
+
+// #269: the first-run setup kept birthday and gender only as settings, so
+// accounts set up that way show an empty Profile. Once, copy them onto any
+// account that has none; from here on the settings routes do it as they
+// arrive (lib/profile-fields.js). Never overwrites what Profile set.
+try {
+  const done = db.prepare(`SELECT value FROM app_config WHERE key = 'profile_from_setup_v1'`).get();
+  if (!done) {
+    let changed = 0;
+    db.transaction(() => {
+      changed = fillProfileFromSetup(db);
+      db.prepare(`INSERT OR REPLACE INTO app_config (key, value) VALUES ('profile_from_setup_v1', ?)`)
+        .run(new Date().toISOString());
+    })();
+    if (changed > 0) console.log(`[db] birthday and gender from setup: ${changed} account(s) filled in`);
+  }
+} catch (e) {
+  console.warn('[db] birthday and gender from setup failed:', e?.message || e);
+}
+
+// ── Coaching (1.5) ─────────────────────────────────────────────────────────
+// A coach and a client. The coach asks, the client accepts or declines, and
+// either side (or an admin) can end it. A client can hold several requests
+// (one per coach), so asking never reveals who already has a coach, but only
+// one active coach: a second request can be accepted only after leaving the
+// first. Both people cascade: deleting either account removes the pairing.
+// Only adds: no existing table is rebuilt and no column changed.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS coach_clients (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    coach_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    status       TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'active', 'declined', 'ended')),
+    note         TEXT,
+    requested_at TEXT NOT NULL DEFAULT (datetime('now')),
+    responded_at TEXT,
+    ended_at     TEXT,
+    ended_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_coach_clients_coach ON coach_clients(coach_id, status);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_coach_clients_one_active
+    ON coach_clients(client_id) WHERE status = 'active';
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_coach_clients_one_request
+    ON coach_clients(coach_id, client_id) WHERE status = 'pending';
+`);
+// One conversation per pairing: text and at most one photo per message.
+// `uuid` comes from the sending device, so a message sent again after a
+// dropped connection is stored once. Deleting a message keeps the row
+// ("Message deleted") and drops its text and photo. Messages go with the
+// pairing, and the pairing with either account.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS coach_messages (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    uuid              TEXT NOT NULL UNIQUE,
+    pairing_id        INTEGER NOT NULL REFERENCES coach_clients(id) ON DELETE CASCADE,
+    sender_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    body              TEXT,
+    image_url         TEXT,
+    recommendation_id INTEGER,
+    read_at           TEXT,
+    created_at        TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at        TEXT NOT NULL DEFAULT (datetime('now')),
+    deleted_at        TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_coach_messages_pairing ON coach_messages(pairing_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_coach_messages_updated ON coach_messages(updated_at);
+`);
+// What a coach recommends: targets now; day plans, meals and recipes later.
+// The payload holds copies of everything it recommends. Only Accepted
+// changes anything (on the client's device, which then syncs). A newer
+// target recommendation replaces a pending one; ending the pairing
+// withdraws what is pending. Expired (a day plan's date passed) is
+// computed, never stored.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS coach_recommendations (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    pairing_id    INTEGER NOT NULL REFERENCES coach_clients(id) ON DELETE CASCADE,
+    coach_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind          TEXT NOT NULL CHECK (kind IN ('targets', 'day_plan', 'meal', 'recipe')),
+    date          TEXT,
+    payload       TEXT NOT NULL,
+    note          TEXT,
+    status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'declined', 'withdrawn', 'replaced')),
+    response_note TEXT,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    responded_at  TEXT,
+    updated_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    deleted_at    TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_coach_recs_pairing ON coach_recommendations(pairing_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_coach_recs_updated ON coach_recommendations(updated_at);
+`);
+// Before 1.5 shipped, dev builds allowed one pending or active row per client;
+// several pending requests are allowed now (the two indexes above).
+db.exec(`DROP INDEX IF EXISTS idx_coach_clients_open`);
+// An admin's invite can name a coach: the request is made when the new
+// account is created and waits for the person to answer it.
+if (!columnExists('invite_tokens', 'coach_id')) {
+  db.exec(`ALTER TABLE invite_tokens ADD COLUMN coach_id INTEGER REFERENCES users(id) ON DELETE SET NULL`);
+}
+
+// ── Withings body water: kilograms to percent (#350) ──────────────────────
+// Withings sends hydration in kg and it was stored as is under
+// body_water_pct, so Wellness and Statistics showed, say, 44.1 kg as 44.1 %.
+// New syncs store the percentage (routes/withings.js); this one-shot pass
+// turns the stored readings into it, from the same day's Withings weight, or
+// the nearest one within a week. synced_at is bumped so phones pull the
+// corrected value; a reading with no weight that close is left for the next
+// Withings sync to replace. (A restored backup from before this carries no
+// flag, so its readings are converted at the next start.)
+try {
+  const done = db.prepare(`SELECT value FROM app_config WHERE key = 'withings_hydration_pct_v1'`).get();
+  if (!done) {
+    const rows = db.prepare(`
+      SELECT w.id, w.value, (
+        SELECT wt.value FROM wellness_data wt
+        WHERE wt.user_id IS w.user_id AND wt.source = 'withings' AND wt.metric_type = 'weight_kg'
+          AND wt.value > 0 AND ABS(julianday(wt.date) - julianday(w.date)) <= 7
+        ORDER BY ABS(julianday(wt.date) - julianday(w.date)) LIMIT 1
+      ) AS weight FROM wellness_data w
+      WHERE w.source = 'withings' AND w.metric_type = 'body_water_pct'`).all();
+    const update = db.prepare(`UPDATE wellness_data SET value = ?, synced_at = datetime('now') WHERE id = ?`);
+    let changed = 0;
+    db.transaction(() => {
+      for (const r of rows) {
+        const pct = hydrationPct(r.value, r.weight);
+        if (pct != null) { update.run(pct, r.id); changed++; }
+      }
+      db.prepare(`INSERT OR REPLACE INTO app_config (key, value) VALUES ('withings_hydration_pct_v1', ?)`)
+        .run(new Date().toISOString());
+    })();
+    if (changed > 0) console.log(`[db] Withings body water: ${changed} readings turned from kg into percent`);
+  }
+} catch (e) {
+  console.warn('[db] Withings body water migration failed:', e.message || e);
+}
+
+// Settings cleared before a clear took their values too were still used
+// (reminders kept going out with the old push token).
+clearDeletedValues(db);
 
 export default db;

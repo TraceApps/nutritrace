@@ -15,6 +15,12 @@
  * arrived from another device exactly as it merges the phone's (routes/sync.js).
  */
 
+import { sameValue } from './field-sync.js';
+import { GOAL_HISTORY_FIELDS } from './goal-snapshot.js';
+import { SYNC_FIELDS, SYNC_JSON } from './sync-fields.js';
+import { foodCategoryFields } from './categories.js';
+import { serverMediaSource } from './server-media.js';
+
 /** Was this error the server being unreachable, rather than a real answer? */
 export function isOfflineError(err) {
   if (!err) return false;
@@ -64,6 +70,9 @@ export function collapseOps(ops) {
   // null when queued ops say it wasn't; absent for ops queued before ops
   // recorded it.
   const noteAt = new Map();
+  // Which measurements the queued saves of a day changed, all of them
+  // together (see statsChanged); null once one of them can't say.
+  const stats = new Map();
   for (const op of ops || []) {
     if (!op || op.type !== 'diary' || !op.date) continue;
     const t = tombs.get(op.date) || { items: new Set(), water: new Set() };
@@ -71,6 +80,17 @@ export function collapseOps(ops) {
     for (const uuid of op.day?.deleted_uuids?.water || []) t.water.add(uuid);
     tombs.set(op.date, t);
     if ('note_at' in op) noteAt.set(op.date, op.note_at || noteAt.get(op.date) || null);
+    // Each measurement with the time of the last queued save that changed
+    // it. A save from before the queue said which it changed counts as all
+    // it holds, at its own time: queued with saves that say, the day then
+    // goes up whole, but each measurement keeps its time (body_stats_edits).
+    const had = stats.get(op.date) || { said: true, mixed: false, at: new Map() };
+    const opAt = new Date(op.at || Date.now()).toISOString();
+    const says = Array.isArray(op.stats_changed);
+    if (stats.has(op.date) && says !== had.said) had.mixed = true;
+    if (!says) had.said = false;
+    for (const k of says ? op.stats_changed : Object.keys(_stats(op.day?.body_stats ?? op.day?.bodyStats))) had.at.set(k, opAt);
+    stats.set(op.date, had);
     byDate.set(op.date, op);
   }
   return [...byDate.values()]
@@ -78,6 +98,14 @@ export function collapseOps(ops) {
       const t = tombs.get(op.date);
       const out = { ...op, day: { ...op.day, deleted_uuids: { items: [...t.items], water: [...t.water] } } };
       if (noteAt.has(op.date)) out.note_at = noteAt.get(op.date);
+      const st = stats.get(op.date);
+      delete out.stats_changed; delete out.stats_at;
+      if (st.said) { out.stats_changed = [...st.at.keys()]; out.stats_at = Object.fromEntries(st.at); }
+      // Mixed: the day goes up as the measurements its saves hold or say,
+      // each at its own time. One added elsewhere since, never seen here,
+      // stays (a measurement the older save took away comes back: it can't
+      // say so, and keeping one is the smaller loss).
+      else if (st.mixed) { out.stats_changed = [...st.at.keys()]; out.stats_at = Object.fromEntries(st.at); }
       return out;
     })
     .sort((a, b) => (a.seq || 0) - (b.seq || 0));
@@ -99,6 +127,17 @@ export function noteChangedAt(before, day, at) {
   return _noteOf(day) !== _noteOf(before) ? at : null;
 }
 
+const _stats = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+
+/** The measurements an offline save of a day changed (set, changed or
+ *  taken away), against the day as the person saw it. Kept on the queued
+ *  op, so the server changes only those (body_stats_changed) and keeps a
+ *  measurement made elsewhere meanwhile. */
+export function statsChanged(before, day) {
+  const a = _stats(before?.body_stats ?? before?.bodyStats), b = _stats(day?.body_stats ?? day?.bodyStats);
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(k => !sameValue(a[k], b[k]));
+}
+
 export function buildDiaryPush(ops, days) {
   const mirror = new Map((days || []).filter(d => d && d.date).map(d => [d.date, d]));
   const diary = collapseOps(ops).map(op => {
@@ -118,6 +157,9 @@ export function buildDiaryPush(ops, days) {
         ? { notes: _noteOf(op.day) || '', notes_updated_at: new Date(op.note_at || op.at || Date.now()).toISOString() }
         : {}),
       deleted_uuids: op.day?.deleted_uuids || { items: [], water: [] },
+      // Only the measurements changed offline, when the queue knows them.
+      ...(Array.isArray(op.stats_changed) ? { body_stats_changed: op.stats_changed } : {}),
+      ...(op.stats_at && Object.keys(op.stats_at).length ? { body_stats_edits: op.stats_at } : {}),
       updated_at: new Date(op.at || Date.now()).toISOString(),
       deleted_at: null,
     };
@@ -183,39 +225,170 @@ export function collapseCatalogOps(ops, table = 'foods') {
       else byId.set(id, { ...op, data: prev?.data });
       continue;
     }
+    // What the edits changed, together, each with the time of the last
+    // edit that changed it; null once one of them can't say. An edit queued
+    // before the app said (no list) changed every field it sends, at its own
+    // time: queued with ones that say, the row then goes up whole, but each
+    // field keeps the time of the edit that last changed it, not the
+    // latest edit's.
+    const edit = prev && prev.action !== 'create';
+    const changed = edit
+      ? (Array.isArray(prev.changed) && Array.isArray(op.changed) ? [...new Set([...prev.changed, ...op.changed])] : null)
+      : (Array.isArray(op.changed) ? op.changed : null);
+    let edits = null;
+    if (changed) {
+      edits = { ...(prev?.edits || {}) };
+      for (const f of op.changed) edits[f] = new Date(op.at || Date.now()).toISOString();
+    } else if (edit && (Array.isArray(prev.changed) || Array.isArray(op.changed) || prev.edits)) {
+      edits = { ...(prev.edits || _sentAt(prev, table)) };
+      Object.assign(edits, Array.isArray(op.changed)
+        ? Object.fromEntries(op.changed.map(f => [f, new Date(op.at || Date.now()).toISOString()]))
+        : _sentAt(op, table));
+    }
     byId.set(id, prev?.action === 'create'
       ? { ...prev, data: { ...prev.data, ...op.data }, seq: op.seq }
-      : { ...op, data: { ...(prev?.data || {}), ...op.data } });
+      : { ...op, data: { ...(prev?.data || {}), ...op.data }, changed, edits });
   }
   return [...byId.values()].sort((a, b) => (a.seq || 0) - (b.seq || 0));
+}
+
+// Every synced field a queued edit sends, at the edit's time.
+function _sentAt(op, table) {
+  const fields = SYNC_FIELDS[_SYNC_TABLE[table] || table] || [];
+  const at = new Date(op.at || Date.now()).toISOString();
+  const said = Array.isArray(op.changed) ? op.changed : Object.keys(pushShape(table, op.data || {}));
+  return Object.fromEntries(said.filter(f => fields.includes(f)).map(f => [f, at]));
 }
 
 const _catalogRow = (op) => {
   const temp = isTempId(op.id);
   const when = new Date(op.at || Date.now()).toISOString();
-  const row = {
-    client_id: temp ? Number(op.id) : null,
-    server_id: temp ? null : Number(op.id),
-    updated_at: when,
-    deleted_at: op.action === 'delete' ? when : null,
-    ...(op.data || {}),
-  };
-  // The app's own field name for a picture; the server wants img_url.
-  if (row.imgUrl && !row.img_url) row.img_url = row.imgUrl;
+  const own = { client_id: temp ? Number(op.id) : null, server_id: temp ? null : Number(op.id), updated_at: when, deleted_at: op.action === 'delete' ? when : null };
+  // When this was done here, and whether it's a delete: never the times of
+  // the copy it was made on, which the queued row carries too. Work queued
+  // by the app before it said what changed (no `v`) goes as it always did.
+  const row = op.v >= 2
+    ? { ...pushShape(op.table || 'foods', op.data || {}), ...own }
+    : { ...own, ...(op.data || {}) };
+  if (row.imgUrl && !row.img_url) row.img_url = serverMediaSource(row.imgUrl);
   delete row.imgUrl;
   delete row._pending;
+  delete row.changed_at;
+  delete row.field_times;
   row.id = undefined;
+  // The fields this edit changed, so the server leaves the rest as they are
+  // there (a change made elsewhere meanwhile stays).
+  // Without the list (an edit queued before the app said, with later ones),
+  // the row goes whole, each field with its own edit's time.
+  if (!temp && op.action === 'update') {
+    if (Array.isArray(op.changed)) row.changed_fields = op.changed;
+    if (op.edits && Object.keys(op.edits).length) row.field_edits = op.edits;
+  }
   return row;
 };
 
-/** Settings changed offline, one row per key, the last value winning. */
+const _SYNC_TABLE = { foods: 'foods', meals: 'meals', activity: 'activity_log', fasts: 'fasts' };
+
+/** A row as the sync push sends it: the server's name for a picture
+ *  (img_url), and a food's categories as the list with its first as
+ *  `category` for a server from before #332. */
+export function pushShape(table, row) {
+  const out = { ...(row || {}) };
+  if ('imgUrl' in out) { if (!out.img_url) out.img_url = serverMediaSource(out.imgUrl) || null; delete out.imgUrl; }
+  if (table === 'foods' && ('categories' in out || 'category' in out)) Object.assign(out, foodCategoryFields(out));
+  return out;
+}
+
+/** The synced fields `after` changes in `before` (a row as this browser
+ *  holds it): the fields an edit made on that copy changed. */
+export function changedSince(table, before, after) {
+  const t = _SYNC_TABLE[table] || table;
+  const fields = SYNC_FIELDS[t] || [];
+  const json = SYNC_JSON[t] || [];
+  const a = pushShape(table, before), b = pushShape(table, after);
+  return fields.filter(f => b[f] !== undefined && !sameValue(a[f], b[f], json.includes(f)));
+}
+
+/** The copy of a row a save was made on, as far as this browser can tell:
+ *  the server's time of its last write. */
+export const copyStamp = row => row?.changed_at || row?.updated_at || null;
+
+/** Settings changed offline, one row per key: the latest *edit* wins. Not the
+ *  last enqueued one — an early save whose request failed late gets a bigger
+ *  seq, and sending its old value over a newer edit was the bug. A tie goes
+ *  to the later queue entry. */
 export function collapseSettingOps(ops) {
   const byKey = new Map();
   for (const op of ops || []) {
     if (!op || op.type !== 'setting' || !op.key) continue;
-    byKey.set(op.key, { key: op.key, value: op.data, updated_at: new Date(op.at || Date.now()).toISOString() });
+    const at = Number(op.at) || 0;
+    const current = byKey.get(op.key);
+    if (current && (current.at > at || (current.at === at && current.seq >= (op.seq ?? -1)))) continue;
+    byKey.set(op.key, { key: op.key, value: op.data, at, seq: op.seq ?? -1 });
   }
-  return [...byKey.values()];
+  return [...byKey.values()].map(({ key, value, at }) => ({ key, value, updated_at: new Date(at || Date.now()).toISOString() }));
+}
+
+/**
+ * Goal history changed offline: one final snapshot per local calendar date.
+ * Unlike settings, dates must not collapse into each other: a Monday
+ * reconnect still needs Friday, Saturday and Sunday's own targets.
+ *
+ * Changes to one date merge field by field, by each field's own edit time:
+ * the value a claim carries is the value from the snapshot of the change
+ * that claimed it, never a later copy's. Two tabs can reach the shared
+ * queue out of order, and a tab that only changed the water goal must not
+ * hand its older goals copy to the field the other tab changed.
+ */
+export function collapseGoalHistoryOps(ops) {
+  const byDate = new Map();
+  for (const op of [...(ops || [])].sort((a, b) => (a.seq || 0) - (b.seq || 0))) {
+    if (!op || op.type !== 'goal_history' || !op.effective_date) continue;
+    let entry = byDate.get(op.effective_date);
+    if (!entry) {
+      entry = { effective_date: op.effective_date, snapshot: {}, field_times: {}, values: new Map(), at: 0 };
+      byDate.set(op.effective_date, entry);
+    }
+    // The latest complete copy stands for fields no one claimed; each
+    // claimed field takes its value from the change that claimed it, at its
+    // own time.
+    entry.snapshot = { ...entry.snapshot, ...(op.snapshot || {}) };
+    const claimed = op.field_times && typeof op.field_times === 'object' && !Array.isArray(op.field_times)
+      ? Object.keys(op.field_times)
+      : null;
+    // A change that names no field is a whole configuration (an older queue
+    // entry): it claims every field at its own time. A mix of whole and
+    // partial changes keeps each field's own time, so the fields a later
+    // whole copy merely carries don't lose their claim.
+    const fields = claimed && claimed.length ? claimed : GOAL_HISTORY_FIELDS;
+    for (const field of fields) {
+      const time = claimed && claimed.length ? op.field_times[field] : new Date(op.at || Date.now()).toISOString();
+      const ms = Date.parse(time);
+      // Whole seconds, the rule the app's settings merge uses (field-sync.js):
+      // a change queued later in the same second is the arriving one and wins.
+      const second = Number.isFinite(ms) ? Math.floor(ms / 1000) : NaN;
+      const was = entry.values.get(field);
+      if (!was || !Number.isFinite(was.second) || !Number.isFinite(second) || second >= was.second) {
+        entry.values.set(field, { second: Number.isFinite(second) ? second : 0, value: op.snapshot?.[field] });
+        entry.field_times[field] = time;
+      }
+    }
+    entry.at = op.at || entry.at;
+  }
+  return [...byDate.values()]
+    .sort((a, b) => String(a.effective_date).localeCompare(String(b.effective_date)))
+    .map(entry => {
+      const snapshot = { ...entry.snapshot };
+      for (const [field, claim] of entry.values) {
+        if (claim.value !== undefined) snapshot[field] = claim.value;
+      }
+      return {
+        effective_date: entry.effective_date,
+        snapshot,
+        field_times: entry.field_times,
+        changed_at: new Date(entry.at || Date.now()).toISOString(),
+      };
+    });
 }
 
 /** The /api/sync/push body for queued catalogue work. */
@@ -226,6 +399,7 @@ export function buildCatalogPush(ops) {
     activity: collapseCatalogOps(ops, 'activity').map(_catalogRow),
     fasts: collapseCatalogOps(ops, 'fasts').map(_catalogRow),
     settings: collapseSettingOps(ops),
+    goal_history: collapseGoalHistoryOps(ops),
     diary: [], wellness: [], workouts: [],
   };
 }

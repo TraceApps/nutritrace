@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { once } from 'node:events';
 import test, { after } from 'node:test';
+import { baseOf, changesOf, statsBase, statsChanges } from '../src/lib/sync-base.js';
+import * as categories from '../src/lib/categories.js';
+import { keptImageAddress } from '../src/lib/image-address.js';
 
 const temp = mkdtempSync(join(tmpdir(), 'nutritrace-recipe-sync-'));
 process.env.DB_PATH = join(temp, 'test.db');
@@ -31,6 +34,9 @@ after(async () => {
 // Execute the client modules with native SQLite and Capacitor boundaries
 // supplied by the fixture. Only module syntax/Vite's build flag are removed;
 // the production API mapping and complete pushChanges implementation run here.
+// Plain-HTTP media rewriting is covered by server-media.test.js.
+const serverMedia = { serverMediaUrl: u => u, serverMediaSource: u => u, keptImageAddress, restoreCachedAssetUrl: () => null, };
+
 function loadClient(file, names, bindings) {
   const source = readFileSync(new URL(`../src/lib/${file}`, import.meta.url), 'utf8')
     .replace(/^import\s+[\s\S]*?\s+from\s+['"][^'"]+['"];\r?\n/gm, '')
@@ -56,11 +62,11 @@ function fixture({ offline = false, useCache = true } = {}) {
   const localStorage = { getItem: key => storage.get(key) ?? null };
   const platform = loadClient('platform.js',
     ['resolveAssetUrl', 'setImageMap'], {
-      Capacitor: { isNativePlatform: () => true }, localStorage,
+      Capacitor: { isNativePlatform: () => true }, localStorage, ...serverMedia,
     });
   platform.setImageMap(useCache ? { [original]: cached, [base + original]: cached } : {});
   const bindings = {
-    ...platform, localStorage,
+    ...platform, localStorage, ...categories, ...serverMedia,
     getServerUrl: () => base, getAuthToken: () => null, apiUrl: path => base + path,
     dbGetMeal: async () => local,
     dbUpdateMeal: async (_id, row) => {
@@ -70,13 +76,17 @@ function fixture({ offline = false, useCache = true } = {}) {
     },
     schedulePush: () => {},
     dbGetPendingChanges: async () => ({ foods: [], meals: [local], diary: [] }),
-    dbGetPendingSettings: async () => [], dbGetPendingWorkouts: async () => [],
+    dbGetPendingSettings: async () => [], dbGetPendingGoalHistory: async () => [],
+    dbMarkGoalHistorySynced: async () => {}, dbUpsertGoalHistoryFromServer: async () => {},
+    dbGetPendingWorkouts: async () => [],
+    dbPendingCoachMessages: async () => [], dbUpsertCoachMessages: async () => {}, dbFailCoachMessage: async () => {}, dbForgetCoachMessage: async () => {}, dbPendingCoachAnswers: async () => [], dbUpsertCoachRecommendations: async () => {},
     // Account check, completion marks and diary ids: nothing to do here.
     localDataIsThisAccount: async () => true, dbGetCompletionOps: async () => [],
     dbDeleteCompletionOp: async () => {}, dbQueueCompletionOp: async () => null,
-    dbLinkDiaryItems: async () => 0, dbApplyServerWinner: async () => {}, dbSetClockOffset: async () => {}, serverKeepsNotes: async () => true, dbInstallId: async () => 'test-install', accountGeneration: () => 0,
+    dbLinkDiaryItems: async () => 0, dbStampMade: async () => {}, dbApplyServerWinner: async () => {}, dbSetClockOffset: async () => {}, serverKeepsNotes: async () => true, dbInstallId: async () => 'test-install', accountGeneration: () => 0,
     dbGetPendingDiaryTombstones: async () => ({}),
-    dbSetServerId: async () => {}, dbMarkSynced: async () => {},
+    dbSetServerId: async () => {}, dbMarkSynced: async () => {}, dbSetServerBase: async () => {},
+    baseOf, changesOf, statsBase, statsChanges,
     dbMarkWellnessSynced: async () => {}, dbPurgeSoftDeleted: async () => {},
     writable: value => ({ update: fn => { value = fn(value); } }),
     fetch: (url, options) => {

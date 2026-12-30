@@ -13,6 +13,7 @@ import {
   encryptClientSecret, invalidateDiscovery,
   isPasswordLoginEnabled, setPasswordLoginEnabled,
 } from '../lib/oidc.js';
+import { parseIdTokenAlg, resolveIdTokenAlg, DEFAULT_ID_TOKEN_ALG } from '../lib/oidc-alg.js';
 import { isProviderEnvLocked, getEnvLockedProviderIds, isPasswordLoginEnvLocked } from '../lib/oidc-env.js';
 
 // Refuse mutation when the provider was defined via OIDC_PROVIDER_*_* env
@@ -26,19 +27,26 @@ router.use(requireAuth, requireAdmin);
 const ALLOWED_AUTH_METHODS = new Set(['client_secret_post', 'client_secret_basic', 'none']);
 const ALLOWED_RESPONSE_TYPES = new Set(['code']);
 
+// A request the admin has to correct: 400 with the reason, not a 500.
+function _badRequest(message) {
+  const err = new Error(message);
+  err.status = 400;
+  return err;
+}
+
 function _coerceProvider(body, existing) {
   const get = (k, def) => body[k] !== undefined ? body[k] : (existing ? existing[k] : def);
 
   const issuer_url = String(get('issuer_url', '')).trim();
   const client_id  = String(get('client_id',  '')).trim();
   if (!issuer_url || !client_id) {
-    throw new Error('issuer_url and client_id are required');
+    throw _badRequest('issuer_url and client_id are required');
   }
 
   const redirectUris = Array.isArray(body.redirect_uris)
     ? body.redirect_uris.map(s => String(s || '').trim()).filter(Boolean)
     : (existing ? JSON.parse(existing.redirect_uris || '[]') : []);
-  if (!redirectUris.length) throw new Error('At least one redirect_uri is required');
+  if (!redirectUris.length) throw _badRequest('At least one redirect_uri is required');
 
   const responseTypes = Array.isArray(body.response_types)
     ? body.response_types.map(s => String(s).trim()).filter(t => ALLOWED_RESPONSE_TYPES.has(t))
@@ -51,6 +59,16 @@ function _coerceProvider(body, existing) {
 
   const scope = String(get('scope', 'openid profile email')).trim() || 'openid profile email';
 
+  // RS256 means "RS256 if the issuer offers it, else the issuer's own" (oidc-alg.js).
+  // The edit form sends the stored row back as is, so an older unknown value
+  // that comes back unchanged reads as the default instead of blocking the save.
+  const rawAlg = get('id_token_signed_response_alg', DEFAULT_ID_TOKEN_ALG);
+  const parsedAlg = parseIdTokenAlg(rawAlg);
+  if (parsedAlg.error && !(existing && rawAlg === existing.id_token_signed_response_alg)) {
+    throw _badRequest(`id_token_signed_response_alg: ${parsedAlg.error}`);
+  }
+  const idTokenAlg = parsedAlg.alg || DEFAULT_ID_TOKEN_ALG;
+
   return {
     issuer_url,
     client_id,
@@ -58,7 +76,7 @@ function _coerceProvider(body, existing) {
     response_types: JSON.stringify(responseTypes),
     token_endpoint_auth_method: authMethod,
     scope,
-    id_token_signed_response_alg: String(get('id_token_signed_response_alg', 'RS256')),
+    id_token_signed_response_alg: idTokenAlg,
     userinfo_signed_response_alg: String(get('userinfo_signed_response_alg', 'none')),
     request_timeout_ms: Math.max(1000, Math.min(120000, Number(get('request_timeout_ms', 30000)) || 30000)),
     auto_link_verified_email: get('auto_link_verified_email', 1) ? 1 : 0,
@@ -195,6 +213,7 @@ router.post('/providers/:id/test', wrap(async (req, res) => {
       scopes_supported: md.scopes_supported,
       response_types_supported: md.response_types_supported,
       id_token_signing_alg_values_supported: md.id_token_signing_alg_values_supported,
+      id_token_signed_response_alg: resolveIdTokenAlg(provider.id_token_signed_response_alg, md.id_token_signing_alg_values_supported),
     });
   } catch (e) {
     res.status(400).json({ ok: false, error: e?.message || 'Discovery failed' });

@@ -38,21 +38,33 @@ services:
       # Required if using user management — set a long random secret
       - JWT_SECRET=${JWT_SECRET}
       # Or mount a Swarm/Docker secret and set JWT_SECRET_FILE=/run/secrets/<name>
-      # Optional — at-rest encryption key for OIDC client secrets and wearable
-      # OAuth tokens. Defaults to a key derived from JWT_SECRET, which means
+      # Optional: at-rest encryption key for OIDC client secrets, wearable
+      # OAuth tokens and the tokens, keys and passwords saved in Settings (ntfy,
+      # Gotify, AI, USDA, Open Food Facts, Mealie, CookTrace). Defaults to a key
+      # derived from JWT_SECRET, which means
       # rotating JWT_SECRET also invalidates every encrypted secret. Set this
       # explicitly if you want to rotate session tokens independently.
       # - TOKEN_ENC_KEY=${TOKEN_ENC_KEY:-}
       # Optional — lockout recovery token (required for login page recovery)
       - RECOVERY_TOKEN=${RECOVERY_TOKEN:-}
-      # Optional — set to 1 ONLY when running on plain HTTP (no TLS in front).
-      # Without TLS, auth cookies default to Secure and the browser silently
-      # drops them after login, so every request 401s and the login screen
-      # keeps re-appearing. Common gotcha for first-time self-hosters on a
-      # LAN (#41, #43). Cookies travel in cleartext when this is on, so use
-      # only on a trusted network; for anything internet-facing put TLS in
-      # front (Caddy, nginx with Let's Encrypt, Cloudflare Tunnel, etc.).
+      # Optional: set to 1 only when browsers open the app over plain HTTP (no
+      # TLS in front). The sign-in cookie is HTTPS-only by default, so at a
+      # plain http:// address other than localhost the browser drops it and
+      # signing in loops back to the sign-in page (#41, #43). The cookie
+      # travels in cleartext when this is on, so use it only on a trusted
+      # network, and leave it off behind HTTPS (Caddy, nginx with Let's
+      # Encrypt, Cloudflare Tunnel, Tailscale Serve). See .env.example.
       # - INSECURE_COOKIES=${INSECURE_COOKIES:-}
+      # Optional: the full address people open the app at. Needed when your
+      # reverse proxy doesn't pass on the Host or X-Forwarded-Host header, or
+      # changes from the browser are refused. See .env.example.
+      # - PUBLIC_URL=${PUBLIC_URL:-}
+      # Optional: the server's time zone (default UTC), for backup file names
+      # and a backup schedule with no time zone of its own.
+      # - TZ=${TZ:-UTC}
+      # Optional: a dashboard allowed to show NutriTrace inside a frame
+      # (Homarr, Organizr, Home Assistant). Unset, a framed NutriTrace shows blank.
+      # - FRAME_ANCESTORS=${FRAME_ANCESTORS:-}
       # Optional — mount at a subpath instead of root (for reverse-proxy setups)
       # - BASE_URL=/nutritrace
       # Optional — log level: error | warn | info (default) | debug | trace
@@ -64,6 +76,14 @@ services:
       # default applies only when the host variable is truly unset.
       - TRACE_REQUEST_PATHS=${TRACE_REQUEST_PATHS-/api/diary,/api/sync/push}
       - TRACE_BODY_MAX_BYTES=${TRACE_BODY_MAX_BYTES:-32768}
+      # Optional: defaults for everyone who hasn't chosen their own (each
+      # one set here is locked in Settings > Users > Defaults for Everyone)
+      # - DEFAULT_LANGUAGE=${DEFAULT_LANGUAGE:-}                       # en | fr | de | es | ru | nb
+      # - DEFAULT_DATE_FORMAT=${DEFAULT_DATE_FORMAT:-}                 # ISO | US | EU | natural
+      # - DEFAULT_TIME_FORMAT=${DEFAULT_TIME_FORMAT:-}                 # 12h | 24h
+      # - DEFAULT_ENERGY_UNIT=${DEFAULT_ENERGY_UNIT:-}                 # kcal | kJ
+      # - DEFAULT_OFF_SEARCH_LANGUAGE=${DEFAULT_OFF_SEARCH_LANGUAGE:-} # en, fr, de, ...
+      # - DEFAULT_OFF_SEARCH_COUNTRY=${DEFAULT_OFF_SEARCH_COUNTRY:-}   # World, Germany, ...
       # Optional — SMTP email (for password reset & invites). Can also be set in Settings UI.
       - SMTP_HOST=${SMTP_HOST:-}
       - SMTP_PORT=${SMTP_PORT:-587}
@@ -113,6 +133,7 @@ services:
       # - OFF_LOCAL_DB=${OFF_LOCAL_DB:-}                        # e.g. /data/off-mirror/off.parquet
       # - OFF_LOCAL_ONLY=${OFF_LOCAL_ONLY:-}                    # 1 = air-gap mode, never call remote OFF
       # - OFF_LOCAL_URL=${OFF_LOCAL_URL:-}                      # override download source (defaults to HF Parquet)
+      # - OFF_LOCAL_COUNTRIES=${OFF_LOCAL_COUNTRIES:-}          # regional mirror, e.g. United States (keeps only those countries' products)
       # Any server env var may also be supplied via <NAME>_FILE, for example:
       # - SMTP_PASS_FILE=/run/secrets/nutritrace_smtp_pass
       # - AI_API_KEY_FILE=/run/secrets/nutritrace_ai_api_key

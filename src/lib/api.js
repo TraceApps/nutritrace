@@ -1,10 +1,19 @@
 /**
  * api.js - External API calls (Open Food Facts)
  */
-import { settingPrefix } from './setting-key.js';
-import { rankOFFResults } from './off-rank.js';
-import { offProductName } from './off-name.js';
-import { asSoldNutriments } from './off-nutrition-sets.js';
+import { settingPrefix, settingScope } from './setting-key.js';
+import { regionalDefault } from './regional-defaults.js';
+import { REGIONAL_OPTIONS } from '../../server/lib/regional-options.js';
+
+// A food search setting nobody chose: the server's default, else this
+// device's locale (nutritrace#326). Same rule as the settings stores, kept
+// here so this module stays store-free.
+function _regionalOff(key, fallback) {
+  return regionalDefault(key, fallback, { scope: settingScope(), allowed: REGIONAL_OPTIONS[key].values });
+}
+import { OFF_BASE, offLanguage, offCountryTag, offSearchUrl, offRetryWithoutCountry, offProductUrl, isOffSuccess, mapOffProduct, mapFullOffProduct, rankOffSearch } from './off-map.js';
+import { askWithBrands } from './off-brands.js';
+import { shareWithOff, OffShareError } from './off-contribute.js';
 
 // In native mode, call external APIs directly (no CORS in WebView).
 // In web mode, go through the server proxy to avoid CORS.
@@ -24,7 +33,7 @@ import { asSoldNutriments } from './off-nutrition-sets.js';
 async function _extFetch(url, { live = false } = {}) {
   const proxyPath = '/api/proxy?url=' + encodeURIComponent(url) + (live ? '&live=1' : '');
   if (isNative) {
-    const { CapacitorHttp } = await import('@capacitor/core');
+    const { NativeHttp } = await import('./native-http.js');
     const { apiUrl, getServerUrl, getAuthToken } = await import('./platform.js');
     let envLockedOffLocal = false;
     try {
@@ -39,7 +48,7 @@ async function _extFetch(url, { live = false } = {}) {
       const headers = { 'Accept': 'application/json' };
       const token = getAuthToken();
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      const resp = await CapacitorHttp.get({ url: proxyUrl, headers });
+      const resp = await NativeHttp.get({ url: proxyUrl, headers });
       return {
         ok: resp.status >= 200 && resp.status < 300,
         status: resp.status,
@@ -48,7 +57,7 @@ async function _extFetch(url, { live = false } = {}) {
     }
     // Default native path: direct call (bypasses WebView CORS, unchanged
     // behavior for all users who don't enable the local mirror).
-    const resp = await CapacitorHttp.get({ url, headers: { 'Accept': 'application/json' } });
+    const resp = await askWithBrands(url, u => NativeHttp.get({ url: u, headers: { 'Accept': 'application/json' } }));
     return {
       ok: resp.status >= 200 && resp.status < 300,
       status: resp.status,
@@ -69,53 +78,42 @@ function _getOffSearchCountry() {
   try {
     const setKey = settingPrefix() + 'offSearchCountry';
     const raw = localStorage.getItem(setKey);
-    if (!raw) return null;
-    const country = JSON.parse(raw);
-    if (!country || country === 'World') return null;
-    const slug = country.toLowerCase().replace(/\s+/g, '-');
-    return slug.startsWith('en:') ? slug : `en:${slug}`;
+    return offCountryTag(raw ? JSON.parse(raw) : _regionalOff('offSearchCountry', 'World'));
   } catch { return null; }
 }
 
-// Escape user-typed query text for search-a-licious. Lucene reserves
-// `+ - && || ! ( ) { } [ ] ^ " ~ * ? : \ /` and interpreting them as
-// query operators on raw user input can 500 the request (e.g. a user
-// typing "Ben & Jerry's" or "M&M's" would trip the parser). Backslash-
-// prefixing each reserved char (including `"`) keeps user intent intact
-// and prevents an unbalanced quote inside user text from closing the
-// country-filter quoted-term appended later in the query builder.
-function _luceneEscape(s) {
-  return String(s || '')
-    .replace(/[+\-!(){}\[\]^"~*?:\\\/]/g, '\\$&')
-    .replace(/&&/g, '\\&\\&')
-    .replace(/\|\|/g, '\\|\\|');
+// The search-a-licious URL for the user's OFF country and language. The
+// query escaping and the URL itself live in off-map.js, shared with the
+// server's MCP tools (#314).
+function _offSearchUrl(query, page, pageSize, country = _getOffSearchCountry()) {
+  return offSearchUrl(query, { page, pageSize, country, lang: _getOffSearchLanguage() });
 }
 
-// Build the search-a-licious URL. OFF's canonical text-search endpoint,
-// backed by ElasticSearch. Supports typo tolerance, fuzzy matching, and
-// multilingual analysis vs the deprecated v2 API's substring MongoDB
-// query. Country filter goes inline into `q` as Lucene syntax rather
-// than a separate query param (v2's `countries_tags=` is a no-op here).
-// Language filter uses `langs=` (v2 used `lc=`, ignored by search-a-licious).
-function _offSearchUrl(query, page, pageSize) {
+// One search page by the user's country. When Open Food Facts refuses the
+// country filter itself (it renamed the field once, and refused every such
+// search: #355), the same search goes again without it, so a search still
+// finds something; `countryDropped` says so. A search that still fails
+// throws, so the screen can say it failed instead of showing no results.
+async function _offSearchPage(query, page, pageSize) {
   const country = _getOffSearchCountry();
-  const escaped  = _luceneEscape(query);
-  const qWithFilter = country
-    ? `${escaped} +countries_tags:"${country}"`
-    : escaped;
-  const params = new URLSearchParams({
-    q: qWithFilter,
-    page_size: String(pageSize),
-    page: String(page),
-    langs: _getOffSearchLanguage(),
-  });
-  return `https://search.openfoodfacts.org/search?${params.toString()}`;
+  let res = await _extFetch(_offSearchUrl(query, page, pageSize, country));
+  let countryDropped = false;
+  if (!res.ok && country && offRetryWithoutCountry(res.status)) {
+    res = await _extFetch(_offSearchUrl(query, page, pageSize, null));
+    countryDropped = res.ok;
+  }
+  if (!res.ok) throw Object.assign(new Error(`Open Food Facts answered ${res.status}`), { status: res.status });
+  const data = await res.json();
+  // A local mirror without the countries column searched every country (#363).
+  if (country && data?.country_ignored) countryDropped = true;
+  // The country's own packaging first among equal matches (#363), whether
+  // or not the search could keep to the country.
+  return { data, countryDropped, country };
 }
 
 // Read the user's saved OFF language preference (short ISO 639-1 code
-// like 'en', 'fr', 'de'). Passed to OFF as `lc=<code>` so product
-// names, ingredients, categories, and labels come back translated to
-// the user's language when OFF has that translation. Defaults to 'en'
+// like 'en', 'fr', 'de'). Name search sends it as `langs=` (with English
+// alongside, see offSearchLangs in off-map.js). Defaults to 'en'
 // (matches the setting store default) so we don't have to special-case
 // null downstream. Same store-free localStorage pattern as
 // _getOffSearchCountry.
@@ -123,72 +121,25 @@ function _getOffSearchLanguage() {
   try {
     const setKey = settingPrefix() + 'offSearchLanguage';
     const raw = localStorage.getItem(setKey);
-    if (!raw) return 'en';
-    const lang = JSON.parse(raw);
-    if (!lang || typeof lang !== 'string') return 'en';
-    return lang.slice(0, 2).toLowerCase();
+    return offLanguage(raw ? JSON.parse(raw) : _regionalOff('offSearchLanguage', 'en'));
   } catch { return 'en'; }
+}
+
+// The user's Import Portion As setting for OFF ('per100g' or 'perServing').
+function _getOffImportPortion() {
+  let importPortion = 'per100g';
+  try {
+    const raw = localStorage.getItem(settingPrefix() + 'offImportPortion');
+    if (raw) importPortion = JSON.parse(raw);
+  } catch {}
+  return importPortion;
 }
 
 // Search result ordering (OFF relevance groups, then photos, completeness
 // and Nutri-Score) lives in off-rank.js. #192, #213.
 
-// Accept every "product was found" flavor OFF returns across API generations
-// and mirror paths:
-//   v3 live: { status: "success" }
-//   v3 live with data warnings: { status: "success_with_warnings" }
-//   v3 live with recoverable errors on some fields: { status: "success_with_errors" }
-//   v2 live + local OFF mirror: { status: 1 }
-// Falling back to a truthy `product` object handles any future envelope
-// wording change without a false-negative on real hits. Only outright
-// "no product" replies (status: "failure" / status: 0, or missing product
-// object) drop through as null.
-function _isOffSuccess(data) {
-  if (!data) return false;
-  const s = data.status;
-  if (s === 1) return true;
-  if (typeof s === 'string' && s.startsWith('success')) return true;
-  return !!data.product;
-}
-
-// OFF nutriment keys behind each NutriTrace nutrient, with the factor that
-// turns OFF's unit into ours (g to mg is 1000, g to mcg 1000000). Calories
-// are handled separately (kcal, or kJ / 4.184).
-const _OFF_NUTRIENTS = [
-  ['kilojoules', 'energy'],
-  ['fat', 'fat'],
-  ['saturated-fat', 'saturated-fat'],
-  ['trans-fat', 'trans-fat'],
-  ['polyunsaturated-fat', 'polyunsaturated-fat'],
-  ['monounsaturated-fat', 'monounsaturated-fat'],
-  ['carbohydrates', 'carbohydrates'],
-  ['sugars', 'sugars'],
-  ['added-sugars', 'added-sugars'],
-  ['fiber', 'fiber'],
-  ['proteins', 'proteins'],
-  ['salt', 'salt'],
-  ['sodium', 'sodium', 1000],
-  ['potassium', 'potassium', 1000],
-  ['cholesterol', 'cholesterol', 1000],
-  ['caffeine', 'caffeine', 1000],
-  ['alcohol', 'alcohol'],
-  ['calcium', 'calcium', 1000],
-  ['iron', 'iron', 1000],
-  ['magnesium', 'magnesium', 1000],
-  ['vitamin-c', 'vitamin-c', 1000],
-  ['vitamin-a', 'vitamin-a', 1000000],
-  ['vitamin-d', 'vitamin-d', 1000000],
-  ['vitamin-e', 'vitamin-e', 1000],
-  ['vitamin-k', 'vitamin-k', 1000000],
-  ['b1', 'vitamin-b1', 1000],
-  ['b2', 'vitamin-b2', 1000],
-  ['b3', 'vitamin-b3', 1000],
-  ['b6', 'vitamin-b6', 1000],
-  ['b9', 'vitamin-b9', 1000000],
-  ['b12', 'vitamin-b12', 1000000],
-  ['zinc', 'zinc', 1000],
-  ['phosphorus', 'phosphorus', 1000],
-];
+// Whether a reply found a product (isOffSuccess), the nutrient table and the
+// mapper itself are in off-map.js, shared with the server (#314).
 
 // #241: what Open Food Facts actually has for each product seen this session,
 // by barcode. The OFF mapper turns missing values into 0, so a product with no
@@ -209,7 +160,7 @@ function _rememberOffInfo(code, info) {
 }
 
 const API = {
-  OFF_BASE: 'https://world.openfoodfacts.org',
+  OFF_BASE,
 
   /** What OFF has for a product seen this session, or null (see _offInfo). */
   // #241: a full product lookup, with the product's "as sold" values when
@@ -220,26 +171,13 @@ const API = {
   // calories (a formula listing only "sugars 0"): 0 kcal is worse than the
   // "as prepared" values the user is offered then.
   async _mapFullOFFProduct(product, code, { live = false } = {}) {
-    const mapped = this._mapOFFProduct(product, { full: true });
-    if (!mapped || !mapped._offPreparedOnly) return mapped;
-    try {
-      const url = `${this.OFF_BASE}/api/v3.5/product/${code}?fields=nutrition`;
-      const res = await _extFetch(url, { live });
-      if (!res.ok) return mapped;
-      const data = await res.json();
-      const asSold = _isOffSuccess(data) ? asSoldNutriments(data.product?.nutrition, product.serving_quantity) : null;
-      if (!asSold) return mapped;
-      const merged = this._mapOFFProduct({
-        ...product,
-        nutriments: { ...(product.nutriments || {}), ...asSold.nutriments },
-        nutrition_data_per: asSold.per,
-      }, { full: true });
-      if (merged && merged._offPresent.includes('calories')) return merged;
-      // The merge registered its own reading of the product; put back v3's.
-      return this._mapOFFProduct(product, { full: true });
-    } catch {
-      return mapped;
-    }
+    return mapFullOffProduct(product, code, {
+      map: (p) => this._mapOFFProduct(p, { full: true }),
+      fetchJson: async (url) => {
+        const res = await _extFetch(url, { live });
+        return res.ok ? await res.json() : null;
+      },
+    });
   },
 
   offNutritionInfo(barcode) {
@@ -256,11 +194,11 @@ const API = {
       // differs: v3 returns { status: "success" }, v2/mirror returns
       // { status: 1 } — accept both so a mirror hit and a live v3 hit
       // are treated the same.
-      const url = `${this.OFF_BASE}/api/v3/product/${barcode}?lc=${encodeURIComponent(lc)}`;
+      const url = offProductUrl(barcode, lc);
       const res = await _extFetch(url, { live });
       if (!res.ok) return null;
       const data = await res.json();
-      if (!_isOffSuccess(data)) return null;
+      if (!isOffSuccess(data)) return null;
       return await this._mapFullOFFProduct(data.product, barcode, { live });
     } catch(e) {
       console.error('Barcode lookup failed:', e);
@@ -295,11 +233,11 @@ const API = {
     }
     try {
       const lc = _getOffSearchLanguage();
-      const url = `${this.OFF_BASE}/api/v3/product/${code}?lc=${encodeURIComponent(lc)}`;
+      const url = offProductUrl(code, lc);
       const res = await _extFetch(url);
       if (!res.ok) return null;
       const data = await res.json();
-      if (!_isOffSuccess(data)) return null;
+      if (!isOffSuccess(data)) return null;
       const mapped = await this._mapFullOFFProduct(data.product, code);
       if (mapped) {
         if (this._offHydrateCache.size >= this._OFF_HYDRATE_MAX) {
@@ -315,22 +253,10 @@ const API = {
     }
   },
 
-  // Map a name-search response to { food, score } pairs for rankOFFResults.
-  // #213: public OFF hits carry a relevance `_score`; it rides beside the
-  // food rather than on it so it never gets copied into a diary entry.
-  _offSearchEntries(data) {
-    return (data.hits || data.products || [])
-      .map(p => ({ food: this._mapOFFProduct(p), score: p ? p._score : undefined }))
-      .filter(e => e.food);
-  },
-
   async searchByName(query, page) {
     page = page || 1;
     try {
-      const offUrl = _offSearchUrl(query, page, 50);
-      const res = await _extFetch(offUrl);
-      if (!res.ok) return [];
-      const data = await res.json();
+      const { data, country } = await _offSearchPage(query, page, 50);
       // Read whichever envelope is present. The proxy at server/routes/proxy.js
       // may respond with `hits` (local OFF mirror) or `products` (remote v2
       // API fall-through when the mirror is off or misses). v1.1.0 shipped
@@ -339,8 +265,7 @@ const API = {
       // #192: local OFF mirror populates `data.hits`; public OFF v2
       // populates `data.products`. Feed the source hint into the
       // ranker so mirror pages don't get the photos-first tier.
-      const fromMirror = Array.isArray(data.hits);
-      return rankOFFResults(this._offSearchEntries(data), { fromMirror });
+      return rankOffSearch(data, p => this._mapOFFProduct(p), { country }).items;
     } catch(e) {
       console.error('Search failed:', e);
       return [];
@@ -352,27 +277,25 @@ const API = {
   // hasMore" and "showing N of totalHits"). Kept separate from
   // searchByName so the simpler array-returning API stays intact for
   // quick-log, Trace, and MealEditor which don't need paging. #96.
+  // `failed`: the search didn't get an answer (said on screen, not shown
+  // as no results); `countryDropped`: found without the Search Country (#355).
   async searchByNameWithMeta(query, page, pageSize = 50) {
     page = page || 1;
     try {
-      const offUrl = _offSearchUrl(query, page, pageSize);
-      const res = await _extFetch(offUrl);
-      if (!res.ok) return { items: [], totalHits: 0, page, hasMore: false };
-      const data = await res.json();
+      const { data, countryDropped, country } = await _offSearchPage(query, page, pageSize);
       // Read whichever envelope is present. The proxy at server/routes/proxy.js
       // may respond with `hits` (local OFF mirror) or `products` (remote v2
       // API fall-through when the mirror is off or misses). v1.1.0 shipped
       // reading `hits` only, which silently returned empty for the majority
       // of self-hosters who don't run the mirror. #133 (@JacosVerksted).
       // #192, #213: same source hint and scores as searchByName. See off-rank.js.
-      const fromMirror = Array.isArray(data.hits);
-      const entries = this._offSearchEntries(data);
-      const totalHits = typeof data.count === 'number' ? data.count : entries.length;
+      const { items, count } = rankOffSearch(data, p => this._mapOFFProduct(p), { country });
+      const totalHits = typeof data.count === 'number' ? data.count : count;
       const hasMore = page * pageSize < totalHits;
-      return { items: rankOFFResults(entries, { fromMirror }), totalHits, page, hasMore };
+      return { items, totalHits, page, hasMore, countryDropped };
     } catch(e) {
       console.error('Search failed:', e);
-      return { items: [], totalHits: 0, page, hasMore: false };
+      return { items: [], totalHits: 0, page, hasMore: false, failed: true };
     }
   },
 
@@ -395,32 +318,28 @@ const API = {
       // Store/import lookup failed for some unrelated reason — don't block
       // the upload over an envLocks fetch glitch.
     }
-    const username = (settings && settings.offUsername) || "nutritrace-app";
-    const password = (settings && settings.offPassword) || "nutritrace";
+    // Only the person's own Open Food Facts login (#284). The shared
+    // "nutritrace-app" login it used to fall back to is refused by OFF.
+    const username = String((settings && settings.offUsername) || '').trim();
+    const password = (settings && settings.offPassword) || '';
+    if (!username || !password) throw new OffShareError('no_account');
     const uploadCountry = (settings && settings.offUploadCountry) || "Auto";
-    const lang = (navigator.language || "en").substring(0, 2);
+    const lang = (navigator.language || "en").substring(0, 2).toLowerCase();
     // If the food's portion is 100g exactly, our nutrition values are
     // per-100g and we send them as such. For any other portion size, our
     // values are per-that-portion, so we send them with nutrition_data_per
-    // = serving and tell OFF the serving size. Previously the function
-    // unconditionally claimed per-100g even when the values were per a
-    // different portion, which corrupted the OFF record.
+    // = serving and tell OFF the serving size.
     const portionVal = parseFloat(portion) || 0;
     const unitVal    = unit || 'g';
     const isPer100g  = portionVal === 100 && unitVal === 'g';
-    const perKey     = isPer100g ? '100g' : 'serving';
-    let params = "code=" + encodeURIComponent(barcode);
-    params += "&user_id=" + encodeURIComponent(username);
-    params += "&password=" + encodeURIComponent(password);
-    params += "&lang=" + lang;
-    params += "&product_name_" + lang + "=" + encodeURIComponent(name);
-    if (brand) params += "&brands=" + encodeURIComponent(brand);
-    params += "&nutrition_data_per=" + perKey;
-    if (!isPer100g) {
-      params += "&serving_size=" + encodeURIComponent(portionVal + " " + unitVal);
-    }
-    if (uploadCountry && uploadCountry !== "Auto")
-      params += "&countries=" + encodeURIComponent(uploadCountry);
+    const fields = {
+      code: barcode, lang, app_name: 'NutriTrace',
+      ['product_name_' + lang]: name,
+      nutrition_data_per: isPer100g ? '100g' : 'serving',
+    };
+    if (brand) fields.brands = brand;
+    if (!isPer100g) fields.serving_size = portionVal + " " + unitVal;
+    if (uploadCountry && uploadCountry !== "Auto") fields.countries = uploadCountry;
     // Per the official OFF spec (docs/api/ref/requestBodies/
     // add_or_edit_a_product.yaml): nutriment field naming is
     // `nutriment_<nutrient_id>` regardless of whether the values are
@@ -435,38 +354,47 @@ const API = {
     const nut = nutrition || {};
     for (const [key, field] of Object.entries(nutMap)) {
       if (nut[key] !== undefined && nut[key] !== "" && !isNaN(parseFloat(nut[key])))
-        params += "&nutriment_" + field + "=" + nut[key];
+        fields["nutriment_" + field] = nut[key];
     }
-    const res = await fetch("https://world.openfoodfacts.org/cgi/product_jqm2.pl?" + params);
-    const json = await res.json();
-    if (json.status !== 1) throw new Error(json.status_verbose || "Upload failed");
+    // The photo goes up after the product, as a multipart POST.
+    let image = imgUrl ? await this._fetchImageBlob(imgUrl) : null;
+    // Over the server's 10 MB cap: the product goes without it.
+    const photoTooBig = !!image && image.size > 10 * 1024 * 1024;
+    if (photoTooBig) image = null;
 
-    // Best-effort image upload as a separate multipart POST. Failure here
-    // doesn't roll back the data upload — the product record is already
-    // created, the image is just an enhancement. Previously the picture
-    // was silently dropped. Image upload uses cgi/product_image_upload.pl
-    // with imagefield=front_<lang> + imgupload_<imagefield>=<file>.
-    if (imgUrl) {
-      try {
-        const blob = await this._fetchImageBlob(imgUrl);
-        if (blob) {
-          const fd = new FormData();
-          fd.append('code', barcode);
-          fd.append('user_id', username);
-          fd.append('password', password);
-          const imagefield = 'front_' + lang;
-          fd.append('imagefield', imagefield);
-          // Field name encodes the slot per OFF's docs.
-          fd.append('imgupload_' + imagefield, blob, 'front.jpg');
-          await fetch('https://world.openfoodfacts.org/cgi/product_image_upload.pl', {
-            method: 'POST', body: fd,
-          });
-        }
-      } catch (e) {
-        console.warn('[OFF] image upload failed (data was still submitted):', e?.message || e);
-      }
+    // The Android app with no server sends to Open Food Facts itself (it
+    // allows any origin). Everything else goes through this app's server,
+    // which POSTs with the login in the body and names the app.
+    if (isNative && !getServerUrl()) {
+      const sent = await shareWithOff({ fetchImpl: fetch, userId: username, password, fields, image });
+      return photoTooBig ? { ...sent, photo: 'failed' } : sent;
     }
-    return true;
+    const fd = new FormData();
+    fd.append('user_id', username);
+    fd.append('password', password);
+    fd.append('fields', JSON.stringify(fields));
+    if (image) fd.append('image', image, 'front.jpg');
+    const headers = {};
+    if (isNative) {
+      const token = getAuthToken();
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+    } else {
+      const csrf = localStorage.getItem('nt:csrf');
+      if (csrf) headers['X-CSRF-Token'] = csrf;
+    }
+    let res;
+    try {
+      res = await fetch(apiUrl('/api/off/contribute'), { method: 'POST', headers, body: fd, credentials: 'include', cache: 'no-store' });
+    } catch {
+      throw new Error('Could not reach the NutriTrace server.');
+    }
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (out.kind && out.kind !== 'off_local_only') throw new OffShareError(out.kind, out.detail || '');
+      throw new Error(out.error || `API error ${res.status}`);
+    }
+    if (out.ok !== true) throw new OffShareError('unreachable');
+    return photoTooBig ? { ...out, photo: 'failed' } : out;
   },
 
   // Fetch any imgUrl (relative server path, absolute URL, or data: URI)
@@ -475,303 +403,37 @@ const API = {
   async _fetchImageBlob(imgUrl) {
     if (!imgUrl) return null;
     try {
-      const res = await fetch(imgUrl, { credentials: 'include' });
+      const res = await fetch(resolveAssetUrl(imgUrl), { credentials: 'include' });
       if (!res.ok) return null;
-      return await res.blob();
+      const blob = await res.blob();
+      return blob && blob.size && /^image\//.test(blob.type || 'image/') ? blob : null;
     } catch {
       return null;
     }
   },
 
+  // The mapper is off-map.js's, shared with the server (#314). This adds the
+  // user's settings and remembers what OFF has for the product (#241).
   _mapOFFProduct(p, { full = false } = {}) {
-    // #238: product_name is blank on products whose main language has no
-    // name, even when other languages do. See off-name.js for the order.
-    const name = offProductName(p, _getOffSearchLanguage());
-    if (!p || !name) return null;
-    const n = p.nutriments || {};
-    // Per-serving import: enabled by the user via Settings → Connected Services →
-    // Open Food Facts → Import Portion As, and only when the product actually
-    // exposes serving_quantity + at least one *_serving nutriment. Otherwise the
-    // 100g path is used unchanged.
-    const setKey = settingPrefix() + 'offImportPortion';
-    let importPortion = 'per100g';
-    try {
-      const raw = localStorage.getItem(setKey);
-      if (raw) importPortion = JSON.parse(raw);
-    } catch {}
-    const servingQty = parseFloat(p.serving_quantity);
-    const useServing = importPortion === 'perServing'
-      && Number.isFinite(servingQty) && servingQty > 0
-      && (n['energy-kcal_serving'] != null || n.energy_serving != null);
-    const suffix = useServing ? '_serving' : '_100g';
-    const portion = useServing ? servingQty : 100;
-    const unit    = useServing ? (p.serving_quantity_unit || 'g') : 'g';
-    const g = (baseKey, mult) => {
-      // Skip values OFF flags as "approximately/estimated" via the _modifier
-      // field. These don't appear on the product label table and are usually
-      // OFF-generated estimates from similar products or contributor guesses
-      // (saturated fat, fiber, added sugars often have this). Importing them
-      // as if they were measured values misled users into thinking a product
-      // had verified data when OFF itself doesn't display it.
-      if (n[baseKey + '_modifier'] === '~') return 0;
-      const v = n[baseKey + suffix];
-      if (v === undefined || v === null || v === '') return 0;
-      return (parseFloat(v) || 0) * (mult || 1);
-    };
-    const kcal = g('energy-kcal')
-      || (n['energy' + suffix] ? (parseFloat(n['energy' + suffix])||0) / 4.184 : 0);
-    // Issues #69 + #70: capture nutrition_basis + first alt_units entry from
-    // OFF's serving metadata. Both fields are nullable; downstream code
-    // falls back to existing behavior when they're absent.
-    //   nutrition_basis = 'g' or 'ml' per p.nutrition_data_per ('100g' /
-    //     '100ml' / 'serving'). For 'serving' we can't know the basis without
-    //     a unit on serving_quantity, so we treat the unit field on the
-    //     serving as the hint; default null when unclear.
-    //   alt_units = first row built from serving_size + serving_quantity.
-    //     e.g. "1 slice (35 g)" with serving_quantity=35 + serving_size
-    //     "1 slice" → {abbr: "slice", grams: 35}. We only add the row when
-    //     the parsed abbr is a recognizable discrete portion (not "g"/"ml").
-    const basis = (() => {
-      const raw = String(p.nutrition_data_per || '').toLowerCase();
-      if (raw === '100g') return 'g';
-      if (raw === '100ml') return 'ml';
-      // Per-serving — fall back to the unit on serving_quantity if present.
-      const su = String(p.serving_quantity_unit || '').toLowerCase();
-      if (su === 'g' || su === 'kg') return 'g';
-      if (su === 'ml' || su === 'l') return 'ml';
-      return null;
-    })();
-    const altUnits = (() => {
-      const ss = String(p.serving_size || '').trim();
-      const sq = parseFloat(p.serving_quantity);
-      if (!ss || !Number.isFinite(sq) || sq <= 0) return null;
-      // OFF serving_size strings look like "1 slice (35 g)" or "2 biscuits
-      // (24 g)". Extract the discrete-portion label: first non-numeric word
-      // before any open paren. Skip if it's a base mass/volume unit (the
-      // serving_quantity itself already carries that case).
-      const m = ss.match(/^\s*\d+\s*([a-zA-ZÀ-ÿ]+)/);
-      const label = m ? m[1].toLowerCase() : '';
-      const BASE_UNITS = new Set(['g','mg','kg','ml','l','oz','lb','cup','tbsp','tsp']);
-      if (!label || BASE_UNITS.has(label)) return null;
-      return [{ abbr: label, grams: Math.round(sq * 10) / 10 }];
-    })();
-    // Quality signals lifted from the OFF product/hit shape. Used by the
-    // Foods search UI to rank results (more complete + graded entries
-    // surface higher than sparse ones) and to render a small quality dot
-    // next to each result so the user can pick informed. All fields are
-    // optional; anything missing degrades gracefully to null / undefined.
-    // #241: which nutrients OFF actually has for this product. g() turns a
-    // missing value into 0, and Refresh from OFF must not write that 0 over
-    // a real number, so the refresh only updates what is listed here.
-    const has = (baseKey) => n[baseKey + '_modifier'] !== '~'
-      && n[baseKey + suffix] !== undefined && n[baseKey + suffix] !== null && n[baseKey + suffix] !== '';
-    const nutrition = { calories: Math.round(kcal * 10) / 10 };
-    const present = new Set();
-    if (has('energy-kcal') || has('energy')) present.add('calories');
-    for (const [id, key, mult] of _OFF_NUTRIENTS) {
-      nutrition[id] = g(key, mult);
-      if (has(key)) present.add(id);
-    }
-    // Salt and sodium are one datum; deriveSodiumSalt fills either from the other.
-    if (present.has('salt') || present.has('sodium')) { present.add('salt'); present.add('sodium'); }
-    // No as-sold values at all, but "as prepared" ones: say so rather than
-    // reporting an empty product.
-    const preparedOnly = present.size === 0
-      && Object.keys(n).some(k => k.endsWith('_prepared' + suffix) && n[k] !== '' && n[k] != null);
-    // Only for a product with no "as sold" values at all: its "as prepared"
-    // ones, so the user can choose them. Never used unasked: for a drink
-    // powder they describe the finished drink, not the powder you weigh.
-    let prepared = null;
-    if (preparedOnly) {
-      const pn = (key) => n[key + '_prepared_100g'];
-      const pHas = (key) => n[key + '_prepared_modifier'] !== '~' && pn(key) !== undefined && pn(key) !== null && pn(key) !== '';
-      const pg = (key, mult) => pHas(key) ? (parseFloat(pn(key)) || 0) * (mult || 1) : 0;
-      const pNutrition = { calories: 0 };
-      const pPresent = new Set();
-      const pKcal = pHas('energy-kcal') ? pg('energy-kcal') : (pHas('energy') ? pg('energy') / 4.184 : 0);
-      pNutrition.calories = Math.round(pKcal * 10) / 10;
-      if (pHas('energy-kcal') || pHas('energy')) pPresent.add('calories');
-      for (const [id, key, mult] of _OFF_NUTRIENTS) {
-        pNutrition[id] = pg(key, mult);
-        if (pHas(key)) pPresent.add(id);
-      }
-      if (pPresent.has('salt') || pPresent.has('sodium')) { pPresent.add('salt'); pPresent.add('sodium'); }
-      if (pPresent.size) {
-        const per = String(p.nutrition_data_prepared_per || '').toLowerCase();
-        prepared = {
-          nutrition: Nutrition.deriveSodiumSalt(pNutrition),
-          present: [...pPresent],
-          portion: 100,
-          unit: per === '100ml' ? 'ml' : 'g',
-        };
-      }
-    }
-    const completeness = typeof p.completeness === 'number' ? p.completeness : null;
-    const nutriscore   = (p.nutriscore_grade || p.nutrition_grades || '').toLowerCase() || null;
-    const nova         = typeof p.nova_group === 'number' ? p.nova_group : null;
-    // Origin country tag for the small flag emoji shown on OFF result rows.
-    // Prefer `origins_tags` (actual manufacturing origin per OFF's taxonomy)
-    // and fall back to `manufacturing_places_tags`. `countries_tags` is NOT
-    // used because that field means "where sold", not "where from" — showing
-    // a US flag on a French product just because it's sold at Trader Joe's
-    // would be misleading. When neither field is populated the flag doesn't
-    // render (many OFF entries lack this metadata; that's honest).
-    const originTag = (Array.isArray(p.origins_tags) && p.origins_tags[0])
-                   || (Array.isArray(p.manufacturing_places_tags) && p.manufacturing_places_tags[0])
-                   || null;
-    const mapped = {
-      name,
-      brand:     (Array.isArray(p.brands) ? (p.brands[0] || '') : (p.brands || '').split(',')[0] || '').trim(),
-      barcode:   p.code || p._id || p.id || '',
-      unit,
-      portion,
-      quantity:  1,
-      imgUrl: p.image_front_display_url || p.image_front_url || p.image_url || p.image_front_small_url || '',
-      dateTime:  new Date().toISOString(),
-      categories: [],
-      nutrition_basis: basis,
-      alt_units:       altUnits,
-      completeness,
-      nutriscore,
-      nova,
-      originTag,
-      nutrition: Nutrition.deriveSodiumSalt(nutrition),
-    };
-    Object.defineProperty(mapped, '_offPresent', { value: [...present], enumerable: false });
-    Object.defineProperty(mapped, '_offPreparedOnly', { value: preparedOnly, enumerable: false });
-    Object.defineProperty(mapped, '_offPrepared', { value: prepared, enumerable: false });
-    _rememberOffInfo(mapped.barcode, { present: [...present], preparedOnly, prepared, full });
+    const mapped = mapOffProduct(p, { lang: _getOffSearchLanguage(), importPortion: _getOffImportPortion() });
+    if (!mapped) return null;
+    _rememberOffInfo(mapped.barcode, {
+      present: [...mapped._offPresent],
+      preparedOnly: mapped._offPreparedOnly,
+      prepared: mapped._offPrepared,
+      full,
+    });
     return mapped;
   }
 };
-const _USDA_BASE = 'https://api.nal.usda.gov/fdc/v1';
 
-// USDA data-type priority (lower = higher quality, surface first).
-// Foundation Foods are laboratory-analyzed staples like "Chicken, broiler,
-// breast, meat only, roasted" — the gold standard. SR Legacy is the classic
-// USDA Standard Reference, well-established. Survey (FNDDS) is dietary
-// composite data. Branded is manufacturer-submitted and dominates search
-// volume but varies wildly in quality. Experimental is tiny research data.
-// Unknown/null types sink to the bottom so newer/older records that lack
-// the field don't push curated entries down.
-const _USDA_TYPE_PRIORITY = {
-  'Foundation':      1,
-  'SR Legacy':       2,
-  'Survey (FNDDS)':  3,
-  'Branded':         4,
-  'Experimental':    5,
-};
-
-// Re-rank USDA search results within each fetched page so the higher-quality
-// tiers (Foundation, SR Legacy) surface above manufacturer-submitted Branded
-// entries. USDA's server-side relevance is text-match based and doesn't
-// consider tier quality, so a search for "chicken" returns 50 branded chicken
-// products before the one curated Foundation entry. Keeps USDA's relevance
-// for the initial page selection; re-orders within the batch.
-function _rankUSDAResults(items) {
-  if (!Array.isArray(items) || items.length < 2) return items;
-  return items.slice().sort((a, b) => {
-    const aP = _USDA_TYPE_PRIORITY[a.dataType] || 99;
-    const bP = _USDA_TYPE_PRIORITY[b.dataType] || 99;
-    return aP - bP;
-  });
-}
-
-// USDA FoodData Central nutrient ID → our nutrition object key
-const _USDA_NUTRIENT_MAP = {
-  1008: 'calories',        // Energy kcal
-  1062: 'kilojoules',      // Energy kJ
-  1003: 'proteins',
-  1004: 'fat',
-  1258: 'saturated-fat',
-  1257: 'trans-fat',
-  1292: 'monounsaturated-fat',
-  1293: 'polyunsaturated-fat',
-  1005: 'carbohydrates',
-  2000: 'sugars',
-  1235: 'added-sugars',
-  1079: 'fiber',
-  1093: 'sodium',          // mg
-  1253: 'cholesterol',     // mg
-  1087: 'calcium',         // mg
-  1089: 'iron',            // mg
-  1092: 'potassium',       // mg
-  1090: 'magnesium',       // mg
-  1095: 'zinc',            // mg
-  1091: 'phosphorus',      // mg
-  1162: 'vitamin-c',       // mg
-  1106: 'vitamin-a',       // mcg
-  1114: 'vitamin-d',       // mcg
-  1109: 'vitamin-e',       // mg
-  1185: 'vitamin-k',       // mcg
-  1165: 'b1',              // mg
-  1166: 'b2',              // mg
-  1167: 'b3',              // mg
-  1175: 'b6',              // mg
-  1177: 'b9',              // mcg (folate)
-  1178: 'b12',             // mcg
-};
+// USDA results are re-ranked by data type (Foundation and SR Legacy first)
+// with rankUsdaResults in usda-map.js, shared with the server (#314).
 
 const USDA = {
-  _mapProduct(item, servingSize) {
-    // Normalise all nutrient values to per-100g basis
-    // servingSize is the USDA serving size in g/ml; factor scales values → per 100g
-    const factor = (servingSize && servingSize > 0) ? (100 / servingSize) : 1;
-    const nutrition = {};
-
-    for (const fn of (item.foodNutrients || [])) {
-      // Search API returns nutrientId directly; detail API nests it under fn.nutrient.id
-      const nid = fn.nutrientId || (fn.nutrient && fn.nutrient.id);
-      const key = _USDA_NUTRIENT_MAP[nid];
-      // Search API uses fn.value; Foundation/SR Legacy detail API uses fn.amount
-      const raw = fn.value != null ? fn.value : fn.amount;
-      if (key && raw != null) {
-        nutrition[key] = Math.round(raw * factor * 10000) / 10000;
-      }
-    }
-
-    // Derive kJ from kcal if kJ nutrient not present (Android does same conversion)
-    if (nutrition.calories && !nutrition.kilojoules) {
-      nutrition.kilojoules = Math.round(nutrition.calories * 4.184 * 10) / 10;
-    }
-
-    // Derive salt from sodium (or vice versa) via the regulatory factor.
-    // Sets `_derived.salt` so the food editor can render the calculator icon.
-    Nutrition.deriveSodiumSalt(nutrition);
-
-    // USDA "Carbohydrate, by difference" includes fiber — subtract to match OFF net-carbs
-    if (nutrition.carbohydrates != null && nutrition.fiber != null) {
-      let corrected = nutrition.carbohydrates - nutrition.fiber;
-      // Floor at sugars value (can't be less than sugars)
-      if (corrected < (nutrition.sugars || 0)) corrected = nutrition.sugars || 0;
-      nutrition.carbohydrates = Math.round(corrected * 10000) / 10000;
-    }
-
-    const rawUnit = (item.servingSizeUnit || 'g').toLowerCase();
-    const unit = rawUnit === 'ml' ? 'ml' : 'g';
-
-    return {
-      name:      (item.description || '').trim(),
-      brand:     (item.brandOwner || item.brandName || '').trim(),
-      // Use fdcId_ prefix as barcode (matches Android; lets food editor link to USDA page)
-      barcode:   item.fdcId ? 'fdcId_' + item.fdcId : (item.gtinUpc || ''),
-      unit,
-      portion:   100,
-      quantity:  1,
-      imgUrl: '',
-      dateTime:  new Date().toISOString(),
-      categories: [],
-      nutrition,
-      // USDA's `dataType` distinguishes the source database. Feeds both the
-      // in-page result sort (curated tiers first) and the small badge that
-      // renders next to each USDA result row so users can pick informed.
-      // Values seen from USDA: 'Foundation' (highest curated quality),
-      // 'SR Legacy' (established), 'Survey (FNDDS)' (derived dietary
-      // composite), 'Branded' (brand-submitted, quality varies wildly),
-      // 'Experimental' (research; tiny). Null for old imports that lack it.
-      dataType:  item.dataType || null,
-      _source:   'usda',
-    };
+  // Per 100 g (or 100 ml) as USDA gives it; servingSize is never a factor (#290).
+  _mapProduct(item) {
+    return mapUsdaFood(item);
   },
 
   async searchByName(query, page, apiKey) {
@@ -782,18 +444,12 @@ const USDA = {
       // matches Android app behaviour. pageSize=50 matches SparkyFitness'
       // default (USDA's own max is 200); 20 was too sparse on common queries
       // like "chicken" that have 20k+ hits. #96.
-      const url = _USDA_BASE + '/foods/search?query=' + encodeURIComponent(query) +
-        '&pageSize=50&pageNumber=' + page +
-        '&api_key=' + encodeURIComponent(apiKey);
+      const url = usdaSearchUrl(query, { page, pageSize: 50, apiKey });
       const res = await _extFetch(url);
       if (!res.ok) return [];
       const data = await res.json();
-      const items = (data.foods || []).map(f => {
-        // Use servingSize when available, otherwise fall back to 100g base
-        const ss = (f.servingSize && !isNaN(f.servingSize)) ? f.servingSize : 100;
-        return this._mapProduct(f, ss);
-      }).filter(f => f.name);
-      return _rankUSDAResults(items);
+      const items = (data.foods || []).map(f => this._mapProduct(f)).filter(f => f.name);
+      return rankUsdaResults(items, query);
     } catch(e) {
       console.error('[USDA] Search failed:', e);
       return [];
@@ -807,23 +463,20 @@ const USDA = {
     page = page || 1;
     if (!apiKey) return { items: [], totalHits: 0, page, hasMore: false };
     try {
-      const url = _USDA_BASE + '/foods/search?query=' + encodeURIComponent(query) +
-        '&pageSize=' + pageSize + '&pageNumber=' + page +
-        '&api_key=' + encodeURIComponent(apiKey);
+      const url = usdaSearchUrl(query, { page, pageSize, apiKey });
       const res = await _extFetch(url);
-      if (!res.ok) return { items: [], totalHits: 0, page, hasMore: false };
+      // An answer that isn't one is a failed search, said on screen (#355):
+      // 'key' when USDA refused the API key, so the screen says which.
+      if (!res.ok) return { items: [], totalHits: 0, page, hasMore: false, failed: res.status === 401 || res.status === 403 ? 'key' : true };
       const data = await res.json();
-      const items = (data.foods || []).map(f => {
-        const ss = (f.servingSize && !isNaN(f.servingSize)) ? f.servingSize : 100;
-        return this._mapProduct(f, ss);
-      }).filter(f => f.name);
+      const items = (data.foods || []).map(f => this._mapProduct(f)).filter(f => f.name);
       const totalHits = typeof data.totalHits === 'number' ? data.totalHits : items.length;
       const totalPages = typeof data.totalPages === 'number' ? data.totalPages : Math.ceil(totalHits / pageSize);
       const hasMore = page < totalPages;
-      return { items: _rankUSDAResults(items), totalHits, page, hasMore };
+      return { items: rankUsdaResults(items, query), totalHits, page, hasMore };
     } catch(e) {
       console.error('[USDA] Search failed:', e);
-      return { items: [], totalHits: 0, page, hasMore: false };
+      return { items: [], totalHits: 0, page, hasMore: false, failed: true };
     }
   },
 
@@ -831,20 +484,57 @@ const USDA = {
     if (!apiKey || !barcode) return null;
     try {
       // Branded only (only branded products have GTINs/UPCs)
-      const url = _USDA_BASE + '/foods/search?query=' + encodeURIComponent(barcode) +
-        '&dataType=Branded&pageSize=10&api_key=' + encodeURIComponent(apiKey);
+      const url = usdaBarcodeSearchUrl(barcode, apiKey);
       const res = await _extFetch(url);
       if (!res.ok) return null;
       const data = await res.json();
-      // Match on exact UPC or UPC without leading zeros
-      const match = (data.foods || []).find(f =>
-        f.gtinUpc && (f.gtinUpc === barcode || f.gtinUpc === barcode.replace(/^0+/, ''))
-      );
+      const match = usdaBarcodeMatch(data.foods, barcode);
       if (!match) return null;
-      const ss = (match.servingSize && !isNaN(match.servingSize)) ? match.servingSize : 100;
-      return this._mapProduct(match, ss);
+      return this._mapProduct(match);
     } catch(e) {
       console.error('[USDA] Barcode lookup failed:', e);
+      return null;
+    }
+  },
+
+  // One food by its FoodData Central id, for Refresh from USDA in the food
+  // editor (#290). Returns null when USDA does not have it; throws when the
+  // request fails, so the editor can tell the two apart.
+  async lookupFdcId(fdcId, apiKey) {
+    if (!apiKey || !fdcId) return null;
+    const url = usdaFoodUrl(fdcId, apiKey);
+    const res = await _extFetch(url);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error('USDA ' + res.status);
+    const item = await res.json();
+    return item && item.fdcId ? this._mapProduct(item) : null;
+  },
+
+  // SR Legacy and Foundation search hits carry no household portions, so
+  // they came in per 100 g with no "1 large" to pick (#289). Their detail
+  // has them; Foods fetches it on tap, like OFF's fetchProductByCode, and
+  // keeps the alt_units. LRU-capped and cached in-session by fdcId; a
+  // failed request isn't cached, so the next tap tries again.
+  _altUnitsCache: new Map(),
+  _ALT_UNITS_CACHE_MAX: 200,
+  async fetchAltUnits(fdcId, apiKey) {
+    if (!fdcId || !apiKey) return null;
+    if (this._altUnitsCache.has(fdcId)) {
+      const cached = this._altUnitsCache.get(fdcId);
+      this._altUnitsCache.delete(fdcId);
+      this._altUnitsCache.set(fdcId, cached);
+      return cached;
+    }
+    try {
+      const full = await this.lookupFdcId(fdcId, apiKey);
+      const altUnits = full ? full.alt_units : null;
+      if (this._altUnitsCache.size >= this._ALT_UNITS_CACHE_MAX) {
+        this._altUnitsCache.delete(this._altUnitsCache.keys().next().value);
+      }
+      this._altUnitsCache.set(fdcId, altUnits);
+      return altUnits;
+    } catch(e) {
+      console.warn('[USDA] Portion lookup failed:', e);
       return null;
     }
   }
@@ -856,7 +546,9 @@ const USDA = {
 // from the local SQLite database via NtApiNative. In all other cases (web PWA,
 // or native with a server URL configured) this HTTP implementation is used.
 import { isNative, getServerUrl, getAuthToken, resolveAssetUrl, apiUrl } from './platform.js';
+import { serverMediaSource } from './server-media.js';
 import { Nutrition } from './nutrition.js';
+import { mapUsdaFood, rankUsdaResults, usdaSearchUrl, usdaBarcodeSearchUrl, usdaFoodUrl, usdaBarcodeMatch } from './usda-map.js';
 
 const _NtApiHttp = {
   // Core fetch — apiUrl() handles the server URL prefix (native server mode)
@@ -877,14 +569,26 @@ const _NtApiHttp = {
       if (csrf) headers['X-CSRF-Token'] = csrf;
     }
 
-    const res = await fetch(apiUrl(path), {
+    // On the web, a request with an offline answer stops waiting for a server
+    // that doesn't answer, and the answer takes over (request-deadline.js).
+    const res = await fetchWithDeadline((u, i) => fetch(u, i), apiUrl(path), {
       method,
       headers,
       credentials: 'include',
       cache: 'no-store',
       body: isUpload ? body : body != null ? JSON.stringify(body) : undefined,
-    });
-    if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || `API error ${res.status}`); }
+    }, !isNative && !isUpload ? offlineDeadlineMs(method, path) : null);
+    if (!res.ok) {
+      const e = await res.json().catch(() => ({}));
+      const err = new Error(e.error || `API error ${res.status}`);
+      err.status = res.status;
+      // Signed out on this device (a password change elsewhere, Sign Out
+      // Everywhere): to the sign-in page, saying why (lib/fresh-session.js).
+      if (res.status === 401 && e.session_ended) import('./fresh-session.js').then((m) => m.endSessionHere()).catch(() => {});
+      // A code (and its values) names the error, for the app to say in the person's language.
+      if (typeof e.code === 'string') { err.code = e.code; if (e.params && typeof e.params === 'object') err.params = e.params; }
+      throw err;
+    }
     return res.json();
   },
 
@@ -894,15 +598,16 @@ const _NtApiHttp = {
   patch(path, body)   { return this._fetch('PATCH',  path, body); },
   del(path)           { return this._fetch('DELETE', path); },
 
-  // Food field mapping: server uses img_url/category, app uses imgUrl/categories
+  // Food field mapping: server uses img_url, app uses imgUrl. Categories go
+  // as the list and its first as `category`, for older servers (#332).
   _foodFromApi(row) {
     if (!row) return null;
     const { img_url, category, ...rest } = row;
-    return { ...rest, imgUrl: resolveAssetUrl(img_url) || '', categories: category ? [category] : [] };
+    return { ...rest, imgUrl: resolveAssetUrl(img_url) || '', categories: storedCategories(row) };
   },
   _foodToApi(food) {
     const { imgUrl, img_url, categories, category, ...rest } = food;
-    return { ...rest, img_url: imgUrl || img_url || null, category: (categories && categories[0]) || category || null };
+    return { ...rest, img_url: serverMediaSource(imgUrl || img_url) || null, ...foodCategoryFields({ categories, category }) };
   },
 
   // Foods
@@ -920,11 +625,11 @@ const _NtApiHttp = {
   _mealFromApi(row) {
     if (!row) return null;
     const { img_url, ...rest } = row;
-    return { ...rest, imgUrl: resolveAssetUrl(img_url) || '' };
+    return { ...rest, imgUrl: resolveAssetUrl(img_url) || '', categories: storedCategories(row) };
   },
   _mealToApi(meal) {
     const { imgUrl, img_url, ...rest } = meal;
-    return { ...rest, img_url: imgUrl || img_url || null };
+    return { ...rest, img_url: serverMediaSource(imgUrl || img_url) || null, ...('categories' in meal ? { categories: cleanCategories(meal.categories) } : {}) };
   },
 
   // Meals & Recipes
@@ -954,6 +659,7 @@ const _NtApiHttp = {
   // #207: mark or unmark a day as fully logged. Purely a visual affordance
   // (week strip + date picker badges); no diary math depends on it.
   setDiaryCompletion(date, completed) { return this.put(`/api/diary/${date}/completion`, { completed: !!completed }); },
+  tagBodyStatUnits(weightUnit, lengthUnit) { return this.post('/api/diary/body-stats-units', { weight_unit: weightUnit, lengths_unit: lengthUnit }); },
   // #207 (per-meal companion): mark or unmark a single meal slot on the day.
   setDiaryMealCompletion(date, slot, completed) {
     return this.put(`/api/diary/${date}/meal-completion`, { slot: Number(slot), completed: !!completed });
@@ -997,7 +703,9 @@ import { NtApiNative } from './api-native.js';
 // Dynamic proxy — resolves which implementation to use on EVERY call.
 // Three modes: web (HTTP), native standalone (local SQLite), native server (cached).
 import { NtApiCached } from './api-cached.js';
-import { createOfflineApi } from './offline-api.js';
+import { createOfflineApi, offlineDeadlineMs } from './offline-api.js';
+import { fetchWithDeadline } from './request-deadline.js';
+import { cleanCategories, storedCategories, foodCategoryFields } from './categories.js';
 
 // The browser's API, wrapped so the diary keeps working without a connection
 // (#211). Built on first use, so a page that never calls the API never opens

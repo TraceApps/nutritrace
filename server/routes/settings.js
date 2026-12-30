@@ -4,6 +4,20 @@ import { wrap } from '../logger.js';
 import { requireAuth, userMgmtActive } from '../middleware/auth.js';
 import { isServerOnlyKey } from '../lib/server-only-keys.js';
 import { fetchChecked, serviceBase } from '../lib/ssrf-guard.js';
+import { coachingSignature } from '../lib/coaching.js';
+import { fillIfSetupAnswers } from '../lib/profile-fields.js';
+import { clientSetting, readSettingRaw, settingToStore } from '../lib/secret-settings.js';
+import { clientClock, editMs } from '../lib/sync-clock.js';
+import {
+  GOAL_HISTORY_FIELDS,
+  GOAL_HISTORY_FIELD_OF_SETTING,
+  GOAL_HISTORY_SETTING_KEYS,
+  boundGoalDate,
+  captureGoalSnapshot,
+  currentGoalSnapshot,
+  isGoalHistoryDate,
+} from '../lib/goal-history.js';
+import { writeSetting } from '../lib/setting-merge.js';
 
 // Push services usually live on the home network, so that's allowed for
 // every account; the address is still checked, and a redirect only
@@ -26,15 +40,73 @@ async function _pushErrorMessage(resp) {
 const router = Router();
 router.use(requireAuth);
 
+// What's stored for a setting now (its JSON text), or null.
+const _stored = (u, key) => db.prepare(
+  'SELECT value FROM user_settings WHERE user_id = ? AND key = ? AND deleted_at IS NULL'
+).get(u, key)?.value ?? null;
+
+// When the client made the change, on the server's clock (ms): its own
+// clock set right by the offset the request reports, and never in the
+// future. Absent (an older app, a detected zone) means now. This is the
+// instant that decides which edit wins (lib/setting-merge.js), and it
+// belongs to the request and to its retries.
+function _editTime(req) {
+  const raw = req.body?.changed_at;
+  if (raw == null) return null;
+  const clock = clientClock(req.body?.client_now);
+  const ms = editMs(raw, clock, Date.now(), {});
+  return Number.isFinite(ms) ? ms : null;
+}
+
+// The local calendar day a goal change takes effect from: the day the client
+// made it (an offline save reaches the server later, but its targets are for
+// the day it was made), kept within a day of the corrected edit time
+// (goal-history.js boundGoalDate). An invalid date is refused; one further
+// out is filed under the edit's own day.
+function _effectiveDate(req, editAt) {
+  const supplied = req.body?.effective_date;
+  if (supplied != null && !isGoalHistoryDate(supplied)) {
+    const err = new Error('effective_date must be YYYY-MM-DD');
+    err.status = 400;
+    throw err;
+  }
+  return boundGoalDate(req.user.id, supplied ?? null, editAt ?? Date.now());
+}
+
+/**
+ * The configuration a goal save put in effect: the settings as they are,
+ * with the keys this save changed set to the values it sent (and their
+ * time). A save that loses to a newer edit still records its own value for
+ * its own day; the fields it did not change come from the day's own
+ * history, not from the live settings.
+ */
+function _saveSnapshot(userId, changed, at) {
+  const snapshot = currentGoalSnapshot(userId);
+  const fieldTimes = {};
+  for (const [key, value] of Object.entries(changed)) {
+    const field = GOAL_HISTORY_FIELD_OF_SETTING[key];
+    if (!field) continue;
+    snapshot[field] = value;
+    fieldTimes[field] = new Date(at).toISOString();
+  }
+  return { snapshot, fieldTimes };
+}
+
 // GET /api/settings — return all user settings (empty object in single-user mode)
 // SECURITY: server-only keys (OAuth secrets, admin config) are filtered out.
 router.get('/', wrap((req, res) => {
   if (!userMgmtActive() || !req.user) return res.json({});
+  // Where this person stands in coaching, as a short fingerprint: the app
+  // already refreshes settings, so a new coaching request or an ended
+  // pairing shows up without another request or timer.
+  res.set('X-NT-Coaching', coachingSignature(req.user.id));
   const rows = db.prepare('SELECT key, value FROM user_settings WHERE user_id = ? AND deleted_at IS NULL').all(req.user.id);
   const out = {};
   for (const { key, value } of rows) {
     if (isServerOnlyKey(key)) continue; // never expose admin keys to clients
-    try { out[key] = JSON.parse(value); } catch { out[key] = value; }
+    let v; try { v = JSON.parse(value); } catch { v = value; }
+    // A secret only the server uses is said to be set, never sent (TraceApps/cooktrace#92).
+    out[key] = clientSetting(key, v);
   }
   res.json(out);
 }));
@@ -46,9 +118,28 @@ router.put('/', wrap((req, res) => {
   const { key, value } = req.body;
   if (!key) return res.status(400).json({ error: 'key required' });
   if (isServerOnlyKey(key)) return res.status(403).json({ error: 'forbidden key' });
-  db.prepare(`INSERT INTO user_settings (user_id, key, value, updated_at) VALUES (?, ?, ?, datetime('now'))
-    ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = datetime('now'), deleted_at = NULL`)
-    .run(req.user.id, key, JSON.stringify(value));
+  // A secret is stored encrypted; the placeholder sent back for one leaves it be.
+  const stored = settingToStore(key, value, _stored(req.user.id, key));
+  if (stored === undefined) return res.json({ ok: true });
+  // A save made at one moment and delivered later meets the newer edit and
+  // loses; the newer one stays (lib/setting-merge.js). A goal setting also
+  // records the day's configuration, in the same transaction. The day is
+  // built from the value this save sent, so a save that loses to a newer
+  // edit still says what it changed for its own day.
+  const goalChange = GOAL_HISTORY_SETTING_KEYS.has(key);
+  const at = _editTime(req) ?? Date.now();
+  const effectiveDate = goalChange ? _effectiveDate(req, at) : null;
+  db.transaction(() => {
+    writeSetting(db, req.user.id, key, { value: stored }, at);
+    if (effectiveDate) {
+      const { snapshot, fieldTimes } = _saveSnapshot(req.user.id, { [key]: value }, at);
+      captureGoalSnapshot(req.user.id, {
+        effectiveDate, changedAt: new Date(at).toISOString(), source: 'settings', snapshot, fieldTimes,
+      });
+    }
+  })();
+  // Setup's birthday and gender belong on the account too (#269).
+  fillIfSetupAnswers(db, req.user.id, [key]);
   res.json({ ok: true });
 }));
 
@@ -62,17 +153,34 @@ router.put('/bulk', wrap((req, res) => {
   if (!settings || typeof settings !== 'object') {
     return res.status(400).json({ error: 'settings object required' });
   }
-  const upsert = db.prepare(
-    `INSERT INTO user_settings (user_id, key, value, updated_at) VALUES (?, ?, ?, datetime('now'))
-     ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = datetime('now'), deleted_at = NULL`
-  );
   let written = 0, skipped = 0;
+  // One request, one moment: every key of the batch is edited at the same
+  // time, so a change from another device between two keys of it can't
+  // split the batch. One request, one snapshot: a goal template's targets
+  // and its water goal are applied together, so a reader never sees half a
+  // template.
+  const goalChanges = Object.fromEntries(
+    Object.entries(settings).filter(([key]) => GOAL_HISTORY_SETTING_KEYS.has(key) && !isServerOnlyKey(key))
+  );
+  const goalChange = Object.keys(goalChanges).length > 0;
+  const at = _editTime(req) ?? Date.now();
+  const effectiveDate = goalChange ? _effectiveDate(req, at) : null;
   db.transaction(() => {
     for (const [key, value] of Object.entries(settings)) {
       if (isServerOnlyKey(key)) { skipped++; continue; }
-      upsert.run(req.user.id, key, JSON.stringify(value));
+      const stored = settingToStore(key, value, _stored(req.user.id, key));
+      if (stored === undefined) { skipped++; continue; }
+      writeSetting(db, req.user.id, key, { value: stored }, at);
       written++;
     }
+    if (goalChange) {
+      const { snapshot, fieldTimes } = _saveSnapshot(req.user.id, goalChanges, at);
+      captureGoalSnapshot(req.user.id, {
+        effectiveDate, changedAt: new Date(at).toISOString(), source: 'settings_bulk', snapshot, fieldTimes,
+      });
+    }
+    // Setup's birthday and gender belong on the account too (#269).
+    fillIfSetupAnswers(db, req.user.id, Object.keys(settings).filter(k => !isServerOnlyKey(k)));
   })();
   res.json({ ok: true, written, skipped });
 }));
@@ -80,7 +188,26 @@ router.put('/bulk', wrap((req, res) => {
 // DELETE /api/settings — clear all settings for the current user
 router.delete('/', wrap((req, res) => {
   if (userMgmtActive() && req.user) {
-    db.prepare(`UPDATE user_settings SET deleted_at = datetime('now'), updated_at = datetime('now') WHERE user_id = ?`).run(req.user.id);
+    // A reset clears every setting at the moment it was made, not when it
+    // arrived: a phone's newer edit still brings its setting back. Today
+    // becomes a day whose targets are the defaults, explicitly: the days
+    // before keep the targets they had.
+    const at = _editTime(req) ?? Date.now();
+    const effectiveDate = _effectiveDate(req, at);
+    db.transaction(() => {
+      const rows = db.prepare('SELECT key FROM user_settings WHERE user_id = ?').all(req.user.id);
+      for (const { key } of rows) writeSetting(db, req.user.id, key, { deleted: true }, at);
+      // The reset's own day records the defaults at the reset's moment, not
+      // the newer live value that may have won a setting: a later edit for
+      // that day wins on its own time, and an edit for another day stays
+      // there.
+      const stamp = new Date(at).toISOString();
+      const fieldTimes = {};
+      for (const field of GOAL_HISTORY_FIELDS) fieldTimes[field] = stamp;
+      captureGoalSnapshot(req.user.id, {
+        effectiveDate, changedAt: stamp, source: 'settings_reset', snapshot: {}, fieldTimes,
+      });
+    })();
   }
   res.json({ ok: true });
 }));
@@ -123,7 +250,7 @@ async function _pushTestHandler(req, res) {
 
   function _s(key) {
     const r = db.prepare('SELECT value FROM user_settings WHERE user_id=? AND key=?').get(u, key);
-    return r?.value ? JSON.parse(r.value) : '';
+    return r?.value ? readSettingRaw(key, r.value) : '';
   }
 
   try {

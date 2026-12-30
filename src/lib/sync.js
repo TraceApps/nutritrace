@@ -20,14 +20,24 @@ import {
   dbUpsertFromServer, dbUpsertDiaryFromServer, dbUpsertWellnessFromServer,
   dbPurgeSoftDeleted,
   dbGetPendingSettings, dbMarkSettingsSynced, dbUpsertSettingFromServer,
+  dbGetPendingGoalHistory, dbMarkGoalHistorySynced, dbUpsertGoalHistoryFromServer,
+  dbSetGoalHistorySupport, dbMarkAllGoalHistorySynced,
   dbUpsertWorkoutFromServer, dbUpsertActivityFromServer,
   dbGetPendingWorkouts, dbSetWorkoutServerId,
   dbGetPendingDiaryTombstones, dbMarkTombstonesSynced, dbApplyServerTombstones,
-  dbLinkDiaryItems, dbApplyServerDeletions, dbGetCompletionOps, dbDeleteCompletionOp,
+  dbLinkDiaryItems, dbStampMade, dbApplyServerDeletions, dbGetCompletionOps, dbDeleteCompletionOp,
   dbApplyServerWinner, dbSetClockOffset, dbInstallId, createKeyOf,
+  dbPendingCoachMessages, dbUpsertCoachMessages, dbFailCoachMessage, dbForgetCoachMessage,
+  dbPendingCoachAnswers, dbUpsertCoachRecommendations, dbSetServerBase,
+  dbPhoneFilePictures,
 } from './db-native.js';
+import { readPhonePicture, surelyThisPhones } from './phone-pictures.js';
+import { baseOf, changesOf, statsBase, statsChanges } from './sync-base.js';
+import { SYNC_FIELDS } from './sync-fields.js';
+import { pullKinds } from './sync-refresh.js';
 import { localDataIsThisAccount, serverKeepsNotes, accountGeneration } from './local-account.js';
 import { get, writable } from 'svelte/store';
+import { storedCategories } from './categories.js';
 
 /** Sync state — reactive store for UI */
 export const syncState = writable({
@@ -42,6 +52,18 @@ export const syncState = writable({
 });
 
 let _syncing = false;
+
+// The kinds of rows (lib/sync-refresh.js) a sync changed on this phone that
+// no page has been told of yet: what a pull brought, and the server's copy
+// of a row that beat a pushed edit. Whatever announces next sends them, and
+// starts the list again.
+const _touched = new Set();
+/** Tell the open pages (nt:sync-complete) that a sync ended; `kinds` says what it changed. */
+function _announce(changed) {
+  const kinds = [..._touched];
+  _touched.clear();
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('nt:sync-complete', { detail: { changed: !!changed || kinds.length > 0, kinds } }));
+}
 
 function _parseJson(val) {
   if (val == null) return null;
@@ -72,7 +94,21 @@ function _headers(token = getAuthToken()) {
  * Mirrors the 401 handling already present in
  * stores/auth.js#_refreshAuthFromServer for the /api/auth/me endpoint.
  */
-async function _handleSyncAuthError() {
+async function _handleSyncAuthError(said = null, sentWith = null) {
+  // Refused for a token this phone has since replaced (it changed the
+  // password or chose Sign Out Everywhere while this was out, #222): the
+  // new one stands, and nothing is cleared.
+  if (sentWith && sentWith !== getAuthToken()) return;
+  // The server says this device was signed out (a password change, Sign
+  // Out Everywhere): the sign-in page says so (lib/fresh-session.js). The
+  // unsent changes stay on the phone for the account's next sign-in.
+  try {
+    const body = typeof said === 'string' ? JSON.parse(said) : said ? await said.clone().json() : null;
+    if (body?.session_ended) {
+      const { sessionEnded } = await import('../stores/auth.js');
+      sessionEnded.set(true);
+    }
+  } catch { /* not JSON */ }
   console.warn('[sync] received 401 — clearing local auth so the user can re-sign-in');
   try {
     const { setAuthToken } = await import('./platform.js');
@@ -276,7 +312,7 @@ async function _sendCompletionOps(token, signal, gen) {
       body: JSON.stringify(body),
       signal: _deadline(signal),
     });
-    if (res.status === 401) { await _handleSyncAuthError(); throw new Error('Push failed: 401'); }
+    if (res.status === 401) { await _handleSyncAuthError(res, token); throw new Error('Push failed: 401'); }
     if (!res.ok && (res.status >= 500 || _RETRY_STATUS.has(res.status))) throw new Error(`Push failed: ${res.status}`);
     if (!live()) return true;
     await dbDeleteCompletionOp(op.id);
@@ -300,8 +336,17 @@ async function pushChanges({ token = getAuthToken(), signal = null, gen = accoun
     if (String(e?.message).includes('401')) throw e;
     console.warn('[sync] completion marks wait for the next sync:', e?.message || e);
   }
+  // Items whose food or meal went up in an earlier push but that came back
+  // to the phone only afterwards (a day sent by Connect > Upload while its
+  // food was still to go) are linked now and go up with this push.
+  try { await dbLinkDiaryItems([], live); }
+  catch (e) { console.warn('[sync] linking diary items waits for the next push:', e?.message || e); }
   const pending = await dbGetPendingChanges();
   const pendingSettings = await dbGetPendingSettings();
+  // Goal history changed here with no connection: one complete snapshot per
+  // local date, so the server learns the day each change was made for, not
+  // the day the phone reconnected.
+  const pendingGoalHistory = await dbGetPendingGoalHistory();
   const activity = pending.activity || [];
   const fasts    = pending.fasts || [];
   const wellness = pending.wellness || [];
@@ -309,7 +354,23 @@ async function pushChanges({ token = getAuthToken(), signal = null, gen = accoun
   // ExerciseSession) that don't have a server_id yet. The rule is
   // `server_id IS NULL` — see dbGetPendingWorkouts. #91.
   const workouts = await dbGetPendingWorkouts();
-  const hasPending = pending.foods.length || pending.meals.length || pending.diary.length || activity.length || fasts.length || wellness.length || workouts.length || pendingSettings.length;
+  // Coaching messages written here (and deletes of your own), each with the
+  // uuid it was made with: the server stores one uuid once.
+  // Photos ride inside the push, so a backlog of them is sent a few at a
+  // time (about 8 MB a push): the rest wait for the next sync, and a large
+  // backlog never holds up the diary behind a refused request.
+  const coachMsgs = [];
+  {
+    let bytes = 0;
+    for (const m of await dbPendingCoachMessages().catch(() => [])) {
+      const size = (m.image_local?.length || 0) + (m.body?.length || 0);
+      if (coachMsgs.length && bytes + size > 8_000_000) break;
+      coachMsgs.push(m); bytes += size;
+    }
+  }
+  // Answers to a coach's recommendations made here (Accept works offline).
+  const coachAnswers = await dbPendingCoachAnswers().catch(() => []);
+  const hasPending = pending.foods.length || pending.meals.length || pending.diary.length || activity.length || fasts.length || wellness.length || workouts.length || pendingSettings.length || pendingGoalHistory.length || coachMsgs.length || coachAnswers.length;
   // Option C: pending per-uuid deletions must ride along with the diary
   // rows in the same push so the server's merge treats them as explicit
   // tombstones. Load once, index by date, consume below.
@@ -318,7 +379,7 @@ async function pushChanges({ token = getAuthToken(), signal = null, gen = accoun
 
   if (!hasPending && !_hasPendingTombstones) return opsPushed;
 
-  _dlog(`[sync] pushing: ${pending.foods.length} foods, ${pending.meals.length} meals, ${pending.diary.length} diary, ${activity.length} activity, ${fasts.length} fasts, ${wellness.length} wellness, ${workouts.length} workouts, ${pendingSettings.length} settings, tombstones=${Object.keys(_pendingDiaryTombstones).length}`);
+  _dlog(`[sync] pushing: ${pending.foods.length} foods, ${pending.meals.length} meals, ${pending.diary.length} diary, ${activity.length} activity, ${fasts.length} fasts, ${wellness.length} wellness, ${workouts.length} workouts, ${pendingSettings.length} settings, ${pendingGoalHistory.length} goal history, tombstones=${Object.keys(_pendingDiaryTombstones).length}`);
 
   const keepsNotes = await serverKeepsNotes().catch(() => false);
   // A row the server hasn't seen goes with a stable key (this install, its
@@ -335,7 +396,8 @@ async function pushChanges({ token = getAuthToken(), signal = null, gen = accoun
       name: f.name, brand: f.brand,
       nutrition: f.nutrition, portion: f.portion, unit: f.unit,
       img_url: f.img_url || f.imgUrl, notes: f.notes,
-      category: (f.categories && f.categories[0]) || f.category,
+      // The list, and its first for a server from before #332.
+      ...(c => ({ category: c[0] ?? null, categories: c }))(storedCategories(f)),
       barcode: f.barcode,
       // Where a food came from (CookTrace's pantry): sent back as it is,
       // or the push wiped it.
@@ -360,9 +422,14 @@ async function pushChanges({ token = getAuthToken(), signal = null, gen = accoun
       client_key: createKey('meals', m),
       name: m.name, nutrition: m.nutrition, items: m.items,
       img_url: m.img_url || m.imgUrl, notes: m.notes,
+      categories: storedCategories(m),
       is_recipe: m.is_recipe,
       portion: m.portion, unit: m.unit,
       servings: m.servings ?? null,
+      // Where a recipe came from (CookTrace), for a new row.
+      source_app: m.source_app || null,
+      source_external_id: m.source_external_id || null,
+      source_url: m.source_url || null,
       favorite: m.favorite || 0,
       usage_count: m.usage_count || 0,
       last_used_at: m.last_used_at || null,
@@ -457,6 +524,16 @@ async function pushChanges({ token = getAuthToken(), signal = null, gen = accoun
       updated_at: s.updated_at,
       deleted_at: s.deleted_at || null,
     })),
+    // The goals in effect on each day changed here, each with the
+    // configuration of that day and the fields this phone changed
+    // (db-native.js dbCaptureGoalHistory), so the server merges the day
+    // field by field as it merges settings.
+    goal_history: pendingGoalHistory.map(h => ({
+      effective_date: h.effective_date,
+      snapshot: _parseJson(h.snapshot),
+      field_times: _parseJson(h.field_times),
+      changed_at: h.changed_at,
+    })),
     // Locally-authored workouts (Health Connect ExerciseSession). Server
     // upserts on (user_id, source, source_id); client_id is used only to
     // stitch the server_id back to the local row via the push result. #91.
@@ -478,7 +555,64 @@ async function pushChanges({ token = getAuthToken(), signal = null, gen = accoun
     })),
   };
 
-  _dlog(`[sync] push payload: ${payload.foods.length} foods, ${payload.meals.length} meals, ${payload.diary.length} diary, ${payload.activity.length} activity, ${payload.fasts.length} fasts, ${payload.wellness.length} wellness, ${payload.workouts.length} workouts, ${payload.settings.length} settings`);
+  // Which fields this phone changed in each row since the copy the server
+  // has (sync-base.js): the server keeps the newer edit of each field, and
+  // leaves alone what this phone didn't change. A row with no such copy
+  // says nothing and counts as a whole, as before. A server from before
+  // ignores it.
+  // With when each was changed here (field_edits, from edit_times), so a
+  // field changed before a later change of another keeps its own time.
+  const editTimes = r => { try { const t = JSON.parse(r?.edit_times || '{}'); return t && typeof t === 'object' ? t : {}; } catch { return {}; } };
+  const sentEdits = {};
+  const withChanges = (rows, local, table) => rows.map((row, i) => {
+    const t = editTimes(local[i]);
+    // What differs from the server's copy, and anything changed here and
+    // not sent yet even if it's back to the server's value (changed back
+    // after a save went up).
+    const diff = changesOf(table, row, local[i]?.server_base);
+    // No copy kept, but changed here before the update (_rest) and since:
+    // the row goes whole, each field with its own time.
+    if (!diff && typeof t._rest === 'string') {
+      const edits = Object.fromEntries(SYNC_FIELDS[table].filter(f => row[f] !== undefined).map(f => [f, typeof t[f] === 'string' ? t[f] : t._rest]));
+      (sentEdits[table] ||= new Map()).set(local[i].id, { ...edits, _rest: t._rest });
+      return { ...row, field_edits: edits };
+    }
+    const changed = diff && [...new Set([...diff, ...Object.keys(t).filter(f => row[f] !== undefined && f !== '_rest')])];
+    if (!changed) return row;
+    const edits = Object.fromEntries(changed.filter(f => typeof t[f] === 'string').map(f => [f, t[f]]));
+    if (Object.keys(edits).length) (sentEdits[table] ||= new Map()).set(local[i].id, edits);
+    return { ...row, changed_fields: changed, ...(Object.keys(edits).length ? { field_edits: edits } : {}) };
+  });
+  payload.foods = withChanges(payload.foods, pending.foods, 'foods');
+  payload.meals = withChanges(payload.meals, pending.meals, 'meals');
+  payload.activity = withChanges(payload.activity, activity, 'activity_log');
+  payload.fasts = withChanges(payload.fasts, fasts, 'fasts');
+  for (let i = 0; i < pending.diary.length; i++) {
+    const diff = statsChanges(payload.diary[i].body_stats, pending.diary[i].server_base);
+    const t = editTimes(pending.diary[i]);
+    if (!diff && typeof t._rest === 'string') {
+      let stats = payload.diary[i].body_stats;
+      if (typeof stats === 'string') { try { stats = JSON.parse(stats); } catch { stats = null; } }
+      if (!stats || typeof stats !== 'object' || Array.isArray(stats)) stats = {};
+      const edits = Object.fromEntries(Object.keys(stats).map(k => [k, typeof t[`body_stats.${k}`] === 'string' ? t[`body_stats.${k}`] : t._rest]));
+      if (Object.keys(edits).length) payload.diary[i].body_stats_edits = edits;
+      // Only the measurements it holds: one added elsewhere since, never
+      // seen here, stays (as for the browser's mixed day, offline-edits.js).
+      payload.diary[i].body_stats_changed = Object.keys(stats);
+      (sentEdits.diary ||= new Map()).set(pending.diary[i].id, { ...Object.fromEntries(Object.entries(edits).map(([k, v]) => [`body_stats.${k}`, v])), _rest: t._rest });
+      continue;
+    }
+    if (!diff) continue;
+    const changed = [...new Set([...diff, ...Object.keys(t).filter(k => k.startsWith('body_stats.')).map(k => k.slice('body_stats.'.length))])];
+    payload.diary[i].body_stats_changed = changed;
+    const edits = Object.fromEntries(changed.filter(k => typeof t[`body_stats.${k}`] === 'string').map(k => [k, t[`body_stats.${k}`]]));
+    if (Object.keys(edits).length) {
+      payload.diary[i].body_stats_edits = edits;
+      (sentEdits.diary ||= new Map()).set(pending.diary[i].id, Object.fromEntries(Object.entries(edits).map(([k, v]) => [`body_stats.${k}`, v])));
+    }
+  }
+
+  _dlog(`[sync] push payload: ${payload.foods.length} foods, ${payload.meals.length} meals, ${payload.diary.length} diary, ${payload.activity.length} activity, ${payload.fasts.length} fasts, ${payload.wellness.length} wellness, ${payload.workouts.length} workouts, ${payload.settings.length} settings, ${payload.goal_history.length} goal history`);
 
   // 30s ceiling. Without a signal, a wedged connection (proxy timeout,
   // dropped TCP, server GC pause) stalls the whole sync loop for the OS
@@ -490,6 +624,12 @@ async function pushChanges({ token = getAuthToken(), signal = null, gen = accoun
   // This phone's clock right now: the server sets it against its own, so
   // a phone running slow or fast doesn't lose (or win) edits on time.
   payload.client_now = new Date().toISOString();
+  if (coachMsgs.length) {
+    payload.coach_messages = coachMsgs.map(m => (m.sync_status === 'pending_delete'
+      ? { uuid: m.uuid, deleted_at: m.deleted_at || new Date().toISOString() }
+      : { uuid: m.uuid, pairing_id: m.pairing_id, body: m.body, image: m.image_local || undefined }));
+  }
+  if (coachAnswers.length) payload.coach_answers = coachAnswers.map(a => ({ id: a.id, status: a.status, response_note: a.response_note || undefined }));
   if (!live()) return false;
   const sentAt = Date.now();
   const res = await fetch(apiUrl('/api/sync/push'), {
@@ -502,7 +642,7 @@ async function pushChanges({ token = getAuthToken(), signal = null, gen = accoun
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     console.error(`[sync] push failed: ${res.status} ${errText}`);
-    if (res.status === 401) await _handleSyncAuthError();
+    if (res.status === 401) await _handleSyncAuthError(errText, token);
     throw new Error(`Push failed: ${res.status}`);
   }
   const result = await res.json();
@@ -532,7 +672,11 @@ async function pushChanges({ token = getAuthToken(), signal = null, gen = accoun
       if (wasNew(pending.meals, m.client_id)) created.push({ table: 'meals', localId: m.client_id, serverId: m.server_id });
     }
   }
-  try { if (live()) await dbLinkDiaryItems(created, live); }
+  // A meal or recipe the server answered with its delete (this phone's
+  // change was older) isn't linked: that would be a change made now, and
+  // would bring it back (db-native.js _changeOutlivesDelete). It goes below.
+  const deletedThere = new Set((result.meals || []).filter(m => m?.row?.deleted_at).map(m => m.client_id));
+  try { if (live()) await dbLinkDiaryItems(created, live, deletedThere, Date.parse(result.server_time)); }
   catch (e) { console.warn('[sync] linking diary items waits for the next push:', e?.message || e); }
   for (const d of (result.diary || [])) {
     if (d.client_id && d.server_id) {
@@ -570,8 +714,17 @@ async function pushChanges({ token = getAuthToken(), signal = null, gen = accoun
   // during the push round-trip and leave them pending for the next sync.
   // Without this guard, mid-flight edits get silently demoted from
   // 'pending' to 'synced' and then overwritten by the subsequent pull.
+  // What went up is now the server's copy of each row (sync-base.js).
+  const sentBase = (table, rows, sent) => dbSetServerBase(table, rows.map((r, i) => ({ id: r.id, base: baseOf(table, sent[i]), sent: sentEdits[table]?.get(r.id) })), live);
+  await sentBase('foods', pending.foods, payload.foods);
+  await sentBase('meals', pending.meals, payload.meals);
+  await sentBase('activity_log', activity, payload.activity);
+  await sentBase('fasts', fasts, payload.fasts);
+  await dbSetServerBase('diary', pending.diary.map((d, i) => ({ id: d.id, base: statsBase(payload.diary[i].body_stats), sent: sentEdits.diary?.get(d.id) })), live);
   await dbMarkSynced('foods',        pending.foods.map(f => ({ id: f.id, updated_at: f.updated_at })), live);
   await dbMarkSynced('meals',        pending.meals.map(m => ({ id: m.id, updated_at: m.updated_at })), live);
+  // Recipes this push made are the server's from this moment (see dbStampMade).
+  await dbStampMade('meals', created.filter(c => c.table === 'meals').map(c => c.localId), Date.parse(result.server_time), live);
   await dbMarkSynced('diary',        pending.diary.map(d => ({ id: d.id, updated_at: d.updated_at })), live);
   // Option C: mark all pending tombstones we just pushed as synced so
   // they don't get resent on the next push cycle.
@@ -593,6 +746,19 @@ async function pushChanges({ token = getAuthToken(), signal = null, gen = accoun
   if (pendingSettings.length) {
     await dbMarkSettingsSynced(pendingSettings.map(s => ({ key: s.key, updated_at: s.updated_at })), live);
   }
+  if (pendingGoalHistory.length) {
+    // Only the days the server confirmed (it echoes each row it stored under
+    // the phone's own date). One it didn't take stays queued for the next
+    // push; a failed push has already thrown above, so nothing is marked.
+    const acked = new Set((result.goal_history || []).map(h => h.effective_date));
+    const confirmed = pendingGoalHistory.filter(h => acked.has(h.effective_date));
+    if (confirmed.length) {
+      await dbMarkGoalHistorySynced(
+        confirmed.map(h => ({ effective_date: h.effective_date, changed_at: h.changed_at })),
+        live
+      );
+    }
+  }
 
   // Purge soft-deleted records that have been confirmed pushed
   if (live()) await dbPurgeSoftDeleted('foods');
@@ -606,9 +772,42 @@ async function pushChanges({ token = getAuthToken(), signal = null, gen = accoun
   for (const [name, table] of [['foods', 'foods'], ['meals', 'meals'], ['activity', 'activity_log'], ['fasts', 'fasts']]) {
     for (const r of (result[name] || [])) {
       if (r && r.row) {
-        try { if (live()) await dbApplyServerWinner(table, r.row); }
+        try { if (live()) { await dbApplyServerWinner(table, r.row); _touched.add(name); } }
         catch (e) { console.warn(`[sync] keeping the server's ${name} row failed:`, e?.message || e); }
       }
+    }
+  }
+
+  // Coaching messages: the server's copy of each (sent, or already there).
+  // One it refused (the conversation closed) stays here, marked; an older
+  // server (no coach_messages in its answer) leaves them waiting.
+  if (Array.isArray(result.coach_messages) && live()) {
+    for (const r of result.coach_messages) {
+      try {
+        const mine = coachMsgs.find(m => m.uuid === r.uuid);
+        if (r.row) await dbUpsertCoachMessages([r.row]);
+        // A delete of a message the server never had: nothing left to do.
+        else if (r.status === 404 && mine?.sync_status === 'pending_delete') await dbForgetCoachMessage(r.uuid);
+        else if (r.status && r.status < 500) await dbFailCoachMessage(r.uuid, r.error);
+      } catch (e) { console.warn('[sync] coaching message result:', e?.message || e); }
+    }
+  }
+
+  // Answers: the server's row back (answered, or what it is now: replaced,
+  // withdrawn). An older server leaves them waiting.
+  if (Array.isArray(result.coach_answers) && live()) {
+    for (const r of result.coach_answers) {
+      try {
+        const mine = coachAnswers.find(a => a.id === r.id);
+        if (r.row && !r.error) { await dbUpsertCoachRecommendations([r.row]); continue; }
+        if (!r.status || r.status >= 500) continue; // waits for the next push
+        // Refused (replaced or withdrawn meanwhile, or gone with its coach):
+        // the server's word for it, and a refused Accept is put back.
+        const cr = await import('./coach-recommendations.js');
+        const row = r.row || { id: r.id, status: 'withdrawn' };
+        await cr.settleRecommendation(row);
+        if (mine?.status === 'accepted') cr.revertRefusedAccept({ ...(await cr.loadRecommendations()).find(x => x.id === r.id), ...row });
+      } catch (e) { console.warn('[sync] coaching answer result:', e?.message || e); }
     }
   }
 
@@ -657,13 +856,14 @@ async function pullChanges({ signal = null, gen = accountGeneration() } = {}) {
   // large library over slow network still fits comfortably; anything
   // beyond 30s is a wedged connection, not a legitimate transfer.
   const sentAt = Date.now();
-  const res = await fetch(apiUrl(`/api/sync/pull?since=${encodeURIComponent(lastSync)}`), {
+  // coaching=1: conversations come too (servers before 1.5 ignore it).
+  const res = await fetch(apiUrl(`/api/sync/pull?since=${encodeURIComponent(lastSync)}&coaching=1`), {
     headers: _headers(token),
     signal: _deadline(signal),
   });
 
   if (!res.ok) {
-    if (res.status === 401) await _handleSyncAuthError();
+    if (res.status === 401) await _handleSyncAuthError(res, token);
     throw new Error(`Pull failed: ${res.status}`);
   }
   const data = await res.json();
@@ -672,6 +872,17 @@ async function pullChanges({ signal = null, gen = accountGeneration() } = {}) {
   // checked before each kind of row is written, and before the cursor.
   const mine = () => localDataIsThisAccount(token);
   if (!(await mine())) return false;
+  // A server before goal history answers a pull without the field. Its days
+  // can never be confirmed, so stop queueing and counting them: the phone
+  // keeps them, but no "unsent changes" prompt waits on them forever.
+  const hasGoalHistory = Object.prototype.hasOwnProperty.call(data, 'goal_history');
+  await dbSetGoalHistorySupport(hasGoalHistory);
+  if (!hasGoalHistory) await dbMarkAllGoalHistorySynced();
+  // Said to the open pages when this sync ends (_announce): one that lists
+  // any of these reloads, deletes included (a row the server removed is
+  // still a row the page was showing). Recorded before the rows are written,
+  // so a pull that fails partway still has its rows announced.
+  for (const k of pullKinds(data)) _touched.add(k);
   // And every 50 rows within a kind, so a long pull stops soon after.
   let _written = 0;
   const stillMine = async () => live() && (++_written % 50 === 0 ? mine() : true);
@@ -730,6 +941,15 @@ async function pullChanges({ signal = null, gen = accountGeneration() } = {}) {
   }
 
   if (!(await mine())) return false;
+  // Apply the goals in effect on each past day before the current settings,
+  // so a page reading both always has the history the settings follow.
+  for (const h of (data.goal_history || [])) {
+    if (!(await stillMine())) return false;
+    try { await dbUpsertGoalHistoryFromServer(h); }
+    catch (e) { _pullErr('goal_history', h, e); }
+  }
+
+  if (!(await mine())) return false;
   // Apply settings from server → local SQLite + localStorage
   // Skip settings that have pending local changes or were recently changed locally
   const pulledSettings = data.settings || [];
@@ -742,8 +962,10 @@ async function pullChanges({ signal = null, gen = accountGeneration() } = {}) {
       continue;
     }
     try {
-      await dbUpsertSettingFromServer(s);
-      if (!s.deleted_at && live()) {
+      const hadCopy = await dbUpsertSettingFromServer(s);
+      if (s.deleted_at) {
+        if (hadCopy && live()) settingsMod._resetSetting(s.key);
+      } else if (live()) {
         const { DB } = await import('./db.js');
         const val = typeof s.value === 'string' ? _parseJson(s.value) : s.value;
         settingsMod._applySetting(s.key, val);
@@ -785,6 +1007,28 @@ async function pullChanges({ signal = null, gen = accountGeneration() } = {}) {
   }
 
   // Chat history — pull only, notify the AI Assistant component via event
+  // Coaching conversations: kept on the phone; one this account may no
+  // longer read (a coach whose client left) goes, with its photo copies.
+  let coachChanged = 0;
+  if (Array.isArray(data.coach_messages) && live()) {
+    try {
+      const cm = await import('./coach-messages.js');
+      await cm.storeSyncedMessages(data.coach_messages);
+      if (Array.isArray(data.coaching?.pairings)) await cm.keepConversations(data.coaching.pairings);
+      coachChanged = data.coach_messages.length;
+      if (Array.isArray(data.coach_recommendations) && data.coach_recommendations.length) {
+        const cr = await import('./coach-recommendations.js');
+        await cr.storeSyncedRecommendations(data.coach_recommendations);
+        coachChanged += data.coach_recommendations.length;
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('nt:coach-recommendations'));
+      }
+      if (coachChanged && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nt:coach-messages'));
+        import('../stores/coaching.js').then(c => c.refreshCoaching()).catch(() => {});
+      }
+    } catch (e) { _pullErr('coach_messages', {}, e); }
+  }
+
   const newChat = data.chat_history || [];
   if (newChat.length && typeof window !== 'undefined' && live()) {
     window.dispatchEvent(new CustomEvent('nt:chat-updated', { detail: { messages: newChat } }));
@@ -796,7 +1040,11 @@ async function pullChanges({ signal = null, gen = accountGeneration() } = {}) {
     await dbSetSyncMeta('last_sync_at', data.server_time);
   }
 
-  const totalChanges = (data.foods?.length || 0) + (data.meals?.length || 0) + (data.diary?.length || 0) + (data.activity?.length || 0) + (data.wellness?.length || 0) + pulledSettings.length + (data.workouts?.length || 0) + newChat.length;
+  const totalChanges = (data.foods?.length || 0) + (data.meals?.length || 0) + (data.diary?.length || 0) + (data.activity?.length || 0) + (data.wellness?.length || 0) + pulledSettings.length + (data.goal_history?.length || 0) + (data.workouts?.length || 0) + newChat.length
+    // Rows that only went away count too: a page still showing them reloads.
+    + (data.fasts?.length || 0) + (data.diary_tombstones?.length || 0) + coachChanged
+    + Object.values(data.deletions || {}).reduce((n, v) => n + (Array.isArray(v) ? v.length : 0), 0);
+  if (coachChanged) _touched.add('coaching');
   _dlog(`[sync] pull complete: ${data.foods?.length || 0} foods, ${data.meals?.length || 0} meals, ${data.diary?.length || 0} diary, ${data.activity?.length || 0} activity, ${data.wellness?.length || 0} wellness, ${pulledSettings.length} settings, ${data.workouts?.length || 0} workouts, ${newChat.length} chat`);
   return totalChanges > 0;
 }
@@ -810,7 +1058,7 @@ async function pullChanges({ signal = null, gen = accountGeneration() } = {}) {
  * Native server-mode only. PWA has no local mirror; native standalone
  * has no server to push to.
  *
- * Returns { pushed: { foods, meals, diary, activity, settings } } counts
+ * Returns { pushed: { foods, meals, diary, activity_log, fasts, user_settings } } counts
  * of rows that were marked pending (i.e. rows that should now be on the
  * server after the sync completes).
  */
@@ -819,30 +1067,44 @@ export async function pushAllFromDevice() {
   const { isNative, getServerUrl } = await import('./platform.js');
   if (!isNative) throw new Error('This action only works in the native app.');
   if (!getServerUrl()) throw new Error('Connect to a server first.');
-  const { getDb } = await import('./db-native.js');
+  const { getDb, dbRelinkDiaryForNewServer } = await import('./db-native.js');
   const db = await getDb();
+
+  // #277: every food, meal and recipe goes up as a new row, so diary items
+  // follow them first, by this phone's ids until the server's come back
+  // (dbLinkDiaryItems links them after the push).
+  await dbRelinkDiaryForNewServer();
 
   // Clear stale server_id refs (server may have lost rows; their old IDs
   // are meaningless) and mark every row pending. user_settings doesn't
-  // carry server_id so just mark pending.
+  // carry server_id so just mark pending. The server's copy of each row
+  // (server_base) goes too: everything goes up whole.
   await db.execute(`
-    UPDATE foods         SET sync_status='pending', server_id=NULL WHERE deleted_at IS NULL;
-    UPDATE meals         SET sync_status='pending', server_id=NULL WHERE deleted_at IS NULL;
-    UPDATE diary         SET sync_status='pending', server_id=NULL WHERE deleted_at IS NULL;
-    UPDATE activity_log  SET sync_status='pending', server_id=NULL WHERE deleted_at IS NULL;
+    UPDATE foods         SET sync_status='pending', server_id=NULL, server_base=NULL, edit_times=NULL WHERE deleted_at IS NULL;
+    UPDATE meals         SET sync_status='pending', server_id=NULL, server_base=NULL, edit_times=NULL WHERE deleted_at IS NULL;
+    UPDATE diary         SET sync_status='pending', server_id=NULL, server_base=NULL, edit_times=NULL WHERE deleted_at IS NULL;
+    UPDATE activity_log  SET sync_status='pending', server_id=NULL, server_base=NULL, edit_times=NULL WHERE deleted_at IS NULL;
+    UPDATE fasts         SET sync_status='pending', server_id=NULL, server_base=NULL, edit_times=NULL WHERE deleted_at IS NULL;
     UPDATE user_settings SET sync_status='pending'                  WHERE deleted_at IS NULL;
+    UPDATE goal_history  SET sync_status='pending';
   `);
 
   // Count what we just queued so the UI can confirm afterwards.
   const counts = {};
-  for (const t of ['foods', 'meals', 'diary', 'activity_log', 'user_settings']) {
+  for (const t of ['foods', 'meals', 'diary', 'activity_log', 'fasts', 'user_settings']) {
     const r = await db.query(`SELECT COUNT(*) AS n FROM ${t} WHERE sync_status='pending' AND deleted_at IS NULL`);
     counts[t] = r?.values?.[0]?.n || 0;
+  }
+  {
+    const r = await db.query(`SELECT COUNT(*) AS n FROM goal_history WHERE sync_status='pending'`);
+    counts.goal_history = r?.values?.[0]?.n || 0;
   }
 
   // Trigger a user-requested full sync — this pushes everything we just
   // marked pending and may surface detailed failure feedback.
-  await fullSync(false, false, true);
+  // The items linked after that push go up with the next one.
+  const r = await fullSync(false, false, true);
+  if (r?.ok) await fullSync(true, false, true);
   return { pushed: counts };
 }
 
@@ -873,6 +1135,31 @@ export async function stopSync() {
   const running = [..._runs];
   for (const r of running) r.ctl.abort();
   await Promise.allSettled(running.map(r => r.promise).filter(Boolean));
+}
+
+// Foods and meals an earlier Connect sent with a picture that is only a file
+// on this phone: the picture itself goes now, one request each. After the
+// pull, so a picture changed or a food deleted elsewhere is known here and
+// left as it is, and apart from the push, so a large one holds up nothing.
+// Each is tried once per app start; the next pull brings its /uploads/ path.
+const _triedFiles = new Set();
+async function _sendPhonePictures({ signal, live }) {
+  for (const table of ['foods', 'meals']) {
+    for (const { server_id, img_url } of await dbPhoneFilePictures(table)) {
+      if (_triedFiles.has(img_url + server_id) || !surelyThisPhones(img_url)) continue;
+      const picture = await readPhonePicture(img_url);
+      if (!live() || signal?.aborted) return;
+      _triedFiles.add(img_url + server_id);
+      if (!picture) continue;
+      const res = await fetch(apiUrl(`/api/${table}/${server_id}`), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${getAuthToken()}` },
+        body: JSON.stringify({ img_url: picture, changed_fields: ['img_url'] }),
+        signal: AbortSignal.any([AbortSignal.timeout(60_000), ...(signal ? [signal] : [])]),
+      });
+      if (!res.ok) console.warn(`[sync] a picture of this phone's was not taken: ${res.status}`);
+    }
+  }
 }
 
 export function fullSync(silent = false, forceCheck = false, showFailureBanner = false) {
@@ -912,14 +1199,16 @@ async function _fullSync(silent, forceCheck, showFailureBanner, signal, gen) {
       return { ok: false, reason: 'other_account' };
     }
 
-    // Read Health Connect data (if enabled) before push so it's included
+    // Read Health Connect data (if enabled) before push so it's included.
+    // The 30-second sync reads today; a full one also catches up on the
+    // last days, at most once an hour (#294, health-connect.js).
     try {
       const { DB } = await import('./db.js');
       if (DB.getSetting('healthConnectEnabled', false)) {
         if (!silent) syncState.update(s => ({ ...s, phase: 'health', progress: 'Reading Health Connect…' }));
         const { syncHealthConnect } = await import('./health-connect.js');
         const today = new Date().toLocaleDateString('sv-SE');
-        await syncHealthConnect(today);
+        await syncHealthConnect(today, { catchUp: !silent });
       }
     } catch (e) {
       console.warn('[sync] Health Connect read failed:', e.message);
@@ -930,6 +1219,8 @@ async function _fullSync(silent, forceCheck, showFailureBanner, signal, gen) {
 
     if (!silent) syncState.update(s => ({ ...s, phase: 'pulling', progress: 'Downloading data…' }));
     const pulled = await pullChanges({ signal, gen });
+    try { await _sendPhonePictures({ signal, live: () => gen === accountGeneration() }); }
+    catch (e) { console.warn('[sync] pictures of this phone\'s wait for the next start:', e?.message || e); }
 
 
     const hadChanges = pushed || pulled;
@@ -997,8 +1288,9 @@ async function _fullSync(silent, forceCheck, showFailureBanner, signal, gen) {
       showErrorBanner: false,
       error: null,
     }));
-    // Notify the app that sync completed — pages should refresh data
-    window.dispatchEvent(new CustomEvent('nt:sync-complete'));
+    // Notify the app that sync completed: pages refresh their data when it
+    // brought or sent something (changed), and may skip it otherwise.
+    _announce(hadChanges);
     return { ok: true };
   } catch (e) {
     // Log e.message + e.code + e.stack so future issue reports don't come
@@ -1016,6 +1308,9 @@ async function _fullSync(silent, forceCheck, showFailureBanner, signal, gen) {
       error: e.message || 'Sync failed (see console)',
       ...(showFailureBanner ? { showErrorBanner: true } : {}),
     }));
+    // Rows a failed sync had already changed here (a pull that stopped partway):
+    // the open pages read them now rather than at the next sync that ends well.
+    if (_touched.size) _announce(true);
     // Notify on sync failure
     try {
       const { notify } = await import('./notifications.js');
@@ -1039,18 +1334,26 @@ export function startNetworkMonitor() {
     syncState.update(s => ({ ...s, online: false }));
   });
 
-  // Periodic health check every 30 seconds (window online/offline is unreliable on Android)
-  setInterval(async () => {
+  // Periodic health check every 30 seconds (window online/offline is
+  // unreliable on Android), only while the app is on screen: hidden, it
+  // kept asking the server every 30s with nobody looking.
+  let monitor = null;
+  const check = async () => {
     if (_syncing) return;
     const wasOnline = await new Promise(resolve => {
       syncState.subscribe(s => resolve(s.online))();
     });
     const nowOnline = await checkOnline();
     if (nowOnline && !wasOnline) {
-      _dlog('[sync] Server reachable again — syncing');
+      _dlog('[sync] Server reachable again, syncing');
       fullSync();
     }
-  }, 30000);
+  };
+  const on = () => { if (monitor == null && !(typeof document !== 'undefined' && document.hidden)) monitor = setInterval(check, 30000); };
+  const off = () => { if (monitor != null) { clearInterval(monitor); monitor = null; } };
+  on();
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => (document.hidden ? off() : on()));
+  import('@capacitor/app').then(({ App }) => { App.addListener('pause', off); App.addListener('resume', on); }).catch(() => {});
 }
 
 /** Quick push — debounced, for after local writes */
@@ -1064,7 +1367,12 @@ export function schedulePush() {
     _endRun(r, (async () => {
       try {
         const online = await checkOnline();
-        if (online) await pushChanges({ signal: r.signal, gen });
+        if (online) {
+          await pushChanges({ signal: r.signal, gen });
+          // The server's copy of a row that beat this phone's edit: a page
+          // showing the row reloads. (A full sync running now announces it.)
+          if (!_syncing && _touched.size) _announce(true);
+        }
       } catch (e) {
         console.error('[sync] scheduled push failed:', e);
       }
@@ -1096,6 +1404,7 @@ export function pushBeforeSignOut(timeoutMs = 4000) {
       return false;
     } finally {
       _syncing = false;
+      _touched.clear(); // signing out: no page is waiting on this account's rows
     }
   })();
   _endRun(r, run);

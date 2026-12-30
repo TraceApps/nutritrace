@@ -9,7 +9,12 @@
   import BarcodeScanner from '../components/foods/BarcodeScanner.svelte';
   import { DB } from '../lib/db.js';
   import { takePhoto } from '../lib/camera.js';
-  import { isNative, resolveAssetUrl } from '../lib/platform.js';
+  import { isNative, resolveAssetUrl, getServerUrl } from '../lib/platform.js';
+  import ShareSheet from '../components/ui/ShareSheet.svelte';
+  import SendToClientSheet from '../components/coaching/SendToClientSheet.svelte';
+  import { sharingOn, noteSharingStatus } from '../stores/sharing.js';
+  import { userMgmtActive } from '../stores/auth.js';
+  import { clientsTab, coachingState } from '../stores/coaching.js';
   import { portal } from '../lib/portal.js';
   import Sheet from '../components/ui/Sheet.svelte';
   import Spinner from '../components/ui/Spinner.svelte';
@@ -19,16 +24,19 @@
   import { showSuccess, showError } from '../stores/toast.js';
   import { editorState, clearMealEditorState } from '../stores/editorState.js';
   import { Nutrition, NUTRIMENTS } from '../lib/nutrition.js';
+  import { sourceRollup, recipeSaveFields, toGrams } from '../lib/recipe-rollup.js';
   import { foodsShowCategories, foodsShowLabels, foodsShowNotes, foodCategories, cropPhotos, visibleNutriments, nutrimentsOrder, catName as _catName, catDisplay as _catDisplay, energyUnit, foodsSort, mealsSort, recipesSort, offEnabled, usdaEnabled, usdaApiKey } from '../stores/settings.js';
   import { fitImageDataUrl } from '../lib/image-fit.js';
-  import { draftKey as _mkDraftKey, loadDraft, loadDraftImg, clearDraft, makeDebouncedPersist, sweepDrafts } from '../lib/editor-draft.js';
+  import { draftKey as _mkDraftKey, loadDraft, loadDraftImg, clearDraft, makeDebouncedPersist, sweepDrafts, applyDraft, draftBase } from '../lib/editor-draft.js';
   import { decimalInput, parseDecimal } from '../lib/decimal-input.js';
   import { foldText } from '../lib/search-text.js';
+  import { onSynced, takeUntouched } from '../lib/sync-refresh.js';
 
 
   export let params = {};
 
   let meal   = { name: '', notes: '', categories: [], items: [], imgUrl: '' };
+  const _blankMeal = JSON.parse(JSON.stringify(meal));
   let store  = 'meals';
   let saving = false;
   let isRecipe = false;
@@ -77,10 +85,14 @@
   // Bundle every field the user can mutate before save. Transient
   // picker/camera UI state is deliberately NOT persisted.
   $: _draftState = { meal, photoPreviewUrl, recipeAmount, recipeUnit, recipeYields, isRecipe };
-  $: if (_draftReady && _persistDraft) _persistDraft(_draftState);
+  // Only what changed from the opened form is kept (#327).
+  $: if (_draftReady && _persistDraft) _persistDraft(_draftState, _serverBaseline);
   // Banner state so a restored draft is visible + dismissable.
   let _draftRestored = false;
   let _serverBaseline = null;
+  // The source app's rollup (CookTrace) as the whole recipe, with the
+  // ingredients it was worked out for (lib/recipe-rollup.js, #343).
+  let _rollup = null;
 
   // Ingredient picker
   let showPicker = false;
@@ -120,6 +132,7 @@
   async function _refreshPickerSharing() {
     try {
       const s = await NtApi.getSharingStatus();
+      noteSharingStatus(s);
       _pickerSharingEnabled = s.sharing_enabled === true;
       _pickerSharedCounts   = { foods: s.foods || 0 };
     } catch { _pickerSharingEnabled = false; _pickerSharedCounts = { foods: 0 }; }
@@ -157,12 +170,37 @@
     }
     if (meal.imgUrl) photoPreviewUrl = meal.imgUrl;
 
+    // The recipe's size and servings come from what was loaded, before the
+    // opened form is kept: worked out after, they read as an edit and every
+    // recipe opened with a draft (#327), and a draft's size was overwritten.
+    if (isRecipe) {
+      // Three cases to display the yields field:
+      //   - Brand new recipe: default to 1 (visible).
+      //   - Existing recipe saved with this feature: show the saved number.
+      //   - Existing recipe migrated from before this feature: servings is
+      //     NULL/undefined; show a blank field. Math still treats blank as 1.
+      const isExistingRecipe = !!params?.id || !!editorState.mealPrefill?.id;
+      const hasExplicitServings = meal.servings != null;
+      const effectiveServings = hasExplicitServings
+        ? Math.max(1, parseInt(meal.servings) || 1)
+        : 1;
+      recipeYields = isExistingRecipe && !hasExplicitServings ? '' : effectiveServings;
+      if (meal.portion) recipeAmount = (parseFloat(meal.portion) || 0) * effectiveServings;
+      if (meal.unit) recipeUnit = meal.unit;
+      // A recipe from the catalog (it has an id) stores values per serving;
+      // a fresh import carries the whole recipe's.
+      _rollup = sourceRollup({
+        sourceApp: meal.source_app, nutrition: meal.nutrition, items: meal.items,
+        servings: meal.servings, perServing: meal.id != null,
+      });
+    }
+
     // ── Restore any in-progress draft (#157) ────────────────────────
     // Overlays a fresh (<4h) draft on top of what we just loaded so
     // the user's typing survives a camera-triggered process death.
     // Banner + Discard exposed to the user (Wildenhaus feedback on dev05).
     _serverBaseline = {
-      meal: { ...meal },
+      meal: draftBase(meal),
       photoPreviewUrl,
       recipeAmount,
       recipeUnit,
@@ -172,7 +210,7 @@
     try {
       const _draft = loadDraft(_draftKey);
       if (_draft && typeof _draft === 'object' && Object.keys(_draft).length > 0) {
-        if (_draft.meal)                             meal = { ...meal, ..._draft.meal };
+        if (_draft.meal)                             meal = applyDraft(meal, _draft.meal);
         if (typeof _draft.photoPreviewUrl === 'string') photoPreviewUrl = _draft.photoPreviewUrl;
         if (_draft.recipeAmount != null)             recipeAmount = _draft.recipeAmount;
         if (_draft.recipeUnit)                       recipeUnit = _draft.recipeUnit;
@@ -192,30 +230,70 @@
     }).catch(() => { /* IDB unavailable; text draft still works */ });
     _draftReady = true;
 
-    if (isRecipe) {
-      // Three cases to display the yields field:
-      //   - Brand new recipe: default to 1 (visible).
-      //   - Existing recipe saved with this feature: show the saved number.
-      //   - Existing recipe migrated from before this feature: servings is
-      //     NULL/undefined; show a blank field. Math still treats blank as 1.
-      const isExistingRecipe = !!params?.id || !!editorState.mealPrefill?.id;
-      const hasExplicitServings = meal.servings != null;
-      const effectiveServings = hasExplicitServings
-        ? Math.max(1, parseInt(meal.servings) || 1)
-        : 1;
-      recipeYields = isExistingRecipe && !hasExplicitServings ? '' : effectiveServings;
-      if (meal.portion) recipeAmount = (parseFloat(meal.portion) || 0) * effectiveServings;
-      if (meal.unit) recipeUnit = meal.unit;
-    }
-
     // #207 companion: if this meal came from a CT federation pull,
     // background-check whether the CT source has been edited since our
     // last save. Non-blocking: silent on any failure, only shows a
     // banner when CT is confirmed newer AND the setting is on. User
     // consents to overwrite via the banner's Refresh button; no forced
     // sync.
+    // What the form opened with (before any draft brought back): a field
+    // that differs from it was changed here.
+    if (typeof meal.id === 'number' && !meal._shared_by) _opened = _formOfMeal(_serverBaseline.meal);
+
     _checkForCtUpdates();
   });
+
+  // Android: a sync that changed this meal or recipe (on the web, another
+  // phone) fills in the fields not changed here, its ingredients and its
+  // photo, size and servings included; what you changed stays yours.
+  // Deleted elsewhere, it says so, and Save is off (it would bring back
+  // what was deleted on purpose).
+  let _opened = null;
+  let _gone = false;
+  let _syncSeq = 0;
+  // The form as one object: the meal's fields, and the photo, size and
+  // servings the editor keeps beside it (as onMount works them out).
+  function _formOfMeal(row) {
+    const f = { ...JSON.parse(JSON.stringify(_blankMeal)), ...JSON.parse(JSON.stringify(row)), _photo: row.imgUrl || '' };
+    if (isRecipe) {
+      const explicit = row.servings != null;
+      const eff = explicit ? Math.max(1, parseInt(row.servings) || 1) : 1;
+      f._yields = explicit ? eff : '';
+      f._amount = row.portion ? (parseFloat(row.portion) || 0) * eff : '';
+      f._unit = row.unit || 'g';
+    }
+    return f;
+  }
+  function _formNow() {
+    const f = { ...meal, _photo: photoPreviewUrl };
+    if (isRecipe) { f._yields = recipeYields; f._amount = recipeAmount; f._unit = recipeUnit; }
+    return f;
+  }
+  function _split(form) {
+    const { _photo, _yields, _amount, _unit, ...rest } = form;
+    return { meal: rest, photo: _photo, yields: _yields, amount: _amount, unit: _unit };
+  }
+  async function _takeSynced() {
+    if (!_opened || _gone || saving || typeof meal.id !== 'number') return;
+    const seq = ++_syncSeq;
+    let row;
+    try { row = await NtApi.getMeal(meal.id); } catch { return; /* what is shown stays */ }
+    if (seq !== _syncSeq || saving || !_opened) return;
+    if (!row || row.deleted_at) { _gone = true; return; }
+    const fresh = _formOfMeal(row);
+    const took = takeUntouched(_formNow(), _opened, fresh);
+    _opened = took.opened;
+    const next = _split(took.form);
+    meal = next.meal;
+    photoPreviewUrl = next.photo || '';
+    if (isRecipe) { recipeYields = next.yields; recipeAmount = next.amount; recipeUnit = next.unit; }
+    // Discarding a restored draft goes back to this copy.
+    const base = _split(fresh);
+    // The saved row's rollup (per serving), for the ingredients it now has.
+    if (isRecipe) _rollup = sourceRollup({ sourceApp: row.source_app, nutrition: row.nutrition, items: row.items, servings: row.servings, perServing: true });
+    if (_serverBaseline) _serverBaseline = { ..._serverBaseline, meal: draftBase(base.meal), photoPreviewUrl: base.photo || '', ...(isRecipe ? { recipeAmount: base.amount, recipeUnit: base.unit, recipeYields: base.yields } : {}) };
+  }
+  onMount(() => onSynced(['meals'], () => { _takeSynced(); }));
 
   // Detected upstream refresh; the banner reads this to render.
   let _ctUpdateAvailable = null;
@@ -259,7 +337,11 @@
       };
       const remoteTs = new Date(_iso(fresh.updated_at)).getTime();
       const localTs  = new Date(_iso(meal.updated_at) || 0).getTime();
-      if (Number.isFinite(remoteTs) && Number.isFinite(localTs) && remoteTs > localTs) {
+      // Imported before CookTrace scaled each ingredient to its amount
+      // (#296): offer the refresh so the per-serving values get fixed.
+      const _unscaledImport = (fresh.items || []).some(it => typeof it?.scaled === 'boolean')
+        && !(meal.items || []).some(it => typeof it?.ct_scaled === 'boolean');
+      if (_unscaledImport || (Number.isFinite(remoteTs) && Number.isFinite(localTs) && remoteTs > localTs)) {
         _ctUpdateAvailable = fresh;
       }
     } catch { /* CT unreachable / auth issue: quietly skip */ }
@@ -318,6 +400,8 @@
       };
       if (mapped.imgUrl) photoPreviewUrl = mapped.imgUrl;
       if (mapped.servings) recipeYields = mapped.servings;
+      // CookTrace's new rollup is the whole recipe, for its new ingredients.
+      _rollup = sourceRollup({ sourceApp: meal.source_app, nutrition: mapped.nutrition, items: meal.items });
       _ctUpdateAvailable = null;
       showSuccess($_('meal_editor.ct_refresh.refreshed_toast'));
     } catch (e) {
@@ -338,13 +422,18 @@
     if (_persistDraft && typeof _persistDraft.cancel === 'function') _persistDraft.cancel();
     _draftReady = false;
     if (_serverBaseline) {
-      meal            = { ..._serverBaseline.meal };
+      meal            = draftBase(_serverBaseline.meal);
       photoPreviewUrl = _serverBaseline.photoPreviewUrl;
       recipeAmount    = _serverBaseline.recipeAmount;
       recipeUnit      = _serverBaseline.recipeUnit;
       recipeYields    = _serverBaseline.recipeYields;
       isRecipe        = _serverBaseline.isRecipe;
+      // Back to the loaded recipe: its rollup, not one a Refresh brought.
+      const m = _serverBaseline.meal || {};
+      _rollup = isRecipe ? sourceRollup({ sourceApp: m.source_app, nutrition: m.nutrition, items: m.items, servings: m.servings, perServing: m.id != null }) : null;
     }
+    // Nothing is changed here any more: a sync fills in every field again.
+    if (_opened) _opened = JSON.parse(JSON.stringify(_formNow()));
     clearDraft(_draftKey);
     _draftRestored = false;
     tick().then(() => { _draftReady = true; });
@@ -707,7 +796,9 @@
         );
       }
       const items = [...meal.items];
-      items[editingIndex] = { ...item, portion: newTotal, unit: portionUnit, quantity: 1, nutrition: newNutrition };
+      // Once the amount is set here the values match it (#296).
+      const { ct_amount: _ctAmount, ...kept } = item;
+      items[editingIndex] = { ...kept, portion: newTotal, unit: portionUnit, quantity: 1, nutrition: newNutrition };
       meal = { ...meal, items };
       editingIndex = null;
     } else {
@@ -787,11 +878,6 @@
     recipeUnit = 'g';
   }
 
-  function toGrams(amount, unit) {
-    const c = { g:1, ml:1, oz:28.35, cup:240, tbsp:15, tsp:5, piece:100, serving:100 };
-    return (parseFloat(amount)||0) * (c[unit]||1);
-  }
-
   let showAllNutrients = false;
   $: totals = Nutrition.sum((meal.items||[]).map(i => Nutrition.calculate(i)));
 
@@ -810,6 +896,11 @@
   // Server returns 403 on PUT regardless; locking the UI gives the user one
   // clear action — Save a Copy — instead of letting them edit and fail.
   $: _readOnly = !!meal._shared_by;
+  // Share (one item, as Bulk Share does a category): when an admin has
+  // sharing on. Send to Client: a coach with clients.
+  let _shareOpen = false, _sendOpen = false;
+  $: _canShare = $sharingOn && $userMgmtActive && !(isNative && !getServerUrl());
+  $: _canSend = $clientsTab && (Number($coachingState?.as_coach?.active) || 0) > 0 && !(isNative && !getServerUrl());
 
   async function saveAsCopy() {
     saving = true;
@@ -823,6 +914,7 @@
 
   // ── Save ──────────────────────────────────────────────────────────────────
   async function save() {
+    if (_gone) return;
     if (!meal.name.trim()) { showError($_('food_editor.errors.name_required')); return; }
     if (!meal.items.length) { showError($_('meal_editor.errors.no_ingredients')); return; }
     saving = true;
@@ -834,46 +926,18 @@
         is_recipe: isRecipe,
       };
       if (isRecipe) {
-        const totalGrams = parseDecimal(recipeAmount) || Math.round(meal.items.reduce((s,it)=>s+toGrams(it.portion,it.unit),0)) || 100;
-        const explicit = recipeYields !== '' && recipeYields != null && !Number.isNaN(parseInt(recipeYields));
-        const yields = explicit ? Math.max(1, parseInt(recipeYields) || 1) : 1;
-        // Store per-serving values. Adding "1" of this recipe to the diary
-        // then naturally means "one serving". When yields=1 (or unset, where
-        // math treats it as 1), totalGrams/1 = totalGrams (identical to the
-        // pre-yields behavior). Explicit null preserves the "unset" state
-        // for legacy recipes so the editor keeps showing a blank field
-        // rather than auto-filling 1 on every reopen-save cycle.
-        item.portion = totalGrams / yields;
-        item.unit = recipeUnit;
-        item.servings = explicit ? yields : null;
-        // #207 companion: for meals imported from an external source
-        // (CookTrace today, others via source_app in the future) with a
-        // pre-computed rollup, trust the source's totals over an
-        // items-derived recompute. Reason: CT's own rollup engine does
-        // density-aware unit conversion (e.g. "2 cups flour" -> grams via
-        // g_per_cup) that MealEditor's Nutrition.sum(items) cannot
-        // replicate here; recomputing would silently drift the totals
-        // every save. Fall back to the recomputed totals when the source
-        // did not carry a rollup, or when the user manually edited
-        // ingredients (touching items.length or item nutrition invalidates
-        // the source rollup).
-        const _hasSourceRollup = meal.source_app
-          && meal.nutrition && typeof meal.nutrition === 'object'
-          && Object.values(meal.nutrition).some(v => Number(v) > 0);
-        const _itemsMatchSourceCount = Array.isArray(meal.items)
-          && Array.isArray(_serverBaseline?.meal?.items)
-          && meal.items.length === _serverBaseline.meal.items.length;
-        if (_hasSourceRollup && _itemsMatchSourceCount) {
-          item.nutrition = Object.fromEntries(
-            Object.entries(meal.nutrition).map(([k, v]) => [k, (parseFloat(v) || 0) / yields])
-          );
-        } else {
-          item.nutrition = Object.fromEntries(
-            Object.entries(totals).map(([k, v]) => [k, (parseFloat(v) || 0) / yields])
-          );
-        }
+        // Per-serving values, so adding "1" of the recipe to the diary means
+        // one serving; servings left blank stay null (legacy recipes keep a
+        // blank field). An import keeps its source's rollup while its
+        // ingredients are the ones it was worked out for (#207, #343, #296).
+        // lib/recipe-rollup.js, shared with the diary picker's import.
+        Object.assign(item, recipeSaveFields({
+          items: meal.items, amount: recipeAmount, yields: recipeYields, unit: recipeUnit, rollup: _rollup, totals,
+        }));
       }
-      if (meal.id) await NtApi.updateMeal(meal.id, item);
+      // Sharing is set by Share (or Bulk Share), never by saving: an older
+      // copy here (a draft, an older load) must not undo it.
+      if (meal.id) { const { visibility: _v, _specific_users: _s, ...changes } = item; await NtApi.updateMeal(meal.id, changes); }
       else await NtApi.createMeal(item);
       clearMealEditorState();
       // #157: draft persistence — clear the localStorage draft now
@@ -927,14 +991,24 @@
         <span class="material-symbols-rounded">{meal.favorite ? 'favorite' : 'favorite_border'}</span>
       </button>
     {/if}
+    {#if meal.id && !_readOnly && _canShare}
+      <button class="btn-icon" on:click={() => _shareOpen = true} aria-label={$_('share_item.button')} title={$_('share_item.button')}>
+        <span class="material-symbols-rounded">share</span>
+      </button>
+    {/if}
+    {#if meal.id && !_readOnly && _canSend}
+      <button class="btn-icon" on:click={() => _sendOpen = true} aria-label={$_('coaching.send.button')} title={$_('coaching.send.button')}>
+        <span class="material-symbols-rounded">send</span>
+      </button>
+    {/if}
     {#if _readOnly}
       <button class="btn btn-primary" style="height:36px;padding:0 14px;font-size:13px;white-space:nowrap"
         on:click={saveAsCopy} disabled={saving}>
         {saving ? 'Copying…' : 'Save to My Catalog'}
       </button>
     {:else}
-      <button class="btn btn-primary" style="height:36px;padding:0 16px;font-size:13px"
-        on:click={save} disabled={saving}>
+      <button class="btn btn-primary hdr-save" style="height:36px;font-size:13px"
+        on:click={save} disabled={saving || _gone}>
         {saving ? 'Saving…' : 'Save'}
       </button>
     {/if}
@@ -959,6 +1033,12 @@
 
     <!-- Restored-draft banner (#157 followup). Same treatment as
          FoodEditor; sits above the first card. -->
+    {#if _gone}
+      <div class="draft-restored-banner" role="status">
+        <span class="material-symbols-rounded">delete</span>
+        <span class="draft-restored-text">{$_(isRecipe ? 'meal_editor.gone_recipe' : 'meal_editor.gone')}</span>
+      </div>
+    {/if}
     {#if _draftRestored}
       <div class="draft-restored-banner">
         <span class="material-symbols-rounded">history</span>
@@ -1029,7 +1109,7 @@
           <span class="material-symbols-rounded ct-source-icon">restaurant_menu</span>
           <div class="ct-source-text">
             <span class="ct-source-label">
-              {meal.source_app === 'cooktrace' ? 'From CookTrace' : `From ${meal.source_app}`}
+              {meal.source_app === 'cooktrace' ? 'From CookTrace' : meal.source_app === 'coach' ? $_('coaching.send.from_coach') : `From ${meal.source_app}`}
             </span>
             {#if meal.source_url}
               <a class="ct-source-link" href={meal.source_url} target="_blank" rel="noopener noreferrer">
@@ -1198,6 +1278,12 @@
               <div class="ing-info">
                 <span class="ingredient-name">{item.name}</span>
                 <span class="text-3" style="font-size:12px">{item.portion} {item.unit}</span>
+                {#if item.ct_amount != null}
+                  <span class="ing-unscaled">
+                    <span class="material-symbols-rounded ct-source-warn-icon" style="font-size:14px">warning</span>
+                    {item.ct_amount ? $_('meal_editor.ct_unscaled', { values: { amount: item.ct_amount } }) : $_('meal_editor.ct_unscaled_blank')}
+                  </span>
+                {/if}
               </div>
               <span class="text-3 text-sm">{_ingEnergy.value.toLocaleString()} {_ingEnergy.unit}</span>
               <button class="btn-icon btn-sm" on:click={() => openEditIngredient(i)}
@@ -1445,6 +1531,11 @@
   />
 {/if}
 
+<!-- Share this meal or recipe (only when an admin has sharing on), and Send
+     to Client (only for a coach with clients). -->
+<ShareSheet bind:open={_shareOpen} kind="meals" item={meal} on:shared={(e) => { meal.visibility = e.detail.visibility; meal = meal; }} />
+<SendToClientSheet bind:open={_sendOpen} {meal} isRecipe={isRecipe || !!meal.is_recipe} />
+
 <style>
   .editor-page {
     padding-top: 0;
@@ -1460,7 +1551,14 @@
     border-bottom: 1px solid var(--border); background: var(--surface-1);
     position: sticky; top: 0; z-index: 10;
   }
-  .editor-title { font-size: 17px; font-weight: 600; flex: 1; }
+  /* One line: with Share and Send to Client in the header, a narrow phone
+     would wrap the title; a long one ends in an ellipsis instead. */
+  .editor-title { font-size: 17px; font-weight: 600; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hdr-save { padding: 0 16px; flex-shrink: 0; }
+  @media (max-width: 400px) {
+    .editor-header { gap: 6px; padding-left: 12px; padding-right: 12px; }
+    .hdr-save { padding: 0 12px; }
+  }
   .fav-btn { color: var(--text-3); }
   .fav-btn.on { color: var(--macro-protein, #ec4899); }
   .editor-content { display: flex; flex-direction: column; gap: 12px; padding-top: 16px; padding-bottom: 32px; }
@@ -1564,6 +1662,7 @@
     font-size: 13px;
   }
   .ct-source-warn-icon { color: var(--warning, #f59e0b); flex-shrink: 0; font-size: 18px; }
+  .ing-unscaled { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--warning, #f59e0b); }
   .ct-source-warn-line { margin: 0; }
   .ct-source-warn-line + .ct-source-warn-line { margin-top: 4px; }
   /* #207 companion: refresh banner shown when the CT source recipe has
@@ -1789,6 +1888,6 @@
     align-items: center; justify-content: center; color: var(--accent);
   }
   .picker-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-  .picker-name { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .picker-name { font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
 
 </style>

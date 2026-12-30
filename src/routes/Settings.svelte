@@ -19,8 +19,9 @@
 
   import { onMount, tick, afterUpdate, onDestroy } from 'svelte';
   import { fold } from '../lib/fold.js';
+  import { HIDDEN_SETTINGS, HIDDEN_SETTINGS_NOTE } from '../lib/hidden-settings.js';
   import { push, querystring } from 'svelte-spa-router';
-  import { _ } from 'svelte-i18n';
+  import { _, locale } from 'svelte-i18n';
   import { slide, fade } from 'svelte/transition';
 
   import { currentUser, userMgmtActive } from '../stores/auth.js';
@@ -59,6 +60,7 @@
   import About             from './settings/About.svelte';
   import Profile           from './Profile.svelte';
   import { foldText } from '../lib/search-text.js';
+  import { sectionHaystacks, sectionMatches, normalize } from '../lib/settings-search.js';
 
 
   // ── Route param → current section ──────────────────────────────────────
@@ -298,30 +300,30 @@
   // reachable even when the section body isn't mounted — the search
   // runs on the index, before drill-in.
   const SECTION_KEYWORDS = {
-    serverConnection:  ['server','connection','sync','cloud','local','remote','connect','disconnect','url'],
+    serverConnection:  ['server','connection','sync','cloud','local','remote','connect','disconnect','url','http','https','plain http','not encrypted','unencrypted','encryption','offline','local mode'],
     authentication:    ['authentication','auth','sso','single sign-on','single sign on','oidc','openid','authentik','keycloak','authelia','pocket id','auth0','google','password login','admin group'],
-    appearance:        ['appearance','theme','dark','light','accent','color','navigation','sidebar','persistent','start page','animations','celebrations','reduce motion','banner','page banner','force mobile','mobile layout','mobile view','phone layout','narrow layout'],
-    regional:          ['regional','language','translation','date format','time format','locale','date','time','12h','24h','units','energy unit','weight unit','height','circumference','distance','temperature','imperial','metric'],
+    appearance:        ['appearance','theme','dark','light','accent','color','navigation','sidebar','persistent','start page','animations','celebrations','reduce motion','banner','page banner','force mobile','mobile layout','mobile view','phone layout','narrow layout','dark mode','light mode','night mode'],
+    regional:          ['regional','language','translation','date format','time format','locale','first day of week','first day','week start','start of week','week starts','monday','sunday','saturday','calendar','date','time','12h','24h','units','energy unit','weight unit','height','circumference','distance','temperature','imperial','metric','kg','kilograms','lb','lbs','pounds','stone','km','kilometers','kilometres','miles','cm','centimeters','inches','feet','celsius','fahrenheit','kj','kilojoules','kcal','calories','english','french','german','spanish','italian','russian','norwegian','swedish','français','deutsch','español','italiano','русский','norsk','svenska'],
     diary:             ['diary','brands','timestamps','thumbnails','nutrients','nutrition units','macros','macro summary','prompt quantity','portion size','nutrition bar','goals progress','meal names','meals','activity','activity section','exercise','activity template','workout template','template','compendium','met','fasting','fast','intermittent fasting','if','16:8','omad','time restricted','unit metadata','unit conversion','unit conversions','nutrition basis','basis','serving units','serving sizes','density','g/ml','slice','bottle','cookie','milliliter','milliliters','mass','volume','oil','honey','warn','daily notes','notes','quick calories','quick cal','bolt','adjust calorie','calorie adjustment','earn back','wearable activity','activity policy','widget','widgets','rail','right rail','right column','desktop rail','desktop widgets','day summary widget','water widget','weight widget','measurements widget','activity impact','day notes','mark complete','completion','meal completion','close day','close today','adherence','default field','cursor','focus','number of servings','serving size'],
-    foods:             ['foods','thumbnails','category','notes','yesterday meals','sort order','sort','barcode','scan','beep','flashlight','crop photos','search all','all sources','merged search','default source','default search','my foods','off','usda','mealie'],
+    foods:             ['foods','thumbnails','category','notes','yesterday meals','sort order','sort','barcode','scan','beep','flashlight','crop photos','search all','all sources','merged search','default source','default search','my foods','off','usda','mealie','nutrition facts','nutrition label','label','daily value','% daily value','dv','per 100 g','per 100g','per 100 ml','100 g','100 ml','compare foods','right column'],
     water:             ['water','display unit','daily goal','containers','bottle','cup','glass'],
     categories:        ['categories','food categories','tags','labels'],
     customUnits:       ['units','custom units','unit dropdown','shot','scoop','stick','add unit'],
-    nutrients:         ['nutrients','nutriments','custom nutrients','vitamins','minerals'],
+    nutrients:         ['nutrients','nutriments','custom nutrients','vitamins','minerals','kj','kcal'],
     goals:             ['goals','calorie goal','dynamic calorie','adaptive','adaptive tdee','adaptive calorie','tdee','energy expenditure','burn','calories out','factor','lose','gain','maintain','activity','exercise','weight trend','macrofactor','learn','fixed'],
     bodyStats:         ['body stats','body','weight','measurements','stats','body fat','body water','hydration','muscle','bone'],
     statistics:        ['statistics','chart','y-axis','average','goal line','trend','stats'],
     connectedServices: ['food sources','connected services','usda','open food facts','mealie','cooktrace','recipe','recipes','pull','import','import all','bulk import','bulk','pantry','import pantry','read:recipes','read:pantry','search language','country','api key','credentials','username','password','bearer','token'],
-    ai:                ['ai','trace','assistant','provider','model','custom model','model id','api key','artificial intelligence','chat','smart log','voice','quick log','goal insights','claude','openai','gemini','sonnet','opus','haiku','fable','gpt','gpt-6','luna','sol','terra','gemini 3','flash','flash lite','pro preview','ollama','lm studio','deepseek','groq','openai compatible','oai-compat','base url'],
-    notifications:     ['notifications','reminders','water reminder','meal reminder','weigh-in','weigh in','gotify','apprise','ntfy','push','alerts','wellness alerts','goal celebration','weekly summary','email summary'],
-    wellness:          ['wellness','activity tracking','fitbit','withings','garmin','health connect','steps','sleep','heart rate','hrv','spo2','sync mode','sync range','connect','disconnect','connected devices','fitness tracker','body battery','stress','lifttrace','workout','calories burned','wearable','mirror wellness weight','scale weight','body stats weight','weight mirror'],
+    ai:                ['ai','trace','assistant','test connection','connection','failed to fetch','cors','v1','without','provider','model','custom model','model id','api key','artificial intelligence','chat','smart log','voice','quick log','goal insights','claude','openai','gemini','sonnet','opus','haiku','fable','gpt','gpt-6','luna','sol','terra','gemini 3','flash','flash lite','pro preview','ollama','lm studio','deepseek','groq','openai compatible','oai-compat','base url'],
+    notifications:     ['notifications','reminders','water reminder','meal reminder','weigh-in','weigh in','gotify','apprise','ntfy','push','alerts','wellness alerts','goal celebration','weekly summary','email summary','coach','coaching','client','message','messages','recommendation','client answer','email me','day plan','meal plan'],
+    wellness:          ['wellness','activity tracking','fitbit','withings','garmin','garmin personal api','personal api key','api key','health connect','steps','sleep','heart rate','hrv','spo2','sync mode','sync range','connect','disconnect','connected devices','fitness tracker','body battery','stress','lifttrace','workout','calories burned','wearable','mirror wellness weight','scale weight','body stats weight','weight mirror'],
     sharing:           ['sharing','share','group','catalogue','catalog','visibility','private','everyone','members','food sharing','auto share','autoshare','automatic sharing','default visibility','default sharing','new items','new foods','new meals','new recipes','bulk share'],
     backup:            ['backup','full backup','restore','zip','images','clear data','reset','defaults','clear settings','danger zone'],
     importExport:      ['import','export','import & export','json','csv','bulk import','foods bulk','myfitnesspal','mfp','loseit','lose it','cronometer','spreadsheet','migrate','migration','from another app','diary csv','full nutrition csv','micronutrients export','vitamins export','custom nutrients export'],
     email:             ['email','smtp','mail','password reset','invites','notifications'],
-    profile:           ['profile','my profile','account','name','nickname','birthday','dob','gender','sex','avatar','log out','logout','sign out','password','change password','biometric','fingerprint','face unlock','face id'],
-    users:             ['users','user management','accounts','login','admin','register','invite','revoke','pending invite','session','session duration','password policy','strong password','strong passwords','require strong','zxcvbn'],
-    apiTokens:         ['api','api tokens','token','federation','cooktrace','lifttrace','bearer','integration','integrations','external','third-party','third party'],
+    profile:           ['profile','my profile','account','name','nickname','birthday','dob','gender','sex','activity','activity level','how active','active','sedentary','avatar','log out','logout','sign out','password','change password','biometric','fingerprint','face unlock','face id','two-step sign-in','two-step','two step','2fa','mfa','two-factor','two factor','totp','authenticator','authenticator app','one-time code','recovery code','recovery codes','sign out everywhere','sign out all devices','sign out other devices','other devices','sessions','stolen session'],
+    users:             ['users','user management','accounts','login','admin','register','invite','revoke','pending invite','session','session duration','password policy','strong password','strong passwords','require strong','zxcvbn','coach','coaching','coach role','client','clients','pairing','end coaching','dietitian','trainer','two-step sign-in','require two-step','reset two-step','2fa','mfa','two-factor','authenticator'],
+    apiTokens:         ['api','api tokens','token','federation','cooktrace','lifttrace','bearer','integration','integrations','external','third-party','third party','token expiry','expires','expiry'],
     webhooks:          ['webhooks','webhook','automation','n8n','home assistant','ifttt','push','event','integration','integrations','http post','callback url','signature','hmac','secret'],
     helpImprove:       ['diagnostics','logs','verbose','calibration','export','bug','report','troubleshoot'],
     updates:           ['updates','update','upgrade','version','new version','changelog','release','releases','apk','install','download','check for updates','auto-check','check frequency','check interval','how often','hourly','daily','manual','manual only','cadence','banner','notification','channel','stable','dev','dev-latest','beta','github','server update','docker','compose','docker-compose'],
@@ -340,14 +342,34 @@
   // `.subpage-view .settings-mobile-index :global(.section-toggle)`
   // rule in the stylesheet, so this change doesn't leak on mobile.
   $: sectionVisible = (query, key) => {
+    if (HIDDEN_SETTINGS.has(key)) return false;
     if (!query) return true;
     // Never hide the section the user is currently on. Otherwise
     // a mid-typing search that doesn't match their active section
     // makes the rail feel like it lost their place — the active
     // item vanishes even though they're still ON that page.
     if (key === currentSection) return true;
-    return (SECTION_KEYWORDS[key] || []).some(kw => kw.includes(query));
+    return sectionMatches(query, _searchText[key]);
   };
+  // What each section is searched by: what it shows (labels, descriptions,
+  // buttons, options; src/lib/settings-search-index.json, made from its
+  // files by scripts/gen-settings-search.mjs) in this language and in
+  // English, its title, and the other names in SECTION_KEYWORDS. Every word
+  // typed has to be in it (src/lib/settings-search.js).
+  // Loaded with Settings, not with the app; until it's in, titles and the
+  // keywords still search.
+  let _searchIndex = {};
+  import('../lib/settings-search-index.json').then(m => { _searchIndex = m.default || m; }).catch(() => {});
+  // Built when a search starts (not on every visit), again if the
+  // language or the index changes while searching.
+  $: _searching = !!settingsQuery;
+  $: _searchText = !_searching ? {} : sectionHaystacks(_searchIndex, {
+    keywords: SECTION_KEYWORDS,
+    titles: Object.fromEntries(Object.entries(SECTION_META).map(([k, m]) => [k, `${$_(m.titleKey)} ${$_(m.titleKey, { locale: 'en' })}`])),
+    translate: k => $_(k),
+    english: k => $_(k, { locale: 'en' }),
+    _locale: $locale,
+  });
   // Rail "no matches" placeholder — set to true when the query is
   // non-empty AND every section keyword-map entry fails to match.
   // Shown at the bottom of the rail so users see feedback instead
@@ -439,9 +461,14 @@
     const candidates = scope.querySelectorAll(
       '.setting-label, .setting-desc, .sub-label, .setting-row'
     );
+    // The row with the words typed, as the search matches them (any order,
+    // punctuation aside), the exact phrase first.
     let hit = null;
     for (const el of candidates) {
       if (foldText(el.textContent).includes(q_norm)) { hit = el; break; }
+    }
+    if (!hit) for (const el of candidates) {
+      if (sectionMatches(q, normalize(el.textContent))) { hit = el; break; }
     }
     if (!hit) return;
     // Climb to the enclosing .setting-row for the highlight anchor —
@@ -584,12 +611,19 @@
     <span class="material-symbols-rounded chevron">expand_more</span>
   </button>
 
-  <p class="settings-group-label">{$_('settings_integrations.group')}</p>
+  {#if !HIDDEN_SETTINGS.has('ai')}<p class="settings-group-label">{$_('settings_integrations.group')}</p>{/if}
   <button class="section-toggle" class:hidden={!sectionVisible(settingsQuery, 'connectedServices')} class:active={currentSection === 'connectedServices'} aria-current={currentSection === 'connectedServices' ? 'page' : undefined} on:click={() => toggleSection('connectedServices')}>
     <span class="material-symbols-rounded si">link</span>
     <span>{$_('settings.connected_services.section')}</span>
     <span class="material-symbols-rounded chevron">expand_more</span>
   </button>
+  {#if !isNativeLocal && $userMgmtActive}
+    <button class="section-toggle" class:hidden={!sectionVisible(settingsQuery, 'apiTokens')} class:active={currentSection === 'apiTokens'} aria-current={currentSection === 'apiTokens' ? 'page' : undefined} on:click={() => toggleSection('apiTokens')}>
+      <span class="material-symbols-rounded si">key</span>
+      <span>{$_('settings.api_tokens.section')}</span>
+      <span class="material-symbols-rounded chevron">expand_more</span>
+    </button>
+  {/if}
   <button class="section-toggle" class:hidden={!sectionVisible(settingsQuery, 'ai')} class:active={currentSection === 'ai'} aria-current={currentSection === 'ai' ? 'page' : undefined} on:click={() => toggleSection('ai')}>
     <span class="material-symbols-rounded si">smart_toy</span>
     <span>{$_('settings.ai.section')}</span>
@@ -642,7 +676,7 @@
     <span class="material-symbols-rounded chevron">expand_more</span>
   </button>
 
-  {#if !isNativeLocal && (!$userMgmtActive || $currentUser?.role === 'admin')}
+  {#if !isNativeLocal && !HIDDEN_SETTINGS.has('users') && (!$userMgmtActive || $currentUser?.role === 'admin')}
     <p class="settings-group-label">{$_('settings_admin_group')}</p>
     <button class="section-toggle" class:hidden={!sectionVisible(settingsQuery, 'users')} class:active={currentSection === 'users'} aria-current={currentSection === 'users' ? 'page' : undefined} on:click={() => toggleSection('users')}>
       <span class="material-symbols-rounded si">group</span>
@@ -664,11 +698,6 @@
       </button>
     {/if}
     {#if $currentUser?.role === 'admin'}
-      <button class="section-toggle" class:hidden={!sectionVisible(settingsQuery, 'apiTokens')} class:active={currentSection === 'apiTokens'} aria-current={currentSection === 'apiTokens' ? 'page' : undefined} on:click={() => toggleSection('apiTokens')}>
-        <span class="material-symbols-rounded si">key</span>
-        <span>{$_('settings.api_tokens.section')}</span>
-        <span class="material-symbols-rounded chevron">expand_more</span>
-      </button>
       <button class="section-toggle" class:hidden={!sectionVisible(settingsQuery, 'webhooks')} class:active={currentSection === 'webhooks'} aria-current={currentSection === 'webhooks' ? 'page' : undefined} on:click={() => toggleSection('webhooks')}>
         <span class="material-symbols-rounded si">webhook</span>
         <span>{$_('settings.webhooks.section')}</span>
@@ -688,6 +717,12 @@
     <span>{$_('settings.about.section')}</span>
     <span class="material-symbols-rounded chevron">expand_more</span>
   </button>
+  {#if HIDDEN_SETTINGS_NOTE}
+    <p class="hidden-settings-note">
+      {HIDDEN_SETTINGS_NOTE.text}
+      <a href={HIDDEN_SETTINGS_NOTE.url} target="_blank" rel="noopener">{HIDDEN_SETTINGS_NOTE.link}</a>
+    </p>
+  {/if}
 {/snippet}
 
 <div class="page-shell">
@@ -954,6 +989,9 @@
     .settings-content { padding-left: 8px; padding-right: 8px; }
   }
   .hidden { display: none !important; }
+  .hidden-settings-note { margin: 0; padding: 16px var(--page-px) 12px; font-size: 13px; line-height: 1.5; color: var(--text-3); }
+  .hidden-settings-note a { color: var(--accent); }
+  .subpage-view .settings-mobile-index .hidden-settings-note { display: none; }
 
   /* Sub-page view: hide the index-only chrome (section-toggle rows,
      group labels, profile hero) so only the current section's body
@@ -1449,22 +1487,6 @@
   @keyframes spin { to { transform: rotate(360deg); } }
   :global(.spin) { animation: spin 1s linear infinite; display: inline-block; }
 
-  /* Legacy: labs badge is no longer used anywhere in the settings tree
-     but the class name may still appear in translation strings; kept as
-     a defensive style. */
-  :global(.labs-badge) {
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    background: linear-gradient(135deg, #f59e0b, #ef4444);
-    color: #fff;
-    padding: 2px 6px;
-    border-radius: 99px;
-    margin-left: 6px;
-    vertical-align: middle;
-  }
-
   /* ───────────────────────────────────────────────────────────────
      Phase A: Two-pane desktop shell (≥1024px).
 
@@ -1715,12 +1737,19 @@
     border-radius: var(--radius-lg);
     cursor: pointer;
     text-align: left;
-    transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
+    transition: background 120ms ease, border-color 120ms ease;
   }
   .settings-onboarding-card:hover {
     background: var(--surface-2);
     border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
-    transform: translateY(-1px);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    :global(html:not(.no-animations)) .settings-onboarding-card {
+      transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
+    }
+    :global(html:not(.no-animations)) .settings-onboarding-card:hover {
+      transform: translateY(-1px);
+    }
   }
   .settings-onboarding-card:focus-visible {
     outline: 2px solid var(--accent);

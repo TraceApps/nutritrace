@@ -2,12 +2,15 @@
   import { closeOnBack } from '../lib/back-stack.js';
   import { onMount, onDestroy, tick } from 'svelte';
   import { fold } from '../lib/fold.js';
-  import { push } from 'svelte-spa-router';
-  import { _ } from 'svelte-i18n';
+  import { push, replace, querystring } from 'svelte-spa-router';
+  import { _, locale } from 'svelte-i18n';
+  import { tr } from '../lib/i18n-label.js';
   import DatePicker from '../components/ui/DatePicker.svelte';
-  import DateInput  from '../components/ui/DateInput.svelte';
+  import DayPicker  from '../components/ui/DayPicker.svelte';
   import { resolveAssetUrl, isNative, getServerUrl } from '../lib/platform.js';
-  import { resolveGoalFor } from '../lib/goal-resolver.js';
+  import { resolveGoalFor, effectiveCalorieGoal } from '../lib/goal-resolver.js';
+  import { recommendedTargets } from '../lib/daily-targets.js';
+  import { currentUser } from '../stores/auth.js';
   import { fade, slide, fly } from 'svelte/transition';
   import { tweened } from 'svelte/motion';
   import { cubicOut } from 'svelte/easing';
@@ -22,6 +25,8 @@
   import QuickCaloriesSheet from '../components/diary/QuickCaloriesSheet.svelte';
   import FastingWidget from '../components/diary/FastingWidget.svelte';
   import { mealIcon } from '../lib/mealIcon.js';
+  import { shortcutFromQuery, shortcutPickRoute } from '../lib/app-shortcut.js';
+  import { mealForTime } from '../lib/meal-by-time.js';
   import Sheet        from '../components/ui/Sheet.svelte';
   import Dialog       from '../components/ui/Dialog.svelte';
   import ActionSheet  from '../components/ui/ActionSheet.svelte';
@@ -29,23 +34,26 @@
   import TimePicker   from '../components/ui/TimePicker.svelte';
   import { scaleFactor as _unitScaleFactor, amountAndUnit } from '../lib/units.js';
   import { showSuccess, showError, showInfo } from '../stores/toast.js';
+  import { REPEAT_MAX_DAYS, clampRepeat, repeatDates, copyToDays, copyOutcome } from '../lib/diary-copy.js';
+  import { dayValues, plainDay, relativeDay } from '../lib/day-label.js';
   import { confirmDialog } from '../stores/confirmDialog.js';
   import {
     currentDate, currentEntry, diaryTotals, macroPercents,
     prevDay, nextDay, loadEntry, removeDiaryItem, updateDiaryItem, saveBodyStats,
     addWaterLog,
-    copyMealItems, moveMealItems, clearMealItems, copyMealToDate, saveDiaryNote,
+    copyMealItems, moveMealItems, clearMealItems, saveDiaryNote,
+    copyItemsToDates, copyMealToDates, moveDiaryItemsToDate,
     setDayCompletion, setMealCompletion,
     splitRecipeItem, removeSplitChild, updateSplitChild,
     diaryShowNutritionSummary, diaryShowBodyStats, diaryLoadError,
     buildDiaryWritePayload,
     _newUuid as _diaryUuid
   } from '../stores/diary.js';
-  import { mealNames, goals, energyUnit, weightUnit, lengthUnit, navStyle,
+  import { mealNames, goals, energyUnit, weightUnit, lengthUnit, navStyle, language,
            diaryShowBrands, diaryShowThumbnails,
            diaryShowTimestamps, diaryShowMacroSummary, diaryPromptQuantity,
            diaryShowPortionSize, diaryShowNotes, diaryShowNutritionBar, diaryTotalsMode, macroLegendMode, distUnit,
-           diaryShowAllNutrients, diaryShowNutritionUnits, visibleNutriments, hiddenBodyStats,
+           diaryShowAllNutrients, dailyTargetsEnabled, diaryShowNutritionUnits, visibleNutriments, hiddenBodyStats,
            showQuickCalories, quickCaloriesDisplay,
            dateFormat, timeFormat, disableAnimations, goalCelebrations, pageBanners, bannerStyle,
            calorieGoalMode, calorieGoalFactor,
@@ -59,7 +67,12 @@
            diaryRailShowNotes,
            forceMobileLayout } from '../stores/settings.js';
   import { dayActivity, activitySummary, loadActivity, deleteActivity } from '../stores/activity.js';
+  import { loadFasting } from '../stores/fasting.js';
+  import { syncTouched, takeUntouched } from '../lib/sync-refresh.js';
   import WaterBanner  from '../components/banners/WaterBanner.svelte';
+  import DiaryCoachCard from '../components/coaching/DiaryCoachCard.svelte';
+  import DiaryPlanCard from '../components/coaching/DiaryPlanCard.svelte';
+  import { coachTab } from '../stores/coaching.js';
   import { editorState } from '../stores/editorState.js';
   import { NtApi } from '../lib/api.js';
   import { DB, localDateStr } from '../lib/db.js';
@@ -253,25 +266,85 @@
     showSuccess($_('diary.toast.body_stats_saved'));
   }
 
-  function openEditItem(item) {
-    editItem     = item;
-    editPortion  = item.portion || item.amount || 100;
-    editUnit     = item.unit || 'g';
-    editQuantity = item.quantity || 1;
-    editLoggedTime = _isoToHm(item.addedAt || item.dateTime);
-    _editChildContext = null;
+  // The edit sheet's fields for an item (a split recipe's ingredient has no
+  // time of its own, nor Quick Calories fields).
+  function _editFieldsOf(item, child = false) {
+    const f = { portion: item.portion || item.amount || 100, unit: item.unit || 'g', quantity: item.quantity || 1 };
+    if (child) return f;
+    f.at = _isoToHm(item.addedAt || item.dateTime);
     if (item?.type === 'quick_calories') {
       const storedKcal = Math.round(item.nutrition?.calories || 0);
       // Display in user's current energy unit; saved back to kcal.
-      editKcalDisplay = $energyUnit === 'kJ'
-        ? String(Math.round(storedKcal * 4.184))
-        : String(storedKcal);
-      editName    = (item.name && item.name !== 'Quick Calories') ? item.name : '';
-      editProtein = item.nutrition?.proteins      != null ? String(item.nutrition.proteins)      : '';
-      editCarbs   = item.nutrition?.carbohydrates != null ? String(item.nutrition.carbohydrates) : '';
-      editFat     = item.nutrition?.fat           != null ? String(item.nutrition.fat)           : '';
+      f.kcal = $energyUnit === 'kJ' ? String(Math.round(storedKcal * 4.184)) : String(storedKcal);
+      f.name = (item.name && item.name !== 'Quick Calories') ? item.name : '';
+      f.p = item.nutrition?.proteins      != null ? String(item.nutrition.proteins)      : '';
+      f.c = item.nutrition?.carbohydrates != null ? String(item.nutrition.carbohydrates) : '';
+      f.f = item.nutrition?.fat           != null ? String(item.nutrition.fat)           : '';
     }
+    return f;
+  }
+  function _editFields() {
+    const f = { portion: editPortion, unit: editUnit, quantity: editQuantity };
+    if (_editChildContext) return f;
+    f.at = editLoggedTime;
+    if (editItem?.type === 'quick_calories') Object.assign(f, { kcal: editKcalDisplay, name: editName, p: editProtein, c: editCarbs, f: editFat });
+    return f;
+  }
+  function _setEditFields(f) {
+    editPortion = f.portion; editUnit = f.unit; editQuantity = f.quantity;
+    if ('at' in f) editLoggedTime = f.at;
+    if ('kcal' in f) { editKcalDisplay = f.kcal; editName = f.name; editProtein = f.p; editCarbs = f.c; editFat = f.f; }
+  }
+
+  function openEditItem(item) {
+    editItem     = item;
+    _editChildContext = null;
+    _setEditFields(_editFieldsOf(item));
+    _editOpenedAs(item.uuid ? { uuid: item.uuid } : null);
     _lockAndOpen(() => showEditSheet = true);
+  }
+
+  // Android: a sync reads the day again under the open edit sheet (an item
+  // added, changed or deleted on the web moves the others). The sheet keeps
+  // to its own item, by its uuid, and each field you haven't changed takes
+  // the newer value; the ones you have keep yours. An item deleted
+  // elsewhere says so, and Save is off.
+  let _editOpened = null;   // the fields as the sheet opened, or last took a newer copy
+  let _editKey = null;      // { uuid } or, for an ingredient, { parentUuid, child }
+  let _editGone = false;
+  function _editOpenedAs(key) {
+    _editKey = key;
+    _editGone = false;
+    _editOpened = key ? JSON.parse(JSON.stringify(_editFields())) : null;
+  }
+  // `save`: only finding it again, for a save (what the sheet shows stays).
+  function _takeSyncedEditItem(entry, { save = false } = {}) {
+    if (!showEditSheet || !editItem || !_editKey || _editGone || !entry) return;
+    const items = entry.items || [];
+    let fresh = null, ctx = null;
+    if (_editKey.parentUuid) {
+      const pi = items.findIndex(it => it?.uuid === _editKey.parentUuid);
+      const kids = pi >= 0 && Array.isArray(items[pi]._splitItems) ? items[pi]._splitItems : null;
+      let ci = kids ? kids.findIndex(k => JSON.stringify(k) === _editKey.child) : -1;
+      if (kids && ci < 0) {
+        const like = kids.map((k, i) => [k, i]).filter(([k]) => k?.id === editItem.id && k?.name === editItem.name);
+        if (like.length === 1) ci = like[0][1];
+      }
+      if (ci >= 0) { fresh = kids[ci]; ctx = { parentIdx: pi, childIdx: ci }; }
+    } else {
+      const i = items.findIndex(it => it?.uuid === _editKey.uuid);
+      if (i >= 0) fresh = { ...items[i], _i: i };
+    }
+    if (!fresh) { _editGone = true; return; }
+    if (save) {
+      if (ctx) _editChildContext = ctx; else editItem = { ...editItem, _i: fresh._i };
+      return;
+    }
+    const took = takeUntouched(_editFields(), _editOpened, _editFieldsOf(fresh, !!ctx));
+    editItem = fresh;
+    if (ctx) { _editChildContext = ctx; _editKey = { ..._editKey, child: JSON.stringify(fresh) }; }
+    _setEditFields(took.form);
+    _editOpened = took.opened;
   }
 
   // Open the same edit sheet but bound to a single ingredient inside a
@@ -280,10 +353,10 @@
   // recompute via Nutrition.calculate sum-of-children).
   function openEditChild(parentIdx, childIdx, child) {
     editItem     = child;
-    editPortion  = child.portion || child.amount || 100;
-    editUnit     = child.unit || 'g';
-    editQuantity = child.quantity || 1;
     _editChildContext = { parentIdx, childIdx };
+    _setEditFields(_editFieldsOf(child, true));
+    const parentUuid = $currentEntry?.items?.[parentIdx]?.uuid;
+    _editOpenedAs(parentUuid ? { parentUuid, child: JSON.stringify(child) } : null);
     _lockAndOpen(() => showEditSheet = true);
   }
 
@@ -292,7 +365,11 @@
   let _editChildContext = null;
 
   async function saveEditItem() {
-    if (!editItem) return;
+    if (!editItem || _editGone) return;
+    // The day may have been read again since the sheet opened (a sync, a
+    // copy or move): save into the item by its uuid, never by its place.
+    _takeSyncedEditItem($currentEntry, { save: true });
+    if (_editGone) return;
     // Quick Calories items skip portion math entirely — nutrition is written
     // straight from the edit fields. Blank optional macros drop the key so
     // daily totals don't pick up zero-filled phantoms (same shape as
@@ -456,26 +533,25 @@
   // weekday" turned on. See src/lib/goal-resolver.js for the full
   // rationale and the shared behavior with Statistics.
   $: _fixedGoal = resolveGoalFor($goals?.calories, $currentDate) ?? 2000;
-  $: caloriesGoal =
-       ($calorieGoalMode === 'dynamic' && _dynamicCaloriesOut != null)
-         ? Math.round(_dynamicCaloriesOut * $calorieGoalFactor)
-       : ($calorieGoalMode === 'adaptive' && _adaptiveTdee != null)
-         ? Math.round(_adaptiveTdee * $calorieGoalFactor)
-       : _fixedGoal;
-  async function _loadDynamicGoal(date) {
+  $: caloriesGoal = effectiveCalorieGoal(_fixedGoal, {
+       mode: $calorieGoalMode, factor: $calorieGoalFactor,
+       caloriesOut: _dynamicCaloriesOut, tdee: _adaptiveTdee,
+     });
+  // `quiet`: read again after a sync; a failed read keeps what is shown.
+  async function _loadDynamicGoal(date, { quiet = false } = {}) {
     if ($calorieGoalMode !== 'dynamic') return;
     if (_dynamicGoalDate === date) return;
     _dynamicGoalDate = date;
     try {
       const r = await NtApi.get(`/api/wellness/calories-out?date=${date}`);
-      _dynamicCaloriesOut = r.calories_out;
-    } catch { _dynamicCaloriesOut = null; }
+      if (_dynamicGoalDate === date) _dynamicCaloriesOut = r.calories_out;
+    } catch { if (!quiet) _dynamicCaloriesOut = null; }
   }
-  async function _loadAdaptiveTdee() {
+  async function _loadAdaptiveTdee({ quiet = false } = {}) {
     try {
       const r = await NtApi.get('/api/goals/adaptive-tdee');
       _adaptiveTdee = r?.ready ? r.tdee : null;
-    } catch { _adaptiveTdee = null; }
+    } catch { if (!quiet) _adaptiveTdee = null; }
   }
 
   $: if ($calorieGoalMode === 'dynamic' && $currentDate) _loadDynamicGoal($currentDate);
@@ -874,28 +950,71 @@
 
   // Per-macro goals (absolute) for bottom bar remaining display.
   // #203: resolve per-weekday when the macro has its own weekday split.
-  function _macroGoal(id, dateStr) {
+  // `kcal` is passed in, not read here, so the `$:` lines below run again when
+  // a Dynamic or Adaptive goal arrives after the page opened.
+  function _macroGoal(id, dateStr, kcal) {
     const g = $goals?.[id]; if (!g) return null;
     const raw = resolveGoalFor(g, dateStr); if (raw == null) return null;
     if (g.isPercent) {
       const density = {fat:9,'saturated-fat':9,carbohydrates:4,sugars:4,proteins:4}[id];
-      return density ? Math.round(caloriesGoal * raw / 100 / density) : raw;
+      return density ? Math.round(kcal * raw / 100 / density) : raw;
     }
     return raw;
   }
-  $: fatGoal   = _macroGoal('fat', $currentDate);
-  $: carbGoal  = _macroGoal('carbohydrates', $currentDate);
-  $: protGoal  = _macroGoal('proteins', $currentDate);
+  // Recommended targets from the profile (lib/daily-targets.js), for the
+  // Nutrition Summary only. Daily Targets in Settings > Diary, off by
+  // default. A goal set in Goals always wins over these. The profile is
+  // read again whenever one of its settings changes (sign-in pulling them
+  // from the server, a new weight), not only when the Diary opens.
+  const _TARGET_PROFILE_KEYS = new Set(['gender', 'dob', 'height_cm', 'weight_kg', 'target_weight', 'activity']);
+  let _profileRev = 0;
+  function _onProfileSetting(e) { if (_TARGET_PROFILE_KEYS.has(e?.detail?.key)) _profileRev++; }
+  onMount(() => {
+    window.addEventListener('wl:setting', _onProfileSetting);
+    return () => window.removeEventListener('wl:setting', _onProfileSetting);
+  });
+  // Birthday and sex: the account's (Profile) first, then setup's answers,
+  // the same order as Trace and MCP get_profile.
+  function _profileForTargets(_rev, u) {
+    return {
+      gender: u?.gender || DB.getSetting('gender', ''), dob: u?.birthday || DB.getSetting('dob', ''),
+      height_cm: DB.getSetting('height_cm', null), weight_kg: DB.getSetting('weight_kg', null),
+      target_weight: DB.getSetting('target_weight', null), activity: DB.getSetting('activity', ''),
+    };
+  }
+  $: _recTargets = $dailyTargetsEnabled ? recommendedTargets(_profileForTargets(_profileRev, $currentUser), caloriesGoal) : {};
+  $: _nsTargets = (() => {
+    const out = { ..._recTargets };
+    for (const id of Object.keys($goals || {})) {
+      const g = $goals[id];
+      if (!g || id === 'calories') continue;
+      const v = _macroGoal(id, $currentDate, caloriesGoal) ?? resolveGoalFor(g, $currentDate);
+      if (v == null) continue;
+      out[id] = { value: v, kind: g.max != null ? 'max' : 'min' };
+    }
+    return out;
+  })();
+  $: _nsRows = NUTRIMENTS.filter(n => _nsTargets[n.id] || (($diaryShowAllNutrients ? true : n.default) && (totals[n.id] || 0) > 0));
+  function _nsOver(id) {
+    const t = _nsTargets[id];
+    return !!t && t.kind === 'max' && (totals[id] || 0) > t.value;
+  }
+  $: fatGoal   = _macroGoal('fat', $currentDate, caloriesGoal, $goals);
+  $: carbGoal  = _macroGoal('carbohydrates', $currentDate, caloriesGoal, $goals);
+  $: protGoal  = _macroGoal('proteins', $currentDate, caloriesGoal, $goals);
   $: calPct    = Math.min(100, ((totals.calories||0) / caloriesGoalAdjusted) * 100);
 
-  function formatDate(d) {
+  $: _todayWord = $locale ? $_('diary.day_complete.status.today') : 'Today';
+  $: _yesterdayWord = $locale ? $_('diary.day_complete.status.yesterday') : 'Yesterday';
+
+  function formatDate(d, todayWord = _todayWord, yesterdayWord = _yesterdayWord, lang = $language) {
     if (!d) return '';
     const dt = new Date(d + 'T12:00:00');
     const today = localDateStr();
     const yest  = localDateStr(new Date(Date.now() - 86400000));
-    if (d === today) return 'Today';
-    if (d === yest)  return 'Yesterday';
-    return dt.toLocaleDateString(undefined, { weekday:'short', month:'short', day:'numeric' });
+    if (d === today) return todayWord;
+    if (d === yest)  return yesterdayWord;
+    return dt.toLocaleDateString(lang || undefined, { weekday:'short', month:'short', day:'numeric' });
   }
 
   function formatDateSub(d, fmt) {
@@ -922,6 +1041,39 @@
     const scrollContainer = document.querySelector('.page-transition');
     editorState.diaryScrollY = scrollContainer ? scrollContainer.scrollTop : 0;
     push('/foods?pick=1&meal=' + mealIdx + '&date=' + $currentDate);
+  }
+
+  // ── App icon shortcuts (#278): /?new=barcode|food|water|weight ──────────
+  // lib/app-shortcut.js. Each is for today. Scan Barcode and Log Food open
+  // the add screen the + opens, for the meal of this time of day
+  // (lib/meal-by-time.js), which names it and lets it change; Log Water and
+  // Log Weight open their sheets here.
+  $: _openShortcut(shortcutFromQuery($querystring));
+  async function _openShortcut(kind) {
+    if (!kind) return;
+    // Off the address first, so going back here doesn't open it again.
+    replace('/');
+    // One at a time: another shortcut's sheet, still open, closes.
+    showWaterQuickAdd = false;
+    diaryShowBodyStats.set(false);
+    const today = localDateStr();
+    if ($currentDate !== today || $currentEntry?.date !== today) await loadEntry(today);
+    await tick();
+    if (kind === 'barcode' || kind === 'food') {
+      const reminderTimes = DB.getSetting('notifMealReminders', false) ? (DB.getSetting('notifMealTimes', null) || []) : null;
+      const meal = mealForTime($mealNames || ['Breakfast', 'Lunch', 'Dinner', 'Snacks'], { reminderTimes });
+      // A fresh visit: not the tab or scroll an earlier trip to the food
+      // editor left behind (the editor's save comes back here, not to Foods).
+      editorState.foodsActiveTab = null;
+      editorState.foodsScrollY = null;
+      push(shortcutPickRoute({ kind, meal, date: today }));
+    } else if (kind === 'water') {
+      // Water hidden in Settings: say where it is turned on, never a blank screen.
+      if (_waterShowInDiary) _lockAndOpen(() => showWaterQuickAdd = true);
+      else { showInfo($_('diary.shortcut.water_hidden')); push('/settings/water'); }
+    } else if (kind === 'weight') {
+      openBodyStats();
+    }
   }
 
   // ── Quick Calories sheet — Fitbit-style "log just a calorie number" entry
@@ -1106,7 +1258,7 @@
       // Same single-sheet date+meal picker the per-item Copy uses,
       // sharing one component for both flows. copyMode tells the
       // Copy handler whether to addDiaryItem (per-item) or
-      // copyMealToDate (per-meal).
+      // copyMealToDates (per-meal).
       //
       // Default target date = today (not the currently-viewed date).
       // The common copy-from-a-past-day case is "I ate the same lunch
@@ -1115,6 +1267,7 @@
       copyMode = 'meal';
       copyDate = localDateStr();
       copyMeal = Number(actionMealIdx) || 0;
+      copyRepeat = 0;
       _lockAndOpen(() => showCopySheet = true);
     }
     else if (val === 'save_meal') {
@@ -1173,9 +1326,7 @@
     const t = Nutrition.sum(items.map(i => Nutrition.calculate(i)));
     const cal = t.calories || 0;
     if (!cal) return null;
-    const p = Math.round((t.proteins || 0) * 4 / cal * 100);
-    const c = Math.round((t.carbohydrates || 0) * 4 / cal * 100);
-    const f = Math.round((t.fat || 0) * 9 / cal * 100);
+    const { protein: p, carbs: c, fat: f } = Nutrition.macroPercents(t);
     // cal stays as a number — the meal-macro-footer passes it through
     // Nutrition.displayEnergy() which does parseFloat() internally. Returning
     // a locale-formatted string like "29,710" used to break that parseFloat
@@ -1287,17 +1438,9 @@
       .slice(0, 8) // cap to prevent overflow
       .map(n => {
         const g = $goals[n.id];
-        let tgt = null;
-        if (g) {
-          const raw = resolveGoalFor(g, $currentDate);
-          if (raw != null && g.isPercent) {
-            const density = {fat:9,'saturated-fat':9,carbohydrates:4,sugars:4,proteins:4}[n.id];
-            const calGoal = resolveGoalFor($goals.calories, $currentDate) ?? 2000;
-            tgt = density ? Math.round(calGoal * raw / 100 / density) : raw;
-          } else {
-            tgt = raw;
-          }
-        }
+        // The same goals as the ring and the row above the bars, Dynamic,
+        // Adaptive and activity included.
+        const tgt = n.id === 'calories' ? caloriesGoalAdjusted : _macroGoal(n.id, $currentDate, caloriesGoal);
         const cur = totals[n.id] || 0;
         const rem = tgt ? Math.max(0, tgt - cur) : null;
         const pct = tgt ? Math.min(100, cur / tgt * 100) : 0;
@@ -1308,7 +1451,7 @@
           dispTgt = tgt != null ? Nutrition.kcalToKj(tgt) : tgt;
           dispUnit = 'kJ';
         }
-        return { ...n, cur: dispCur, rem, tgt: dispTgt, pct, over, unit: dispUnit };
+        return { ...n, label: tr('nutriments', n.id, n.label, $locale), cur: dispCur, rem, tgt: dispTgt, pct, over, unit: dispUnit };
       });
   })();
 
@@ -1351,6 +1494,95 @@
     selectMode    = false;
     selectedItems = new Set();
   }
+  // The selection is the viewed day's row numbers, which mean other items
+  // on another day: going to another day ends Select Multiple.
+  // On the same day a reload (a sync, another device) can renumber the rows,
+  // so the selection follows its items by uuid; one that is gone, or has no
+  // uuid to follow, drops out.
+  let _selUuids = [];
+  $: if (selectMode) _selUuids = _uuidsOf(selectedItems, _selEntry);
+  let _selEntry = null;
+  function _uuidsOf(sel, ent) { return (ent?.items || []).map((it, i) => sel.has(i) ? it?.uuid : null).filter(Boolean); }
+  $: _followSelection($currentEntry);
+  function _followSelection(ent) {
+    if (!selectMode || !ent || ent === _selEntry) { _selEntry = ent; return; }
+    const prev = _selEntry;
+    _selEntry = ent;
+    if (!prev || prev.date !== ent.date) return;
+    const want = new Set(_selUuids);
+    const next = new Set();
+    (ent.items || []).forEach((it, i) => { if (it?.uuid && want.has(it.uuid)) next.add(i); });
+    selectedItems = next;
+    if (!next.size) exitSelectMode();
+  }
+  let _selectDate = null;
+  $: if ($currentDate !== _selectDate) { _selectDate = $currentDate; if (selectMode) exitSelectMode(); }
+
+  // #283: the selected items as they are now, in diary order.
+  function _selectedEntryItems() {
+    let ent = null;
+    currentEntry.subscribe(v => ent = v)();
+    return (ent?.items || []).map((it, i) => ({ ...it, _i: i })).filter(it => selectedItems.has(it._i));
+  }
+
+  let showMoveSelected = false;
+  let _selBusy = false;
+  function openCopySelected() {
+    if (!selectedItems.size) return;
+    copyMode = 'selection';
+    copyDate = localDateStr();
+    copyMeal = -1; // Keep Each Item's Meal
+    _copyCount = selectedItems.size;
+    copyRepeat = 0;
+    _lockAndOpen(() => showCopySheet = true);
+  }
+  async function onMoveSelected(e) {
+    const to = e.detail?.value;
+    showMoveSelected = false;
+    if (to == null || !selectedItems.size || _selBusy) return;
+    _selBusy = true;
+    try {
+      // Leaves Select Multiple unless nothing moved and nothing changed.
+      if (await _moveRows([...selectedItems], moveDate || $currentDate, to)) exitSelectMode();
+    } finally {
+      _selBusy = false;
+    }
+  }
+
+  // #267: Move to Meal can change the day too (one item or a selection).
+  // moveDate starts on the viewed day, so a same-day move is one tap.
+  let moveDate = null;
+  function _openMove(setter) {
+    moveDate = $currentDate;
+    _lockAndOpen(setter);
+  }
+  // Moves the viewed day's rows `indices` to meal `to` on day `date` and says
+  // where they went. Returns false when nothing happened (Select Multiple
+  // stays so the user can try again).
+  async function _moveRows(indices, date, to) {
+    const meal = meals[to] || 'meal';
+    const where = { meal, ...dayValues(date, { lang: $language }) };
+    try {
+      const r = await moveDiaryItemsToDate(indices, date, to);
+      if (r.status === 'both') {
+        showError($_('diary.move.both_days', { values: { n: indices.length, ...where } }));
+        return true;
+      }
+      if (r.status === 'failed') {
+        showError(r.error?.message
+          ? $_('diary.move.failed_reason', { values: { error: r.error.message } })
+          : $_('diary.move.failed'));
+        return false;
+      }
+      if (r.moved) showSuccess($_('diary.move.moved', { values: { n: r.moved, ...where } }));
+      else showInfo($_('diary.move.already_there', { values: { meal } }));
+      return true;
+    } catch (err) {
+      showError(err?.message || $_('diary.move.failed'));
+      return false;
+    }
+  }
+
 
   async function doDeleteSelected() {
     const count    = selectedItems.size;
@@ -1394,17 +1626,18 @@
     if (!actionItem) return;
     if (val === 'edit')        { openEditItem(actionItem); }
     if (val === 'replace')     { replaceItem(actionItem); }
-    if (val === 'move')        { _lockAndOpen(() => showMoveToMeal = true); }
+    if (val === 'move')        { _openMove(() => showMoveToMeal = true); }
     if (val === 'copy_to') {
       // Open the shared Copy sheet in 'item' mode. Same single-sheet UX
       // the per-meal Copy uses; copyMode tells the Copy handler which
-      // backend call to fire (addDiaryItem for items, copyMealToDate
+      // backend call to fire (addDiaryItem for items, copyMealToDates
       // for meals). Default target = today so copying a past item to
       // the current day takes one tap. See onMealAction for the same
       // rationale on the per-meal path.
       copyMode = 'item';
       copyDate = localDateStr();
       copyMeal = Number(actionItem.meal) || 0;
+      copyRepeat = 0;
       _lockAndOpen(() => showCopySheet = true);
     }
     if (val === 'select')  { enterSelectMode(actionItem); }
@@ -1414,50 +1647,67 @@
 
   // Shared "Copy" sheet for both per-item AND per-meal copy actions.
   // copyMode === 'item' → uses addDiaryItem to copy actionItem.
-  // copyMode === 'meal' → uses copyMealToDate to copy every item in
+  // copyMode === 'meal' → uses copyMealToDates to copy every item in
   // actionMealIdx. Same single-sheet date+meal picker for both flows
   // so the UX is identical (consolidated from the previous two-step
   // per-meal copy_date flow that the user found redundant).
+  // copyMode === 'selection' (#283) → copyItemsToDates copies the Select
+  // Multiple items; the meal picker adds Keep Each Item's Meal, the default.
+  // Repeat (all three) copies to copyDate and each of the next N days.
   let showCopySheet = false;
-  let copyMode = 'item'; // 'item' | 'meal'
+  let copyMode = 'item'; // 'item' | 'meal' | 'selection'
   let copyDate = null;
-  let copyMeal = 0;
+  let copyMeal = 0;      // -1 = Keep Each Item's Meal (selection only)
+  let copyRepeat = 0;    // #283: also copy to the next N days
   let copyBusy = false;
+  let _copyCount = 0;    // items in a selection copy, for the title
 
   $: copySourceName = copyMode === 'meal'
     ? (meals[actionMealIdx] || 'meal')
     : (actionItem?.name || 'item');
+  $: _copyDays = repeatDates(copyDate, copyRepeat);
 
   async function onConfirmCopy() {
     if (!copyDate || copyBusy) return;
+    const dates = repeatDates(copyDate, copyRepeat);
+    if (!dates.length) return;
     copyBusy = true;
     try {
-      const targetMeal = Number(copyMeal) || 0;
-      const mealLabel  = meals[targetMeal] || 'meal';
-      const sameDay    = copyDate === $currentDate;
+      const keepMeals  = copyMode === 'selection' && Number(copyMeal) === -1;
+      const targetMeal = keepMeals ? null : (Number(copyMeal) || 0);
+      let result;
       if (copyMode === 'meal') {
-        const from = actionMealIdx;
-        if (from == null) return;
-        const n = await copyMealToDate(from, copyDate, targetMeal);
-        if (n) showSuccess(sameDay
-          ? `Copied ${n} item${n === 1 ? '' : 's'} to ${mealLabel}`
-          : `Copied ${n} item${n === 1 ? '' : 's'} to ${mealLabel} on ${copyDate}`);
-        else showInfo('Nothing to copy');
+        if (actionMealIdx == null) return;
+        result = await copyMealToDates(actionMealIdx, dates, targetMeal);
+      } else if (copyMode === 'selection') {
+        result = await copyItemsToDates(_selectedEntryItems(), dates, targetMeal);
       } else {
         if (!actionItem) return;
-        const { addDiaryItem } = await import('../stores/diary.js');
         // Shallow clone + scrub the fields that bind the item to its
         // current row. addDiaryItem generates a new index + id on the
         // destination day. Image references + notes are preserved.
+        // Taken once, so a copy onto this same day isn't copied again.
+        const { addDiaryItem } = await import('../stores/diary.js');
         const { _i, id, ...rest } = actionItem;
-        await addDiaryItem(rest, targetMeal, copyDate);
-        showSuccess(sameDay
-          ? `Copied to ${mealLabel}`
-          : `Copied to ${mealLabel} on ${copyDate}`);
+        result = await copyToDays(dates, d => addDiaryItem(rest, targetMeal, d).then(() => 1));
       }
-      showCopySheet = false;
+      const out = copyOutcome(result, {
+        meal: targetMeal == null ? '' : (meals[targetMeal] || 'meal'),
+        keepMeals,
+        fmt: d => plainDay(d, $language),
+        rel: d => relativeDay(d),
+      });
+      const msg = $_(out.key, { values: out.values });
+      if (out.level === 'success') showSuccess(msg);
+      else if (out.level === 'info') showInfo(msg);
+      else showError(msg);
+      // Nothing copied at all: the sheet (and the selection) stay, to try again.
+      if (result.copied.length || result.nothing) {
+        showCopySheet = false;
+        if (copyMode === 'selection') exitSelectMode();
+      }
     } catch (err) {
-      showError(err?.message || 'Copy failed');
+      showError(err?.message || $_('diary.copy.toast_failed'));
     } finally {
       copyBusy = false;
     }
@@ -1519,15 +1769,31 @@
     // Store the item to replace, then navigate to food picker in pick mode
     const mealSlot = item.meal != null ? Number(item.meal) : 0;
     sessionStorage.setItem('nt:replaceItem', JSON.stringify({ index: item._i, meal: mealSlot }));
-    push('/foods?pick=1&meal=' + mealSlot);
+    // The day too (#280): the picker's meals of the day before count back from it.
+    push('/foods?pick=1&meal=' + mealSlot + '&date=' + $currentDate);
   }
   async function moveItemToMeal(e) {
     const mealIdx = e.detail?.value;
-    if (!actionItem || mealIdx == null) return;
-    await updateDiaryItem(actionItem._i, { meal: mealIdx });
+    if (!actionItem || mealIdx == null || _selBusy) return;
     showMoveToMeal = false;
-    showSuccess('Moved to ' + (meals[mealIdx] || 'meal'));
+    const date = moveDate || $currentDate;
+    _selBusy = true;
+    try {
+      if (date === $currentDate) {
+        // Same day: the move it has always been.
+        const meal = meals[mealIdx] || 'meal';
+        if (Number(actionItem.meal ?? 0) === Number(mealIdx)) { showInfo($_('diary.move.already_there', { values: { meal } })); return; }
+        await updateDiaryItem(actionItem._i, { meal: mealIdx });
+        showSuccess($_('diary.move.moved', { values: { n: 1, meal, ...dayValues(date, { lang: $language }) } }));
+        return;
+      }
+      await _moveRows([actionItem._i], date, mealIdx);
+    } finally {
+      _selBusy = false;
+    }
   }
+
+
 
   // ── Water ──────────────────────────────────────────────────────────────────
   let _waterGoalMl      = DB.getSetting('waterGoalMl',      2000);
@@ -1761,21 +2027,39 @@
     // sync finishes pulling diary entries down. Refresh after each
     // sync-complete event so the diary populates without requiring the
     // user to force-stop and reopen the app.
-    let _onSyncComplete = null;
-    if (isNative && getServerUrl()) {
-      _onSyncComplete = () => {
-        let cur = null;
-        currentDate.subscribe(v => cur = v)();
-        if (cur) loadEntry(cur);
-      };
-      window.addEventListener('nt:sync-complete', _onSyncComplete);
-    }
+    // (Listened to by the onMount below: this one is async, so a cleanup
+    // returned from here is never run.)
 
     return () => {
       document.removeEventListener('visibilitychange', _onVisibility);
       window.removeEventListener('wl:setting', _reloadWaterSettings);
-      if (_onSyncComplete) window.removeEventListener('nt:sync-complete', _onSyncComplete);
     };
+  });
+
+  onMount(() => {
+    if (!(isNative && getServerUrl())) return;
+    const onSyncComplete = (e) => {
+      if (e?.detail?.changed === false) return; // nothing new
+      let cur = null;
+      currentDate.subscribe(v => cur = v)();
+      // The item open in the edit sheet follows (_takeSyncedEditItem).
+      if (cur) loadEntry(cur).then(_takeSyncedEditItem).catch(() => {});
+      // The rest of the page reads the phone's database too: what the sync
+      // changed (a day's activity or a fast deleted, ended or started on
+      // the web, another day of the week strip) is read again. Wearable
+      // activity arrives with the wellness rows.
+      const d = e?.detail;
+      if (cur && $diaryShowActivity && syncTouched(d, ['activity', 'wellness'])) loadActivity(cur);
+      if ($fastingEnabled && syncTouched(d, ['fasts'])) loadFasting();
+      if (syncTouched(d, ['diary', 'activity'])) _weekStripRefreshKey += 1;
+      // The calorie goal worked out from them: the adaptive one from the
+      // intake and weights of recent days (a weight from a scale arrives
+      // with the wellness rows), the dynamic one from yesterday's burn.
+      if ($calorieGoalMode === 'adaptive' && syncTouched(d, ['diary', 'wellness'])) _loadAdaptiveTdee({ quiet: true });
+      if ($calorieGoalMode === 'dynamic' && cur && syncTouched(d, ['wellness'])) { _dynamicGoalDate = null; _loadDynamicGoal(cur, { quiet: true }); }
+    };
+    window.addEventListener('nt:sync-complete', onSyncComplete);
+    return () => window.removeEventListener('nt:sync-complete', onSyncComplete);
   });
 
   // Half open like a book, the day's meals fall onto the two pages: the
@@ -1820,15 +2104,15 @@
        "put the hide button inside DaySummary's header" approach
        so DaySummary can go back to just %/g toggle + open_in_full. -->
   <header class="rail-title">
-    <span class="rail-title-text">Overview</span>
+    <span class="rail-title-text">{$_('diary_rail.overview')}</span>
     <div class="rail-title-actions">
       {#if _railMode === 'pinned'}
         <button
           type="button"
           class="rail-ctrl-btn"
           on:click={railHide}
-          aria-label="Hide widget panel"
-          title="Hide widgets (edge tab reopens)"
+          aria-label={$_('diary_rail.hide_panel')}
+          title={$_('diary_rail.hide_panel_hint')}
         >
           <span class="material-symbols-rounded">right_panel_close</span>
         </button>
@@ -1837,8 +2121,8 @@
           type="button"
           class="rail-ctrl-btn"
           on:click={railPin}
-          aria-label="Pin widget panel"
-          title="Pin widgets"
+          aria-label={$_('diary_rail.pin_panel')}
+          title={$_('diary_rail.pin_panel_hint')}
         >
           <span class="material-symbols-rounded">push_pin</span>
         </button>
@@ -1846,8 +2130,8 @@
           type="button"
           class="rail-ctrl-btn"
           on:click={() => _railOverlay = false}
-          aria-label="Close widget panel"
-          title="Close"
+          aria-label={$_('diary_rail.close_panel')}
+          title={$_('diary_rail.close')}
         >
           <span class="material-symbols-rounded">close</span>
         </button>
@@ -1925,7 +2209,15 @@
       <button class="btn-icon" on:click={exitSelectMode} aria-label={$_('diary.actions.cancel_selection')} title={$_('diary.actions.cancel_selection')}>
         <span class="material-symbols-rounded">close</span>
       </button>
-      <button class="btn-icon" style="color:var(--danger)" disabled={selectedItems.size === 0}
+      <button class="btn-icon" disabled={selectedItems.size === 0 || _selBusy}
+        on:click={() => _openMove(() => showMoveSelected = true)} aria-label={$_('diary.actions.move_selected')} title={$_('diary.actions.move_selected')}>
+        <span class="material-symbols-rounded">swap_horiz</span>
+      </button>
+      <button class="btn-icon" disabled={selectedItems.size === 0 || _selBusy}
+        on:click={openCopySelected} aria-label={$_('diary.actions.copy_selected')} title={$_('diary.actions.copy_selected')}>
+        <span class="material-symbols-rounded">content_copy</span>
+      </button>
+      <button class="btn-icon" style="color:var(--danger)" disabled={selectedItems.size === 0 || _selBusy}
         on:click={() => showMultiDeleteDialog = true} aria-label={$_('diary.actions.delete_selected')} title={$_('diary.actions.delete_selected')}>
         <span class="material-symbols-rounded">delete</span>
       </button>
@@ -1964,9 +2256,9 @@
     </button>
     <button class="date-btn" on:click={openDatePicker} title={$_('diary.nav.jump_to_date')}>
       <span class="date-label">
-        {formatDate($currentDate)}
+        {formatDate($currentDate, _todayWord, _yesterdayWord, $language)}
         {#if $diaryShowNotes && (entry?.notes || '').trim()}
-          <span class="material-symbols-rounded date-note-indicator" title="Has notes">edit_note</span>
+          <span class="material-symbols-rounded date-note-indicator" title={$_('diary.nav.has_notes')}>edit_note</span>
         {/if}
         {#if $diaryShowCompletion && _dayIsComplete}
           <span class="material-symbols-rounded date-complete-indicator" title="Day marked complete" aria-label="Day marked complete">task_alt</span>
@@ -2100,6 +2392,9 @@
         <span>{$_('diary.server_error.unreachable')} <button class="server-error-retry" on:click={() => loadEntry($currentDate)}>{$_('diary.server_error.retry')}</button></span>
       </div>
     {/if}
+    <!-- A coach's new targets, once, and the coach's plan for this day
+         (only for someone with a coach). -->
+    {#if $coachTab}<DiaryCoachCard /><DiaryPlanCard />{/if}
     <!-- Intermittent fasting widget — opt-in via Settings → Diary -->
     {#if $fastingEnabled}
       <FastingWidget />
@@ -2363,11 +2658,11 @@
             <button type="button" class="meal-macro-footer" on:click={() => mealTotalsIdx = mealIdx}
               aria-label="Show {meal} nutrition totals" title="Show nutrition totals">
               <div class="meal-macro-bar">
-                <div class="mmb-p" style="width:{mt.p}%" title="Protein {mt.p}%"></div>
-                <div class="mmb-c" style="width:{mt.c}%" title="Carbs {mt.c}%"></div>
-                <div class="mmb-f" style="width:{mt.f}%" title="Fat {mt.f}%"></div>
+                <div class="mmb-p" style="width:{mt.p}%" title={$_('common.macro_pct.protein', { values: { pct: mt.p } })}></div>
+                <div class="mmb-c" style="width:{mt.c}%" title={$_('common.macro_pct.carbs', { values: { pct: mt.c } })}></div>
+                <div class="mmb-f" style="width:{mt.f}%" title={$_('common.macro_pct.fat', { values: { pct: mt.f } })}></div>
               </div>
-              <span class="meal-macro-text text-3 text-sm"><span style="color:var(--macro-protein)">{mt.p}% P</span> · <span style="color:var(--macro-carbs)">{mt.c}% C</span> · <span style="color:var(--macro-fat)">{mt.f}% F</span> · <span style="color:var(--macro-calories)">{_mtEnergy.value.toLocaleString()} {_mtEnergy.unit}</span></span>
+              <span class="meal-macro-text text-3 text-sm"><span style="color:var(--macro-protein)">{mt.p}% {$_('diary.macro_letter.p')}</span> · <span style="color:var(--macro-carbs)">{mt.c}% {$_('diary.macro_letter.c')}</span> · <span style="color:var(--macro-fat)">{mt.f}% {$_('diary.macro_letter.f')}</span> · <span style="color:var(--macro-calories)">{_mtEnergy.value.toLocaleString()} {_mtEnergy.unit}</span></span>
             </button>
           {/if}
         {/if}
@@ -2575,9 +2870,9 @@
   <!-- Macro proportion bar — outside button so title tooltips work on hover -->
   <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
   <div class="dbb-macro-bar" on:click={() => barExpanded = !barExpanded}>
-    <div class="dbb-mb-p" style="width:{_barsMounted ? _mp.protein : 0}%" title="Protein {_mp.protein}%"></div>
-    <div class="dbb-mb-c" style="width:{_barsMounted ? _mp.carbs : 0}%"   title="Carbs {_mp.carbs}%"></div>
-    <div class="dbb-mb-f" style="width:{_barsMounted ? _mp.fat : 0}%"     title="Fat {_mp.fat}%"></div>
+    <div class="dbb-mb-p" style="width:{_barsMounted ? _mp.protein : 0}%" title={$_('common.macro_pct.protein', { values: { pct: _mp.protein } })}></div>
+    <div class="dbb-mb-c" style="width:{_barsMounted ? _mp.carbs : 0}%"   title={$_('common.macro_pct.carbs', { values: { pct: _mp.carbs } })}></div>
+    <div class="dbb-mb-f" style="width:{_barsMounted ? _mp.fat : 0}%"     title={$_('common.macro_pct.fat', { values: { pct: _mp.fat } })}></div>
   </div>
   <!-- Water progress strip (collapsed, always visible) -->
   {#if _waterShowInDiary}
@@ -2592,8 +2887,8 @@
 
   <!-- Text summary row — taps to expand/collapse -->
   <button class="dbb-summary-row" on:click={() => barExpanded = !barExpanded}
-    aria-label="{barExpanded ? 'Collapse' : 'Expand'} nutrition panel">
-    <span class="dbb-summary-text"><span style="color:var(--macro-protein)">{_mp.protein}% P</span> · <span style="color:var(--macro-carbs)">{_mp.carbs}% C</span> · <span style="color:var(--macro-fat)">{_mp.fat}% F</span> · <span style="color:var(--macro-calories)">{_sumEnergy.value.toLocaleString()} {_sumEnergy.unit}</span>{#if _waterShowInDiary} · <span style="color:var(--water-blue)"><span class="material-symbols-rounded" style="font-size:14px;vertical-align:middle">water_drop</span> {_waterDisplay(_waterTotal)}</span>{/if}</span>
+    aria-label={barExpanded ? $_('diary.bar.collapse_panel') : $_('diary.bar.expand_panel')}>
+    <span class="dbb-summary-text"><span style="color:var(--macro-protein)">{_mp.protein}% {$_('diary.macro_letter.p')}</span> · <span style="color:var(--macro-carbs)">{_mp.carbs}% {$_('diary.macro_letter.c')}</span> · <span style="color:var(--macro-fat)">{_mp.fat}% {$_('diary.macro_letter.f')}</span> · <span style="color:var(--macro-calories)">{_sumEnergy.value.toLocaleString()} {_sumEnergy.unit}</span>{#if _waterShowInDiary} · <span style="color:var(--water-blue)"><span class="material-symbols-rounded" style="font-size:14px;vertical-align:middle">water_drop</span> {_waterDisplay(_waterTotal)}</span>{/if}</span>
     <span class="dbb-chevron material-symbols-rounded">{barExpanded ? 'expand_more' : 'expand_less'}</span>
   </button>
 
@@ -2614,25 +2909,25 @@
           {#if _totalsMode === 'remaining'}
             {@const _remEnergy = Nutrition.displayEnergy(caloriesGoalAdjusted - Math.round($_calTween), $energyUnit)}
             <span class="dbb-num">{_remEnergy.value.toLocaleString()}</span>
-            <span class="dbb-unit">{#if $calorieGoalMode === 'dynamic' && _dynamicCaloriesOut != null}⚡ {:else if $calorieGoalMode === 'adaptive' && _adaptiveTdee != null}📈 {/if}{#if _effectiveActive > 0}<span class="material-symbols-rounded dbb-activity-cue" title="Adjusted for activity">directions_run</span> {/if}{_remEnergy.unit} left</span>
+            <span class="dbb-unit">{#if $calorieGoalMode === 'dynamic' && _dynamicCaloriesOut != null}⚡ {:else if $calorieGoalMode === 'adaptive' && _adaptiveTdee != null}📈 {/if}{#if _effectiveActive > 0}<span class="material-symbols-rounded dbb-activity-cue" title={$_('diary.bar.adjusted_for_activity')}>directions_run</span> {/if}{_remEnergy.unit} {$_('diary.bar.left')}</span>
           {:else}
             {@const _eatEnergy = Nutrition.displayEnergy($_calTween, $energyUnit)}
             <span class="dbb-num">{_eatEnergy.value.toLocaleString()}</span>
-            <span class="dbb-unit">{#if $calorieGoalMode === 'dynamic' && _dynamicCaloriesOut != null}⚡ {:else if $calorieGoalMode === 'adaptive' && _adaptiveTdee != null}📈 {/if}{_eatEnergy.unit} eaten</span>
+            <span class="dbb-unit">{#if $calorieGoalMode === 'dynamic' && _dynamicCaloriesOut != null}⚡ {:else if $calorieGoalMode === 'adaptive' && _adaptiveTdee != null}📈 {/if}{_eatEnergy.unit} {$_('diary.bar.eaten')}</span>
           {/if}
         </div>
         <div class="dbb-macros">
           <span class="dbb-macro" style="color:var(--macro-protein)">
             {#if _totalsMode === 'remaining' && protGoal != null}{Math.round((protGoal - $_protTween)*10)/10}{:else}{Math.round($_protTween*10)/10}{/if}
-            <span class="dbb-mlabel">g Protein</span>
+            <span class="dbb-mlabel">{$_('diary.bar.g_protein')}</span>
           </span>
           <span class="dbb-macro" style="color:var(--macro-carbs)">
             {#if _totalsMode === 'remaining' && carbGoal != null}{Math.round((carbGoal - $_carbTween)*10)/10}{:else}{Math.round($_carbTween*10)/10}{/if}
-            <span class="dbb-mlabel">g Carbs</span>
+            <span class="dbb-mlabel">{$_('diary.bar.g_carbs')}</span>
           </span>
           <span class="dbb-macro" style="color:var(--macro-fat)">
             {#if _totalsMode === 'remaining' && fatGoal != null}{Math.round((fatGoal - $_fatTween)*10)/10}{:else}{Math.round($_fatTween*10)/10}{/if}
-            <span class="dbb-mlabel">g Fat</span>
+            <span class="dbb-mlabel">{$_('diary.bar.g_fat')}</span>
           </span>
         </div>
       </div>
@@ -2654,7 +2949,7 @@
             </div>
             <span class="dbb-water-text">
               {#if _totalsMode === 'remaining'}
-                {_waterDisplay(Math.max(0, _waterGoalMl - _waterTotal))} left
+                {_waterDisplay(Math.max(0, _waterGoalMl - _waterTotal))} {$_('diary.bar.left')}
               {:else}
                 {_waterDisplay(_waterTotal)}
               {/if}
@@ -2844,6 +3139,12 @@
 <Sheet bind:open={showEditSheet} title={editItem ? editItem.name : ''} on:close={() => showEditSheet = false}>
   {#if editItem}
     <div class="edit-sheet-body" bind:this={_editSheetEl} on:keydown={_onEditSheetKey}>
+      {#if _editGone}
+        <div class="edit-gone" role="status">
+          <span class="material-symbols-rounded" aria-hidden="true">delete</span>
+          <span>{$_('diary.edit_item.gone')}</span>
+        </div>
+      {/if}
       {#if editItem.type === 'quick_calories'}
         <!-- Quick Calories edit — mirrors the create sheet (kcal pill + 3-up
              macros + optional name). No Serving Size / Unit / Number of
@@ -2898,7 +3199,7 @@
             <div style="width:130px"><TimePicker bind:value={editLoggedTime} /></div>
           </div>
         {/if}
-        <button class="btn btn-primary w-full" style="margin-top:16px" on:click={saveEditItem}>{$_('diary.edit_item.save')}</button>
+        <button class="btn btn-primary w-full" style="margin-top:16px" on:click={saveEditItem} disabled={_editGone}>{$_('diary.edit_item.save')}</button>
       {:else}
       <div style="display:flex;gap:12px;margin-bottom:16px">
         <div style="flex:1">
@@ -2944,7 +3245,7 @@
           <span class="edit-macro-label">fat</span>
         </div>
       </div>
-      <button class="btn btn-primary w-full" style="margin-top:16px" on:click={saveEditItem}>{$_('diary.edit_item.save')}</button>
+      <button class="btn btn-primary w-full" style="margin-top:16px" on:click={saveEditItem} disabled={_editGone}>{$_('diary.edit_item.save')}</button>
       {/if}
     </div>
   {/if}
@@ -2992,10 +3293,22 @@
 <!-- Move to meal action sheet -->
 <ActionSheet
   bind:open={showMoveToMeal}
-  title="Move to Meal"
+  title={$_('diary.move.title')}
   actions={meals.map((m, i) => ({ label: m, icon: mealIcon(m), value: i }))}
   on:select={moveItemToMeal}
-/>
+>
+  <svelte:fragment slot="header"><div class="move-day"><DayPicker bind:value={moveDate} /></div></svelte:fragment>
+</ActionSheet>
+
+<!-- Move the Select Multiple items to another meal (#283) -->
+<ActionSheet
+  bind:open={showMoveSelected}
+  title={$_('diary.move.title_selection', { values: { n: selectedItems.size } })}
+  actions={meals.map((m, i) => ({ label: m, icon: mealIcon(m), value: i }))}
+  on:select={onMoveSelected}
+>
+  <svelte:fragment slot="header"><div class="move-day"><DayPicker bind:value={moveDate} disabled={_selBusy} /></div></svelte:fragment>
+</ActionSheet>
 
 <!-- Meal-level action sheet (⋮ on meal header) -->
 {#if actionMealIdx != null}
@@ -3029,7 +3342,7 @@
 
 <!-- Shared Copy sheet for both per-ITEM and per-MEAL copy actions.
      copyMode drives the title + the backend call (addDiaryItem for items,
-     copyMealToDate for meals). Single combined date+meal picker —
+     copyMealToDates for meals, copyItemsToDates for a Select Multiple selection). Single combined date+meal picker:
      consolidated from the previous two-step per-meal flow at user
      request, so both surfaces share one identical UX.
 
@@ -3043,19 +3356,39 @@
     on:click={() => { if (!_sheetLock) showCopySheet = false; }} on:keydown={() => {}}>
     <div class="bs-sheet copy-date-sheet" on:click|stopPropagation on:keydown={() => {}}>
       <div class="sheet-handle"></div>
-      <p class="sheet-title">Copy "{copySourceName}" to…</p>
-      <label class="copy-date-label">
+      <p class="sheet-title">{#if copyMode === 'selection'}{$_('diary.copy.title_selection', { values: { n: _copyCount } })}{:else}Copy "{copySourceName}" to…{/if}</p>
+      <div class="copy-date-label">
         <span>Date</span>
-        <DateInput bind:value={copyDate} />
-      </label>
+        <DayPicker bind:value={copyDate} disabled={copyBusy} />
+      </div>
       <label class="copy-date-label">
         <span>Meal</span>
         <select bind:value={copyMeal} class="select sel-sm" style="width:100%">
+          {#if copyMode === 'selection'}
+            <option value={-1}>{$_('diary.copy.keep_meals')}</option>
+          {/if}
           {#each meals as m, i}
             <option value={i}>{m}</option>
           {/each}
         </select>
       </label>
+      <div class="copy-date-label copy-repeat-row">
+        <span id="copy-repeat-label">{$_('diary.copy.repeat')}</span>
+        <div class="copy-repeat" role="group" aria-labelledby="copy-repeat-label">
+          <button type="button" class="btn-icon copy-repeat-btn" disabled={copyRepeat <= 0 || copyBusy}
+            on:click={() => copyRepeat = clampRepeat(copyRepeat - 1)} aria-label={$_('diary.copy.fewer_days')} title={$_('diary.copy.fewer_days')}>
+            <span class="material-symbols-rounded">remove</span>
+          </button>
+          <span class="copy-repeat-val" aria-live="polite">{copyRepeat > 0 ? $_('diary.copy.repeat_value', { values: { n: copyRepeat } }) : $_('diary.copy.repeat_off')}</span>
+          <button type="button" class="btn-icon copy-repeat-btn" disabled={copyRepeat >= REPEAT_MAX_DAYS || copyBusy}
+            on:click={() => copyRepeat = clampRepeat(copyRepeat + 1)} aria-label={$_('diary.copy.more_days')} title={$_('diary.copy.more_days')}>
+            <span class="material-symbols-rounded">add</span>
+          </button>
+        </div>
+        {#if copyRepeat > 0 && _copyDays.length > 1}
+          <span class="copy-repeat-hint">{$_('diary.copy.repeat_hint', { values: { days: _copyDays.length, from: plainDay(_copyDays[0], $language), to: plainDay(_copyDays[_copyDays.length - 1], $language) } })}</span>
+        {/if}
+      </div>
       <div class="copy-date-actions">
         <button class="btn btn-ghost" on:click={() => showCopySheet = false} disabled={copyBusy}>{$_('diary_deep.cancel')}</button>
         <button class="btn btn-primary" on:click={onConfirmCopy} disabled={!copyDate || copyBusy}>
@@ -3243,14 +3576,14 @@
         </div>
         <!-- All nutrients — tap a row to drill into top contributors -->
         <div class="ns-rows">
-          {#each NUTRIMENTS.filter(n => ($diaryShowAllNutrients ? true : n.default) && (totals[n.id] || 0) > 0) as n}
+          {#each _nsRows as n}
             {@const isOpen = _nsExpanded === n.id}
             <div class="ns-row ns-row-clickable" role="button" tabindex="0"
                  on:click={() => _nsToggle(n.id)}
                  on:keydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); _nsToggle(n.id); } }}>
-              <span>{n.label}</span>
+              <span>{tr('nutriments', n.id, n.label, $locale)}</span>
               <span class="ns-row-right">
-                <span class="font-medium">{(Math.round((totals[n.id]||0)*10)/10).toLocaleString()} {n.unit}</span>
+                <span class="font-medium" style={_nsOver(n.id) ? 'color:var(--danger)' : ''}>{(Math.round((totals[n.id]||0)*10)/10).toLocaleString()}{#if _nsTargets[n.id]}<span class="text-3">{' '}/ {_nsTargets[n.id].kind === 'max' ? '≤ ' : _nsTargets[n.id].kind === 'min' ? '≥ ' : ''}{_nsTargets[n.id].value.toLocaleString()}</span>{/if} {n.unit}</span>
                 <span class="material-symbols-rounded ns-chev" class:open={isOpen}>chevron_right</span>
               </span>
             </div>
@@ -3321,7 +3654,7 @@
     <div class="ns-rows">
       {#each NUTRIMENTS.filter(n => ($diaryShowAllNutrients ? true : n.default) && (_mealTotals[n.id] || 0) > 0) as n}
         <div class="ns-row">
-          <span>{n.label}</span>
+          <span>{tr('nutriments', n.id, n.label, $locale)}</span>
           <span class="font-medium">{(Math.round((_mealTotals[n.id]||0)*10)/10).toLocaleString()} {n.unit}</span>
         </div>
       {/each}
@@ -3802,15 +4135,12 @@
       outline-offset: -2px;
       background: color-mix(in srgb, var(--accent) 6%, var(--surface-1));
     }
-    /* Polish: hover elevation on desktop with hover-capable input.
-       Subtle 2px lift + slightly stronger shadow signals card is
-       interactive without being noisy. Skipped on touch (:hover fires
-       oddly on tap-and-hold). */
+    /* Hover shadows on desktop with hover-capable input.
+       Skipped on touch (:hover fires oddly on tap-and-hold). */
     @media (hover: hover) {
       :global(html:not(.force-mobile-layout)) .meal-col > .meal-group:not(.dragging):hover {
-        transform: translateY(-1px);
         box-shadow: 0 6px 20px -8px rgba(0,0,0,0.14);
-        transition: transform 160ms ease, box-shadow 160ms ease;
+        transition: box-shadow 160ms ease;
       }
       :global(html:not(.force-mobile-layout) [data-theme="dark"]) .meal-col > .meal-group:not(.dragging):hover,
     :global(html:not(.force-mobile-layout) :root:not([data-theme="light"])) .meal-col > .meal-group:not(.dragging):hover {
@@ -3818,8 +4148,14 @@
       }
       /* Right rail widgets get the same treatment. */
       :global(html:not(.force-mobile-layout)) .diary-right-col > :hover {
-        transform: translateY(-1px);
         box-shadow: 0 6px 20px -8px rgba(0,0,0,0.14);
+        transition: box-shadow 160ms ease;
+      }
+    }
+    @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+      :global(html:not(.force-mobile-layout):not(.no-animations)) .meal-col > .meal-group:not(.dragging):hover,
+      :global(html:not(.force-mobile-layout):not(.no-animations)) .diary-right-col > :hover {
+        transform: translateY(-1px);
         transition: transform 160ms ease, box-shadow 160ms ease;
       }
     }
@@ -4440,6 +4776,15 @@
   .split-child-del:hover { color: var(--danger, #ef4444); }
 
   .edit-sheet-body { padding: 16px; }
+  .edit-gone {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 12px; margin-bottom: 12px;
+    background: var(--accent-dim, rgba(59,130,246,0.10));
+    border: 1px solid var(--accent, #3b82f6);
+    border-radius: var(--radius-md);
+    color: var(--text-1); font-size: 13px;
+  }
+  .edit-gone .material-symbols-rounded { font-size: 20px; color: var(--accent, #3b82f6); }
   .edit-macros { display: flex; gap: 8px; flex-wrap: wrap; }
   .edit-macro-pill {
     flex: 1;
@@ -4580,6 +4925,17 @@
     color: var(--text-1); font-size: 15px;
   }
   .copy-date-actions { display: flex; gap: 8px; margin-top: 16px; justify-content: flex-end; }
+  .copy-repeat-row { margin-top: 12px; }
+  .copy-date-sheet .copy-date-label + .copy-date-label { margin-top: 12px; }
+  .move-day { padding: 0 0 4px; }
+  .copy-repeat {
+    display: flex; align-items: center; gap: 4px;
+    border: 1px solid var(--border); border-radius: var(--radius-md);
+    background: var(--surface-2); padding: 2px;
+  }
+  .copy-repeat-btn { width: 40px; height: 40px; flex: none; }
+  .copy-repeat-val { flex: 1; text-align: center; font-size: 15px; color: var(--text-1); }
+  .copy-repeat-hint { font-size: 12px; color: var(--text-3); }
   .bs-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -4638,6 +4994,8 @@
   .ns-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
   .ns-row:last-child { border-bottom: none; }
   .ns-row-clickable {
+    padding: 10px 12px;
+    margin: 0 -12px;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
     user-select: none;

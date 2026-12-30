@@ -32,9 +32,13 @@
  * running upload twice produces duplicates (user is warned in the dialog).
  */
 
-import { dbGetFoods, dbGetMeals, dbGetAllDiary, getDb, dbInstallId, createKeyOf } from './db-native.js';
+import { dbGetFoods, dbGetMeals, dbGetAllDiary, getDb, dbInstallId, dbOwnInstallIds, createKeyOf } from './db-native.js';
+import { relinkItems, relinkIngredients } from './item-source.js';
 import { DB } from './db.js';
 import { isNative, getServerUrl, getAuthToken } from './platform.js';
+import { serverMediaSource } from './server-media.js';
+import { foodCategoryFields } from './categories.js';
+import { pictureToSend } from './phone-pictures.js';
 
 /**
  * Count local rows that would be uploaded. Returns
@@ -88,8 +92,11 @@ export async function uploadLocalToServer({ serverUrl, authToken, onProgress } =
     errors: [],
     total: 0,
     totalSuccess: 0,
-    // Local row ids per table that went up whole.
-    uploaded: { foods: [], meals: [], diary: [], activity_log: [], fasts: [], wellness_data: [], workouts: [] },
+    // Local row ids per table that went up whole, and the server's id for
+    // each food, meal and recipe ([[id here, server id]]), so diary items
+    // kept on the phone follow them (db-native.js dbKeepForNewServer).
+    uploaded: { foods: [], meals: [], diary: [], activity_log: [], fasts: [], wellness_data: [], workouts: [],
+      serverIds: { foods: [], meals: [] } },
   };
   const headers = {
     'Content-Type': 'application/json',
@@ -120,9 +127,33 @@ export async function uploadLocalToServer({ serverUrl, authToken, onProgress } =
     summary.errors.push({ stage: 'settings', name: '(load)', message: e.message });
   }
 
+  // ── Profile photo ───────────────────────────────────────────────────────────
+  // Kept on this phone in Use Locally. An account that has one keeps its own.
+  try {
+    const photo = await pictureToSend(serverMediaSource(DB.getSetting('localUserAvatar', '') || ''));
+    if (photo) {
+      const me = await _request('GET', `${serverUrl}/api/auth/me`, headers);
+      if (me?.user?.id != null && !me.user.avatar_url) {
+        // With what the account has: servers before 1.5 clear a field left out.
+        const { full_name, nickname, birthday, gender, email } = me.user;
+        await _put(`${serverUrl}/api/auth/profile`, headers, { full_name, nickname, birthday, gender, email, avatar_url: photo });
+      }
+    }
+  } catch (e) {
+    summary.errors.push({ stage: 'settings', name: 'profile photo', message: e.message });
+  }
+
   // Local id -> the server's id for what went up, so diary items logged
-  // from them point at the server's rows.
+  // from them, and meals' and recipes' ingredients, point at the server's
+  // rows (#277).
   const foodIds = new Map(), mealIds = new Map();
+  const linkOpts = {
+    rows: Object.fromEntries(await Promise.all(['foods', 'meals'].map(async t => [t, await _liveRows(t).catch(() => [])]))),
+    newIds: { foods: foodIds, meals: mealIds },
+    install,
+    mine: await dbOwnInstallIds().catch(() => new Set([install])),
+  };
+  const linkIngredients = items => (Array.isArray(items) ? relinkIngredients(items, linkOpts).items : items);
 
   // ── Foods ───────────────────────────────────────────────────────────────────
   const localFoods = await dbGetFoods().catch(() => []);
@@ -133,8 +164,8 @@ export async function uploadLocalToServer({ serverUrl, authToken, onProgress } =
       const { id, user_id, sync_status, server_id, created_at, updated_at, deleted_at, imgUrl, categories, ...rest } = food;
       const made = await _post(`${serverUrl}/api/foods`, headers, {
         ...rest,
-        img_url: imgUrl || null,
-        category: categories?.[0] || null,
+        img_url: await pictureToSend(serverMediaSource(imgUrl)) || null,
+        ...foodCategoryFields({ categories }),
         client_key: key('foods', food),
       });
       if (made?.id != null) foodIds.set(id, made.id);
@@ -151,6 +182,7 @@ export async function uploadLocalToServer({ serverUrl, authToken, onProgress } =
     ...await dbGetMeals(false).catch(() => []),
     ...await dbGetMeals(true).catch(() => []),
   ];
+  const sent = [];
   for (let i = 0; i < localMeals.length; i++) {
     onProgress?.('meals', i, localMeals.length);
     const meal = localMeals[i];
@@ -159,10 +191,11 @@ export async function uploadLocalToServer({ serverUrl, authToken, onProgress } =
       const { id, user_id, sync_status, server_id, created_at, updated_at, deleted_at, imgUrl, ...rest } = meal;
       const made = await _post(`${serverUrl}/api/meals`, headers, {
         ...rest,
-        img_url: imgUrl || null,
+        items: linkIngredients(rest.items),
+        img_url: await pictureToSend(serverMediaSource(imgUrl)) || null,
         client_key: key('meals', meal),
       });
-      if (made?.id != null) mealIds.set(id, made.id);
+      if (made?.id != null) { mealIds.set(id, made.id); sent.push({ meal, made }); }
       summary.uploaded.meals.push(id);
       if (isRecipe) summary.success.recipes++;
       else          summary.success.meals++;
@@ -175,16 +208,27 @@ export async function uploadLocalToServer({ serverUrl, authToken, onProgress } =
     }
   }
 
+  // A meal or recipe with a recipe among its ingredients may have gone up
+  // before that recipe did, or (sent again) holds what the first upload
+  // gave it: what the server has is put right now that every new id is
+  // known.
+  for (const { meal, made } of sent) {
+    const items = linkIngredients(meal.items);
+    if (!Array.isArray(items) || JSON.stringify(items) === JSON.stringify(made.items ?? null)) continue;
+    try { await _put(`${serverUrl}/api/meals/${made.id}`, headers, { items }); }
+    catch (e) { summary.errors.push({ stage: meal.is_recipe ? 'recipes' : 'meals', name: meal.name || `meal #${meal.id}`, message: e.message }); }
+  }
+
   // ── Diary (one PUT per date: items + body_stats + water + notes, then
   // the day's and each meal's completion marks) ──────────────────────────
-  const linkItems = items => (Array.isArray(items) ? items : []).map(it => {
-    if (!it || typeof it !== 'object' || typeof it.food_server_id === 'number' || typeof it.id !== 'number') return it;
-    const sid = (it.is_recipe ? mealIds : foodIds).get(it.id);
-    if (sid == null) return it;
-    const { food_device: _d, ...rest } = it;
-    const out = { ...rest, food_server_id: sid };
-    return Array.isArray(out._splitItems) ? { ...out, _splitItems: linkItems(out._splitItems) } : out;
-  });
+  // #277: each item names its food, meal or recipe by the server id it
+  // has here. Every one of them goes up as a new row, so whatever server
+  // id it had (another server's, or another account's) means nothing
+  // there: an item follows its row to the id it got just now, or, for a
+  // row that didn't go up, to its id here, linked once the sync sends it
+  // (item-source.js relinkItems). Items of anything else stay as they are.
+  summary.uploaded.serverIds = { foods: [...foodIds], meals: [...mealIds] };
+  const linkItems = items => (Array.isArray(items) ? relinkItems(items, linkOpts).items : []);
   const localDiary = (await dbGetAllDiary().catch(() => [])).filter(d => !d.deleted_at);
   for (let i = 0; i < localDiary.length; i++) {
     onProgress?.('diary', i, localDiary.length);
@@ -197,6 +241,9 @@ export async function uploadLocalToServer({ serverUrl, authToken, onProgress } =
         water:      entry.water      || [],
         // An empty note here leaves the server's day as it is.
         ...(entry.notes ? { notes: entry.notes } : {}),
+        // History, not something logged now: the server sends none of the
+        // day's webhooks (server/lib/webhooks.js isHistoryUpload).
+        history_upload: true,
       });
       if (entry.completed_at) await _put(`${day}/completion`, headers, { completed: true });
       for (const slot of _slots(entry.completed_meals)) await _put(`${day}/meal-completion`, headers, { slot, completed: true });
@@ -263,6 +310,13 @@ export async function uploadLocalToServer({ serverUrl, authToken, onProgress } =
   return summary;
 }
 
+// Every food or meal here (shared ones too): all of them go up as new
+// rows, by the upload or by the sync after it.
+async function _liveRows(table) {
+  const db = await getDb();
+  return (await db.query(`SELECT id, server_id, name FROM ${table} WHERE user_id = 1 AND deleted_at IS NULL`, [])).values || [];
+}
+
 async function _countOther() {
   const db = await getDb();
   let n = 0;
@@ -296,7 +350,7 @@ async function _request(method, url, headers, body) {
   const res = await fetch(url, {
     method,
     headers,
-    body: JSON.stringify(body || {}),
+    ...(method === 'GET' ? {} : { body: JSON.stringify(body || {}) }),
   });
   if (!res.ok) {
     let msg = `${method} ${url} → ${res.status}`;

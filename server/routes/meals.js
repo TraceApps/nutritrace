@@ -1,15 +1,17 @@
 import { Router } from 'express';
+import { goneBody } from '../lib/rest-merge.js';
+import { createMeal, updateMeal, deleteMeal } from '../lib/meal-save.js';
 import { linkBase } from '../lib/public-url.js';
 import db from '../db.js';
 import { wrap } from '../logger.js';
 import { requireAuth, userMgmtActive } from '../middleware/auth.js';
 import { sharingEnabled, canRead as _canRead } from '../lib/sharing.js';
-import { resolveNewItemVisibility } from '../lib/default-visibility.js';
 import { localizeImage, isExternalUrl } from '../lib/image-localizer.js';
 import { sendMealShared, isEmailConfigured } from '../email.js';
 import { logger } from '../logger.js';
 import { ownerOrOptIn } from '../lib/outbound-policy.js';
-import { cleanCreateKey, findByCreateKey, setCreateKey } from '../lib/create-keys.js';
+import { cleanCreateKey, findByCreateKey } from '../lib/create-keys.js';
+import { categoriesOut } from '../lib/categories.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -60,20 +62,14 @@ router.get('/:id', wrap((req, res) => {
 
 // ── POST / ────────────────────────────────────────────────────────────────
 router.post('/', wrap(async (req, res) => {
-  const { name, nutrition, items, img_url, notes, is_recipe, portion, unit, servings, visibility, source_id,
-          source_app, source_external_id, source_url, import_warnings } = req.body;
+  const { name, img_url, source_app } = req.body;
   if (!name) return res.status(400).json({ error: 'Name required' });
   const u = uid(req);
-  // Sent again (a retry, or the answer was lost): the meal made the first time.
-  const createKey = cleanCreateKey(req.body.client_key);
-  const made = findByCreateKey('meals', u, createKey);
+  // Sent again (a retry, or the answer was lost): the meal made the first
+  // time, before fetching any image.
+  const made = findByCreateKey('meals', u, cleanCreateKey(req.body.client_key));
   if (made) return res.status(200).json(parse(made));
-  // #183: honor the caller's defaultShareVisibility when the client
-  // omits an explicit value. Same rule applies to recipes (is_recipe=1).
-  const vis = visibility || resolveNewItemVisibility(u);
   const cleanSourceApp = source_app ? String(source_app).slice(0, 40) : null;
-  const cleanSourceExtId = source_external_id ? String(source_external_id).slice(0, 128) : null;
-  const cleanSourceUrl = source_url ? String(source_url).slice(0, 2048) : null;
   // For federation imports, trust the user's own saved integration base
   // URL for image fetches so a LAN CT/Mealie origin does not get blocked
   // by the SSRF guard (and the "From CookTrace" recipe silently ends up
@@ -97,41 +93,9 @@ router.post('/', wrap(async (req, res) => {
     ? (img_url.startsWith('http') || img_url.startsWith('data:'))
     : isExternalUrl(img_url));
   const localImg = _shouldLocalizeImg ? await localizeImage(img_url, { trustedOrigins: _trustedImgOrigins, allowPrivate: ownerOrOptIn(req, 'ALLOW_PRIVATE_IMAGE_URLS') }) : (img_url || null);
-  const warningsCol = Array.isArray(import_warnings) && import_warnings.length
-    ? JSON.stringify(import_warnings.map(w => String(w || '').slice(0, 400)).filter(Boolean).slice(0, 20))
-    : null;
-
-  // Upsert on re-import: a save with the same (user, source_app, source_external_id)
-  // as an existing row updates that row in place. This is how the CookTrace pull
-  // flow keeps a re-imported recipe on the same NT meal id rather than tripping
-  // the partial unique index on meals(user_id, source_app, source_external_id).
-  if (cleanSourceApp && cleanSourceExtId) {
-    const existing = u == null
-      ? db.prepare(`SELECT id FROM meals WHERE user_id IS NULL AND source_app = ? AND source_external_id = ? AND deleted_at IS NULL`).get(cleanSourceApp, cleanSourceExtId)
-      : db.prepare(`SELECT id FROM meals WHERE user_id = ? AND source_app = ? AND source_external_id = ? AND deleted_at IS NULL`).get(u, cleanSourceApp, cleanSourceExtId);
-    if (existing) {
-      db.prepare(
-        `UPDATE meals SET name=?, nutrition=?, items=?, img_url=?, notes=?, is_recipe=?, portion=?, unit=?, servings=?, visibility=?,
-                          source_url=?, import_warnings=?, updated_at=datetime('now') WHERE id=?`
-      ).run(name, JSON.stringify(nutrition || {}), JSON.stringify(items || []),
-        localImg, notes || null, is_recipe ? 1 : 0, portion ?? 100, unit || 'g',
-        servings != null ? Math.max(1, parseInt(servings) || 1) : null,
-        vis, cleanSourceUrl, warningsCol, existing.id);
-      return res.status(200).json(parse(db.prepare('SELECT * FROM meals WHERE id = ?').get(existing.id)));
-    }
-  }
-
-  const result = db.prepare(
-    `INSERT INTO meals (user_id, name, nutrition, items, img_url, notes, is_recipe, portion, unit, servings, visibility, source_id,
-                        source_app, source_external_id, source_url, import_warnings, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
-  ).run(u, name, JSON.stringify(nutrition || {}), JSON.stringify(items || []),
-    localImg, notes || null, is_recipe ? 1 : 0, portion ?? 100, unit || 'g',
-    servings != null ? Math.max(1, parseInt(servings) || 1) : null,
-    vis, source_id || null,
-    cleanSourceApp, cleanSourceExtId, cleanSourceUrl, warningsCol);
-  setCreateKey('meals', result.lastInsertRowid, createKey);
-  res.status(201).json(parse(db.prepare('SELECT * FROM meals WHERE id = ?').get(result.lastInsertRowid)));
+  // The save itself is shared with MCP's create_meal (lib/meal-save.js).
+  const { status, row } = createMeal(u, req.body, localImg);
+  res.status(status).json(parse(row));
 }));
 
 // ── PUT /:id ──────────────────────────────────────────────────────────────
@@ -140,13 +104,7 @@ router.put('/:id', wrap(async (req, res) => {
   const existing = db.prepare('SELECT * FROM meals WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Not found' });
   if (u != null && existing.user_id !== u) return res.status(403).json({ error: 'Forbidden' });
-  const { name, nutrition, items, img_url, notes, is_recipe, portion, unit, servings, visibility, favorite } = req.body;
-  const fav = favorite != null ? (favorite ? 1 : 0) : existing.favorite;
-  // Body explicitly set servings → take it (null clears, number clamps to >=1).
-  // Body omitted servings entirely → preserve the existing row value (null stays null).
-  const srv = 'servings' in req.body
-    ? (servings != null ? Math.max(1, parseInt(servings) || 1) : null)
-    : existing.servings;
+  const { img_url } = req.body;
   // Same idiom for img_url: undefined → keep existing, null/'' → clear.
   // The old inline `img_url ?? existing.img_url` treated null as nullish and
   // preserved the existing image, so the MealEditor X-remove-photo button
@@ -156,14 +114,10 @@ router.put('/:id', wrap(async (req, res) => {
   const img = 'img_url' in req.body
     ? ((img_url && isExternalUrl(img_url)) ? await localizeImage(img_url, { allowPrivate: ownerOrOptIn(req, 'ALLOW_PRIVATE_IMAGE_URLS') }) : (img_url || null))
     : existing.img_url;
-  db.prepare(
-    `UPDATE meals SET name=?, nutrition=?, items=?, img_url=?, notes=?, is_recipe=?, portion=?, unit=?, servings=?, visibility=?, favorite=?, updated_at=datetime('now') WHERE id=?`
-  ).run(name ?? existing.name, JSON.stringify(nutrition ?? JSON.parse(existing.nutrition || '{}')),
-    JSON.stringify(items ?? JSON.parse(existing.items || '[]')), img,
-    notes ?? existing.notes, is_recipe != null ? (is_recipe ? 1 : 0) : existing.is_recipe,
-    portion ?? existing.portion, unit ?? existing.unit, srv,
-    visibility ?? existing.visibility, fav, req.params.id);
-  res.json(parse(db.prepare('SELECT * FROM meals WHERE id = ?').get(req.params.id)));
+  // The save itself is shared with MCP's update_meal (lib/meal-save.js).
+  const row = updateMeal(existing, req.body, img);
+  if (!row) return res.status(410).json(goneBody);
+  res.json(parse(row));
 }));
 
 // ── POST /:id/used — bump usage_count + last_used_at on a saved meal ─────
@@ -171,7 +125,9 @@ router.post('/:id/used', wrap((req, res) => {
   const u = uid(req);
   const meal = db.prepare('SELECT * FROM meals WHERE id = ?').get(req.params.id);
   if (!meal) return res.status(404).json({ error: 'Not found' });
-  if (u != null && meal.user_id !== u && meal.visibility === 'private') return res.status(403).json({ error: 'Forbidden' });
+  // The same rule as reading it (GET /:id): 'specific' meals only for the
+  // people they're shared with (an access audit, after cooktrace#110).
+  if (u != null && !canRead(meal, u)) return res.status(403).json({ error: 'Forbidden' });
   const date = (req.body?.date && /^\d{4}-\d{2}-\d{2}$/.test(req.body.date))
     ? req.body.date
     : new Date().toISOString().slice(0, 10);
@@ -186,7 +142,7 @@ router.delete('/:id', wrap((req, res) => {
   const existing = db.prepare('SELECT * FROM meals WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Not found' });
   if (u != null && existing.user_id !== u) return res.status(403).json({ error: 'Forbidden' });
-  db.prepare(`UPDATE meals SET deleted_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`).run(req.params.id);
+  deleteMeal(existing.id);
   res.json({ ok: true });
 }));
 
@@ -258,17 +214,20 @@ router.post('/:id/copy', wrap((req, res) => {
   if (!meal) return res.status(404).json({ error: 'Not found' });
   if (u != null && meal.user_id === u) return res.status(400).json({ error: 'Already yours' });
   if (u != null && !canRead(meal, u)) return res.status(403).json({ error: 'Forbidden' });
-
-  // Already copied?
+  // Already copied? A copy deleted since isn't one: this makes a new one.
   if (u != null) {
-    const existing = db.prepare('SELECT id FROM meals WHERE user_id = ? AND source_id = ?').get(u, meal.id);
+    const existing = db.prepare('SELECT id FROM meals WHERE user_id = ? AND source_id = ? AND deleted_at IS NULL').get(u, meal.id);
     if (existing) return res.json(parse(db.prepare('SELECT * FROM meals WHERE id = ?').get(existing.id)));
   }
+  // Deleted by its owner: nothing left to copy (said after who may read it,
+  // so a deleted private one doesn't tell anyone else it was there, and after
+  // the copy already made, so asking again after a lost answer finds it).
+  if (meal.deleted_at) return res.status(404).json({ error: 'Not found' });
 
   const result = db.prepare(
-    `INSERT INTO meals (user_id, name, nutrition, items, img_url, notes, is_recipe, portion, unit, visibility, source_id, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'private', ?, datetime('now'))`
-  ).run(u, meal.name, meal.nutrition, meal.items, meal.img_url, meal.notes,
+    `INSERT INTO meals (user_id, name, nutrition, items, img_url, notes, categories, is_recipe, portion, unit, visibility, source_id, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'private', ?, datetime('now'))`
+  ).run(u, meal.name, meal.nutrition, meal.items, meal.img_url, meal.notes, meal.categories,
     meal.is_recipe, meal.portion, meal.unit, meal.id);
   res.status(201).json(parse(db.prepare('SELECT * FROM meals WHERE id = ?').get(result.lastInsertRowid)));
 }));
@@ -284,8 +243,11 @@ function parse(row) {
   }
   return {
     ...row,
+    // When each field changed (sync's bookkeeping) stays on the server.
+    field_times: undefined,
     nutrition: JSON.parse(row.nutrition || '{}'),
     items: JSON.parse(row.items || '[]'),
+    categories: categoriesOut(row),
     is_recipe: row.is_recipe === 1,
     import_warnings: Array.isArray(warnings) ? warnings : undefined,
     _specific_users: row._specific_users || undefined,

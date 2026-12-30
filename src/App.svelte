@@ -5,12 +5,14 @@
   import { initFold } from './lib/fold.js';
   import { isPullSyncExempt } from './lib/pull-sync.js';
   import { handleBack } from './lib/back-stack.js';
-  import Router, { location } from 'svelte-spa-router';
+  import Router, { location, replace } from 'svelte-spa-router';
+  import { HOME_TAB, isHomeTab, trackTabDepth } from './lib/tab-nav.js';
 
   import BottomNav from './components/layout/BottomNav.svelte';
   import Sidebar   from './components/layout/Sidebar.svelte';
   import Toast     from './components/ui/Toast.svelte';
   import ConfirmDialogMount from './components/ui/ConfirmDialogMount.svelte';
+  import PlainHttpSheetMount from './components/ui/PlainHttpSheetMount.svelte';
   import { DB, localDateStr } from './lib/db.js';
   import { currentDate, loadEntry } from './stores/diary.js';
   import { reloadSettingStores } from './stores/settings.js';
@@ -19,6 +21,7 @@
   import { currentUser, userMgmtActive, setupRequired, loadAuthState, handleOidcCallback } from './stores/auth.js';
   import { needsNativeSetup, isNative, getNativeMode, getServerUrl, apiUrl, getAuthToken } from './lib/platform.js';
   import { describeConnectionIssue } from './lib/connection-message.js';
+  import { envLocksRetryDelay, envLocksShouldRetry, readCachedEnvLocks, writeCachedEnvLocks } from './lib/env-locks-retry.js';
   import { writable, get as getStore } from 'svelte/store';
   import { accountGate, ensureLocalAccount, accountReadyFor } from './lib/local-account.js';
 
@@ -198,6 +201,9 @@
 
   // Show native setup wizard before anything else on first Android launch
   let showNativeSetup = needsNativeSetup();
+  // The first screen has been chosen (onMount): a Settings SSO link can go
+  // straight to Server Connection from then on.
+  let _setupRouted = false;
 
   import Diary      from './routes/Diary.svelte';
   import Foods      from './routes/Foods.svelte';
@@ -205,6 +211,8 @@
   import MealEditor from './routes/MealEditor.svelte';
   import Statistics from './routes/Statistics.svelte';
   import Goals      from './routes/Goals.svelte';
+  import Coach      from './routes/Coach.svelte';
+  import Clients    from './routes/Clients.svelte';
   import Settings   from './routes/Settings.svelte';
   import Wizard     from './routes/Wizard.svelte';
   import Login          from './routes/Login.svelte';
@@ -226,6 +234,9 @@
     '/statistics':      Statistics,
     '/wellness':        Wellness,
     '/goals':           Goals,
+    '/goals/coach':     Coach,
+    '/goals/clients':   Clients,
+    '/goals/clients/:id': Clients,
     '/settings':          Settings,
     '/settings/:section': Settings,
     '/wizard':          Wizard,
@@ -236,8 +247,16 @@
     '*':                  Diary,
   };
 
+  // The pages someone opens signed out, from an email or a link (Forgot
+  // Password, Reset Password, Accept Invite): they skip the sign-in screen,
+  // and like it they show no app menus (nutritrace#368).
+  const AUTH_BYPASS = ['/forgot-password', '/reset-password', '/accept-invite'];
   const NAV_HIDDEN = ['/wizard', '/foods/edit', '/meal-editor', '/profile'];
-  $: showNav       = !NAV_HIDDEN.some(p => $location.startsWith(p));
+  $: showNav       = !NAV_HIDDEN.some(p => $location.startsWith(p)) && !AUTH_BYPASS.includes($location);
+  // Toasts sit above whatever the dock holds, so one never covers the Diary's
+  // calories (#235).
+  let _dockHeight = 0;
+  $: document.documentElement.style.setProperty('--dock-h', `${_dockHeight}px`);
   $: _bottomNavVisible = showNav && ($navStyle === 'bottom' || $navStyle === 'both');
   const EDITOR_ROUTES = ['/foods/edit', '/meal-editor', '/profile', '/wizard'];
   $: _isEditorRoute = EDITOR_ROUTES.some(r => $location.startsWith(r));
@@ -348,6 +367,10 @@
   }
 
   onMount(async () => {
+    trackTabDepth();
+    // Everyone's defaults (language, units, formats) from the server, signed
+    // in or not: a setting nobody chose follows them (nutritrace#326).
+    import('./stores/settings.js').then(({ loadInstanceDefaults }) => loadInstanceDefaults()).catch(() => {});
     initFold();
     // Update checks: a device that was already using the app keeps checking,
     // a fresh one stays quiet until setup asks. Runs first so nothing above
@@ -442,6 +465,10 @@
           if (sidebarOpen && !sidebarPinned) { sidebarOpen = false; return; }
           if (canGoBack) {
             window.history.back();
+          } else if (!isHomeTab(getStore(location))) {
+            // Tabs don't add to the history (lib/tab-nav.js): from another
+            // tab, back goes to the Diary, and from there it leaves (cooktrace#99).
+            replace(HOME_TAB);
           } else {
             const now = Date.now();
             if (now - lastBack < 2000) {
@@ -449,64 +476,88 @@
             } else {
               lastBack = now;
               import('./stores/toast.js').then(({ showSuccess }) => {
-                showSuccess('Tap again to exit');
+                showSuccess(getStore(_)('common.tap_exit'));
               });
             }
           }
         });
+        // The app icon's shortcuts (#278): one that starts the app arrives as
+        // the launch URL, and appUrlOpen below fires for it too
+        // (lib/app-shortcut.js lets only the first through).
+        App.getLaunchUrl?.().then(async (r) => {
+          if (!/^nutritrace:\/\/new\//i.test(String(r?.url || ''))) return;
+          const [{ parseAppLink }, sc] = await Promise.all([import('./lib/app-link.js'), import('./lib/app-shortcut.js')]);
+          if (!sc.firstLaunchRead()) return; // not again after a reload
+          const route = sc.shortcutRoute(sc.shortcutFromAppLink(parseAppLink(r.url)));
+          if (route) (await import('svelte-spa-router'))[sc.shortcutNav(window.location.hash)](route);
+        }).catch(() => {});
         // Listen for OAuth deep link callbacks (nutritrace://callback?fitbit=connected)
         App.addListener('appUrlOpen', async ({ url }) => {
           console.log('[app] deep link received:', url);
-          try {
+          // A shortcut never comes from a sign-in browser: leave one open.
+          if (!/^nutritrace:\/\/new\//i.test(String(url))) try {
             const { closeBrowser } = await import('./lib/oauth-native.js');
             await closeBrowser();
           } catch {}
           // Parse the deep link URL: nutritrace://callback?fitbit=connected
           // OR for OIDC flow: nutritrace://oidc-callback?token=… / ?error=… / ?linked=1
           try {
-            const u = new URL(url);
-            const params = u.searchParams;
-            const host = (u.hostname || u.host || '').toLowerCase();
+            // Read by hand (lib/app-link.js): older WebViews leave new URL()'s
+            // host empty for this scheme, so SSO never finished there.
+            const { parseAppLink } = await import('./lib/app-link.js');
+            const link = parseAppLink(url);
+            if (!link) throw new Error('not an app link');
+            const params = link.params;
+            const host = link.host;
+            if (host === 'new') {
+              // A shortcut (res/xml/shortcuts.xml): the Diary opens what it asks for.
+              const sc = await import('./lib/app-shortcut.js');
+              const route = sc.shortcutRoute(sc.shortcutFromAppLink(link));
+              if (route) (await import('svelte-spa-router'))[sc.shortcutNav(window.location.hash)](route);
+              return;
+            }
             if (host === 'oidc-callback') {
               const errMsg = params.get('error');
               const linked = params.get('linked');
-              let token = params.get('token');
-              let idTokenHint = params.get('id_token_hint');
-              let providerId  = params.get('provider_id');
-              const code = params.get('code');
-              if (code && !errMsg) {
-                try {
-                  const { redeemHandoff } = await import('./lib/oidc-app-handoff.js');
-                  const data = await redeemHandoff(code);
-                  token = data.token;
-                  idTokenHint = data.id_token_hint || null;
-                  providerId = data.provider_id != null ? String(data.provider_id) : null;
-                } catch (e) {
-                  import('./stores/toast.js').then(({ showError }) => showError(e?.message || 'Sign-in failed'));
-                  return;
-                }
-              }
-              if (errMsg) {
+              // Signed in from Settings > Server Connection, with the phone
+              // still in local mode: the token goes back to that screen, which
+              // moves the phone's data over as a password sign-in does (#36).
+              // That sign-in takes only the single-use code it asked for, never
+              // a bare token another app could hand over, and never ends in the
+              // app's own sign-in below (lib/server-signin.js).
+              const { routeSsoCallback, ssoConnectResult, keepSsoLogoutHint } = await import('./lib/server-signin.js');
+              const { redeemHandoff, challengeSent } = await import('./lib/oidc-app-handoff.js');
+              const routed = await routeSsoCallback({
+                code: params.get('code'), token: params.get('token'), error: errMsg,
+                idTokenHint: params.get('id_token_hint'), providerId: params.get('provider_id'),
+              }, { nativeMode: getNativeMode(), challengeSent: challengeSent(), redeem: redeemHandoff });
+              const token = routed.token;
+              if (routed.to === 'settings') {
+                ssoConnectResult.set({ url: routed.url, token, idTokenHint: routed.idTokenHint, providerId: routed.providerId });
+                // Once the first screen is chosen (a cold start from this link
+                // goes there itself, after the setup check in onMount).
+                if (_setupRouted) (await import('svelte-spa-router')).push('/settings/serverConnection');
+              } else if (routed.to === 'refused') {
+                import('./stores/toast.js').then(({ showError }) => showError(getStore(_)('server_signin.token_refused')));
+              } else if (routed.to === 'failed') {
+                import('./stores/toast.js').then(({ showError }) => showError(routed.message));
+              } else if (errMsg) {
                 import('./stores/toast.js').then(({ showError }) => showError(decodeURIComponent(errMsg)));
               } else if (linked) {
                 import('./stores/toast.js').then(({ showSuccess }) => showSuccess('Linked'));
                 await loadAuthState();
-              } else if (token) {
-                const { setAuthToken } = await import('./lib/platform.js');
-                setAuthToken(token);
-                // Stash the OIDC session hint so logout() can ask the IdP to
+              } else if (routed.to === 'app') {
+                // Keep the OIDC session hint so logout() can ask the IdP to
                 // end the session via RP-initiated logout. The PWA stores
                 // this in an httpOnly cookie at the same point, but native
                 // can't reach that jar so we keep the equivalent in
-                // localStorage here.
-                if (idTokenHint && providerId) {
-                  try {
-                    localStorage.setItem('nt:oidc_logout_hint', JSON.stringify({
-                      providerId,
-                      idTokenHint,
-                    }));
-                  } catch {}
-                }
+                // localStorage here (none: an old hint is dropped).
+                keepSsoLogoutHint({ providerId: routed.providerId, idTokenHint: routed.idTokenHint });
+                const { setAuthToken } = await import('./lib/platform.js');
+                // A shortcut waiting under the sign-in screen (#278) opens next.
+                const { isShortcutHash } = await import('./lib/app-shortcut.js');
+                const shortcutWaiting = isShortcutHash(window.location.hash);
+                setAuthToken(token);
                 import('./stores/toast.js').then(({ showSuccess }) => showSuccess('Signed in'));
                 await loadAuthState();
                 // Re-evaluate the NativeSetup gate. Without this the user
@@ -518,7 +569,13 @@
                 // opening the OIDC browser, so this correctly flips to
                 // false and reveals the router. #110.
                 showNativeSetup = needsNativeSetup();
-                window.location.hash = '#/';
+                if (!shortcutWaiting) window.location.hash = '#/';
+                // A plain-HTTP server confirmed on the setup screen isn't in the
+                // image policy set at start (#194); only a reload adds it.
+                const { imagePolicyStale } = await import('./lib/plain-http.js');
+                if (imagePolicyStale(document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content)) {
+                  window.location.reload();
+                }
               }
             } else if (
               params.get('fitbit')        === 'connected' ||
@@ -556,8 +613,38 @@
     // account still signed in from last time; moved before anyone else
     // can sign in (lib/editor-draft.js).
     try { (await import('./lib/editor-draft.js')).migrateUnscopedDrafts(); } catch {}
+    // A saved server on plain http:// that this build hasn't been told to use
+    // (#194): connected from a build that allowed plain HTTP. Asked here,
+    // before anything goes to the server; until it's confirmed nothing does
+    // (lib/plain-http.js), the app works from what's on the phone, and the
+    // next launch asks again. One that isn't on your own network is refused.
+    if (isNative && getServerUrl()) {
+      const saved = getServerUrl();
+      const { serverAddressCheck, confirmPlainHttp } = await import('./lib/plain-http.js');
+      const plain = serverAddressCheck(saved);
+      if (plain === 'ask' || plain === 'refuse') {
+        authLoaded = false;
+        const { askPlainHttp } = await import('./stores/plainHttp.js');
+        if (await askPlainHttp(saved, { kind: plain, stored: true })) {
+          confirmPlainHttp(saved);
+          window.location.reload();
+          return;
+        }
+      }
+    }
     // Load auth state first (sets $currentUser and $userMgmtActive)
     try { await loadAuthState(); } finally { authLoaded = true; }
+
+    // Days saved without a unit get the ones this device shows them in.
+    // The Android app with no server: its own data, so always. A browser on
+    // a server with no accounts: only units chosen here (each device has
+    // its own). Signed in, loadServerSettings does it once the account's
+    // are in; the Android app on a server leaves it to that too.
+    if (isNative && getNativeMode() === 'local') {
+      import('./lib/body-stats-tagging.js').then(m => m.tagBodyStatUnits()).catch(() => {});
+    } else if (!isNative && !$userMgmtActive && !$setupRequired) {
+      import('./lib/body-stats-tagging.js').then(m => m.tagBodyStatUnits({ chosenOnly: true })).catch(() => {});
+    }
 
     // Mirror serverUrl + authToken from localStorage into the native SQLite
     // sync_meta table so the Kotlin HealthConnectSyncWorker (background HC
@@ -578,7 +665,13 @@
     // FAB knows about env-set AI_ENABLED without waiting for Settings to
     // load. Mirrors NutriTrace #36. Signed out it would only be refused;
     // signing in loads it (see _wasNeedsLogin below).
-    if (!($userMgmtActive && !$currentUser)) loadEnvLocks();
+    // The last answer first, so Trace shows with no connection. Not signed
+    // out: the button would show on the sign-in page.
+    if (!($userMgmtActive && !$currentUser)) {
+      const cachedLocks = readCachedEnvLocks(localStorage, _envLocksServer());
+      if (cachedLocks) (await import('./stores/settings.js')).envLocks.update(v => ({ ...v, ...cachedLocks }));
+      loadEnvLocks();
+    }
 
     // Show wizard on first launch:
     // - Native server mode: NEVER show wizard (server is already configured)
@@ -599,6 +692,13 @@
     } else if (_isNativeLocal && !DB.getSetting('setupComplete', false)) {
       // Native local: show wizard for goals/units/profile setup
       window.location.hash = '#/wizard';
+    }
+    _setupRouted = true;
+    // Opened by a Settings SSO sign-in's link (the appUrlOpen listener):
+    // Server Connection finishes it, whatever first screen was chosen meanwhile.
+    if (isNative) {
+      const { ssoConnectResult } = await import('./lib/server-signin.js');
+      if (getStore(ssoConnectResult)) (await import('svelte-spa-router')).push('/settings/serverConnection');
     }
 
     // Issues #69 + #70 — one-shot migration for the showUnitMetadata
@@ -649,6 +749,20 @@
       });
     }
 
+    // Health Connect: run the native reader once whenever the app comes to
+    // the front, with or without a server (#294). It reads what the plugin
+    // can't (workouts, floors, water), and without background access it
+    // can only read while the app is open. Skipped when it read in the last
+    // five minutes or is running.
+    if (isNative) {
+      const runHcReader = () => {
+        if (!DB.getSetting('healthConnectEnabled', false)) return;
+        import('./lib/health-connect.js').then(m => m.runWorkerNow({ minAgeMs: 5 * 60 * 1000 })).catch(() => {});
+      };
+      runHcReader();
+      import('@capacitor/app').then(({ App }) => App.addListener('resume', runHcReader)).catch(() => {});
+    }
+
     // Request notification permission + re-schedule reminders on app open
     if (isNative) {
       import('./lib/notifications.js').then(async ({ requestPermission, scheduleWaterReminders, scheduleMealReminders, scheduleWeighInReminder }) => {
@@ -685,11 +799,12 @@
 
     // PWA: reload settings periodically + on tab focus (picks up changes from phone/other devices)
     if (!isNative && $userMgmtActive && $currentUser) {
-      const _refreshSettings = () => import('./stores/settings.js').then(({ loadServerSettings }) => loadServerSettings());
+      const _refreshSettings = () => import('./stores/settings.js').then(({ loadServerSettings, loadInstanceDefaults }) => { loadInstanceDefaults(); return loadServerSettings(); });
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') _refreshSettings();
       });
-      setInterval(_refreshSettings, 30000); // every 30 seconds
+      // Every 30 seconds while the tab is in front; coming back refreshes too.
+      setInterval(() => { if (!document.hidden) _refreshSettings(); }, 30000);
     }
 
     // Day rollover. When the tab or app sits open across midnight, the diary
@@ -763,20 +878,47 @@
    * Sends the Android app's token: cookies alone were refused there, which
    * left Trace looking unconfigured even with AI_* set on the server.
    */
+  // Retried until it succeeds (see lib/env-locks-retry.js), only while the app
+  // is in view: a hidden app sets no timer, and coming back to it or back
+  // online tries again at once.
+  const _envLocksServer = () => (isNative ? getServerUrl() || '' : '');
+  let _envLocksAttempt = 0;
+  let _envLocksTimer = null;
+  let _envLocksLoaded = false;
   async function loadEnvLocks() {
     if (isNative && !getServerUrl()) return;
+    clearTimeout(_envLocksTimer);
+    _envLocksTimer = null;
+    let status = 0;
     try {
       const headers = {};
       const token = isNative ? getAuthToken() : null;
       if (token) headers['Authorization'] = `Bearer ${token}`;
       const res = await fetch(apiUrl('/api/app-config/env-locks'), { credentials: 'include', headers });
-      if (!res.ok) return;
-      const { envLocks } = await import('./stores/settings.js');
-      envLocks.set(await res.json());
-    } catch { /* defaults stay: Trace waits for a key in Settings */ }
+      status = res.status;
+      if (res.ok) {
+        const locks = await res.json();
+        const { envLocks } = await import('./stores/settings.js');
+        envLocks.set(locks);
+        writeCachedEnvLocks(localStorage, locks, _envLocksServer());
+        _envLocksLoaded = true;
+        _envLocksAttempt = 0;
+        return;
+      }
+    } catch { /* no connection: retried below */ }
+    if (!envLocksShouldRetry(status) || document.hidden) return;
+    clearTimeout(_envLocksTimer);
+    _envLocksTimer = setTimeout(loadEnvLocks, envLocksRetryDelay(_envLocksAttempt++));
+  }
+  if (typeof window !== 'undefined') {
+    // Signed out it would only be refused; signing in loads it.
+    const _envLocksWanted = () => !_envLocksLoaded && !($userMgmtActive && !$currentUser);
+    window.addEventListener('online', () => { if (_envLocksWanted()) loadEnvLocks(); });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && _envLocksWanted()) loadEnvLocks();
+    });
   }
 
-  const AUTH_BYPASS = ['/forgot-password', '/reset-password', '/accept-invite'];
   // The web app learns who is signed in from the server. Until it knows,
   // nothing renders: the app used to load first and fire its requests
   // signed out, before the sign-in screen replaced it. Android starts from
@@ -808,7 +950,7 @@
   $: {
     if (_wasNeedsLogin && !needsLogin && $currentUser) {
       _wasNeedsLogin = false;
-      import('./stores/settings.js').then(({ loadServerSettings }) => loadServerSettings()).catch(() => {});
+      import('./stores/settings.js').then(({ loadServerSettings, loadInstanceDefaults }) => { loadInstanceDefaults(); return loadServerSettings(); }).catch(() => {});
       loadEnvLocks();
       import('./stores/diary.js').then(({ diaryLoadError }) => diaryLoadError.set(false)).catch(() => {});
     } else if (needsLogin) {
@@ -958,7 +1100,7 @@
      the two cannot drift apart when a platform moves or resizes fixed
      elements (#208). It renders before <main> so the slot already exists
      when a page mounts and portals into it. -->
-<div class="bottom-dock" class:no-nav={!_bottomNavVisible}>
+<div class="bottom-dock" class:no-nav={!_bottomNavVisible} bind:offsetHeight={_dockHeight}>
   <div id="bottom-dock-slot"></div>
   {#if _bottomNavVisible}<BottomNav />{/if}
 </div>
@@ -992,6 +1134,7 @@
 {#if needsLogin}<Toast />{/if}
 <!-- ConfirmDialog is always-mounted so it works on every screen including login + native setup -->
 <ConfirmDialogMount />
+{#if isNative}<PlainHttpSheetMount />{/if}
 
 <style>
   :global(body) { overflow-x: hidden; }

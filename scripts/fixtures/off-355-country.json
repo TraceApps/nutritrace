@@ -1,0 +1,3319 @@
+{
+ "old_field": {
+  "q": "leite ninho +countries_tags:\"en:brazil\"",
+  "status": 400,
+  "body": {
+   "debug": {
+    "lucene_query": null,
+    "es_query": null,
+    "aggregations": null
+   },
+   "errors": [
+    {
+     "title": "QueryCheckError",
+     "description": "Found errors while checking query: \n - Search field 'countries_tags' not found in index config",
+     "status": 400
+    }
+   ]
+  }
+ },
+ "new_field": {
+  "q": "leite ninho +countries:\"en:brazil\"",
+  "status": 200,
+  "body": {
+   "hits": [
+    {
+     "last_indexed_datetime": "2026-12-03T17:17:32.402749+00:00",
+     "code": "7898215157427",
+     "obsolete": false,
+     "categories": [
+      "en:dairies",
+      "en:milks-liquid-and-powder",
+      "en:milks",
+      "en:lacticínios"
+     ],
+     "brands": [
+      "xx:nestle"
+     ],
+     "emb_codes": [
+      "fsc-c014047"
+     ],
+     "compared_to_category": "en:milks",
+     "lang": "en",
+     "lc": "en",
+     "languages": [
+      "en:english",
+      "en:portuguese",
+      "en:2",
+      "en:multilingual"
+     ],
+     "quantity": "1 L",
+     "product_quantity": 1000.0,
+     "product_quantity_unit": "ml",
+     "countries": [
+      "en:brazil"
+     ],
+     "states": [
+      "en:to-be-completed",
+      "en:nutrition-facts-completed",
+      "en:ingredients-completed",
+      "en:expiration-date-to-be-completed",
+      "en:packaging-code-to-be-completed",
+      "en:characteristics-to-be-completed",
+      "en:origins-to-be-completed",
+      "en:categories-completed",
+      "en:brands-completed",
+      "en:packaging-completed",
+      "en:quantity-completed",
+      "en:product-name-completed",
+      "en:photos-validated",
+      "en:packaging-photo-selected",
+      "en:nutrition-photo-selected",
+      "en:ingredients-photo-selected",
+      "en:front-photo-selected",
+      "en:photos-uploaded"
+     ],
+     "ingredients_tags": [
+      "en:ES",
+      "en:minerais",
+      "en:vitaminas",
+      "en:estabilizantes citrato de sódio",
+      "en:trifosfato de sódio",
+      "en:monofosfato de sódio e difosfato de sódio",
+      "en:ALÉRGICOS",
+      "en:leite semidesnatado com 1.2% de gordura",
+      "en:cálcio",
+      "en:ferro",
+      "en:e zinco",
+      "en:vitamina C",
+      "en:vitamina E",
+      "en:vitamina A",
+      "en:e vitamina D",
+      "en:CONTÉM LEITE",
+      "en:CONTÉM LACTOSE",
+      "en:NÃO CONTÉM GLÚTEN",
+      "en:fosfato tricálcico",
+      "en:pirofosfato férrico",
+      "en:sulfato de zinco",
+      "en:ácido ascórbico",
+      "en:acetato de DL-alfa-tocoferila",
+      "en:acetato de retinila",
+      "en:colecalciferol"
+     ],
+     "ingredients_analysis": [
+      "en:palm-oil-content-unknown",
+      "en:vegan-status-unknown",
+      "en:vegetarian-status-unknown"
+     ],
+     "ingredients_n": 25,
+     "known_ingredients_n": 0,
+     "unknown_ingredients_n": 25,
+     "unique_scans_n": 3,
+     "scans_n": 3,
+     "nutrition_grades": "b",
+     "nutrition_grades_tags": [
+      "b"
+     ],
+     "environmental_score_grade": "d",
+     "environmental_score_score": 38,
+     "environmental_score": [
+      "d"
+     ],
+     "emb_codes_tags": [
+      "fsc-c014047"
+     ],
+     "uploaded_images": [
+      {
+       "uploaded_t": 1729389444,
+       "uploader": "macrofactor",
+       "sizes": {
+        "full": {
+         "h": 1027,
+         "w": 602
+        }
+       }
+      },
+      {
+       "uploaded_t": 1729389441,
+       "uploader": "macrofactor",
+       "sizes": {
+        "full": {
+         "h": 1459,
+         "w": 786
+        }
+       }
+      },
+      {
+       "uploaded_t": 1660089017,
+       "uploader": "kiliweb",
+       "sizes": {
+        "full": {
+         "h": 978,
+         "w": 486
+        }
+       }
+      },
+      {
+       "uploaded_t": 1660089018,
+       "uploader": "kiliweb",
+       "sizes": {
+        "full": {
+         "h": 712,
+         "w": 587
+        }
+       }
+      },
+      {
+       "uploaded_t": 1657826120,
+       "uploader": "smoothie-app",
+       "sizes": {
+        "full": {
+         "h": 2840,
+         "w": 1136
+        }
+       }
+      },
+      {
+       "uploaded_t": 1657827616,
+       "uploader": "kingofrome11",
+       "sizes": {
+        "full": {
+         "h": 584,
+         "w": 1672
+        }
+       }
+      },
+      {
+       "uploaded_t": 1657826301,
+       "uploader": "smoothie-app",
+       "sizes": {
+        "full": {
+         "h": 629,
+         "w": 1243
+        }
+       }
+      },
+      {
+       "uploaded_t": 1657827754,
+       "uploader": "kingofrome11",
+       "sizes": {
+        "full": {
+         "h": 2844,
+         "w": 1820
+        }
+       }
+      },
+      {
+       "uploaded_t": 1742163045,
+       "uploader": "macrofactor",
+       "sizes": {
+        "full": {
+         "h": 1700,
+         "w": 1275
+        }
+       }
+      },
+      {
+       "uploaded_t": 1657827828,
+       "uploader": "kingofrome11",
+       "sizes": {
+        "full": {
+         "h": 949,
+         "w": 1440
+        }
+       }
+      }
+     ],
+     "selected_images": {
+      "front": [
+       {
+        "rev": 35,
+        "imgid": 10,
+        "sizes": {
+         "full": {
+          "h": 1700,
+          "w": 1275
+         }
+        }
+       },
+       {
+        "rev": 22,
+        "imgid": 6,
+        "sizes": {
+         "full": {
+          "h": 978,
+          "w": 486
+         }
+        }
+       }
+      ],
+      "ingredients": [
+       {
+        "rev": 7,
+        "imgid": 3,
+        "sizes": {
+         "full": {
+          "h": 584,
+          "w": 1672
+         }
+        }
+       }
+      ],
+      "nutrition": [
+       {
+        "rev": 24,
+        "imgid": 7,
+        "sizes": {
+         "full": {
+          "h": 712,
+          "w": 587
+         }
+        }
+       },
+       {
+        "rev": 30,
+        "imgid": 9,
+        "sizes": {
+         "full": {
+          "h": 1027,
+          "w": 602
+         }
+        }
+       }
+      ],
+      "packaging": [
+       {
+        "rev": 12,
+        "imgid": 5,
+        "sizes": {
+         "full": {
+          "h": 949,
+          "w": 1440
+         }
+        }
+       }
+      ]
+     },
+     "last_image_t": 1742163046,
+     "additives_n": 0,
+     "vitamins": [
+      "en:vitamin-d"
+     ],
+     "categories_properties_tags": [
+      "en:dairies",
+      "en:milks-liquid-and-powder",
+      "en:milks",
+      "en:lacticínios"
+     ],
+     "ingredients": [
+      {
+       "ingredients": [
+        {
+         "id": "en:leite semidesnatado com 1.2% de gordura",
+         "is_in_taxonomy": false,
+         "percent_estimate": 58.62
+        }
+       ],
+       "id": "en:ES",
+       "is_in_taxonomy": false,
+       "percent_estimate": 58.62
+      },
+      {
+       "ingredients": [
+        {
+         "ingredients": [
+          {
+           "id": "en:fosfato tricálcico",
+           "is_in_taxonomy": false,
+           "percent_estimate": 12.34
+          }
+         ],
+         "id": "en:cálcio",
+         "is_in_taxonomy": false,
+         "percent_estimate": 12.34
+        },
+        {
+         "ingredients": [
+          {
+           "id": "en:pirofosfato férrico",
+           "is_in_taxonomy": false,
+           "percent_estimate": 3.8
+          }
+         ],
+         "id": "en:ferro",
+         "is_in_taxonomy": false,
+         "percent_estimate": 3.8
+        },
+        {
+         "ingredients": [
+          {
+           "id": "en:sulfato de zinco",
+           "is_in_taxonomy": false,
+           "percent_estimate": 1.91
+          }
+         ],
+         "id": "en:e zinco",
+         "is_in_taxonomy": false,
+         "percent_estimate": 1.91
+        }
+       ],
+       "id": "en:minerais",
+       "is_in_taxonomy": false,
+       "percent_estimate": 18.05
+      },
+      {
+       "ingredients": [
+        {
+         "ingredients": [
+          {
+           "id": "en:ácido ascórbico",
+           "is_in_taxonomy": false,
+           "percent_estimate": 5.82
+          }
+         ],
+         "id": "en:vitamina C",
+         "is_in_taxonomy": false,
+         "percent_estimate": 5.82
+        },
+        {
+         "ingredients": [
+          {
+           "id": "en:acetato de DL-alfa-tocoferila",
+           "is_in_taxonomy": false,
+           "percent_estimate": 1.79
+          }
+         ],
+         "id": "en:vitamina E",
+         "is_in_taxonomy": false,
+         "percent_estimate": 1.79
+        },
+        {
+         "ingredients": [
+          {
+           "id": "en:acetato de retinila",
+           "is_in_taxonomy": false,
+           "percent_estimate": 0.9
+          }
+         ],
+         "id": "en:vitamina A",
+         "is_in_taxonomy": false,
+         "percent_estimate": 0.9
+        },
+        {
+         "ingredients": [
+          {
+           "id": "en:colecalciferol",
+           "is_in_taxonomy": false,
+           "percent_estimate": 0.55
+          }
+         ],
+         "id": "en:e vitamina D",
+         "is_in_taxonomy": false,
+         "percent_estimate": 0.55
+        }
+       ],
+       "id": "en:vitaminas",
+       "is_in_taxonomy": false,
+       "percent_estimate": 9.06
+      },
+      {
+       "id": "en:estabilizantes citrato de sódio",
+       "is_in_taxonomy": false,
+       "percent_estimate": 5.55
+      },
+      {
+       "id": "en:trifosfato de sódio",
+       "is_in_taxonomy": false,
+       "percent_estimate": 3.8
+      },
+      {
+       "id": "en:monofosfato de sódio e difosfato de sódio",
+       "is_in_taxonomy": false,
+       "percent_estimate": 2.79
+      },
+      {
+       "ingredients": [
+        {
+         "id": "en:CONTÉM LEITE",
+         "is_in_taxonomy": false,
+         "percent_estimate": 1.46
+        },
+        {
+         "id": "en:CONTÉM LACTOSE",
+         "is_in_taxonomy": false,
+         "percent_estimate": 0.45
+        },
+        {
+         "id": "en:NÃO CONTÉM GLÚTEN",
+         "is_in_taxonomy": false,
+         "percent_estimate": 0.23
+        }
+       ],
+       "id": "en:ALÉRGICOS",
+       "is_in_taxonomy": false,
+       "percent_estimate": 2.14
+      }
+     ],
+     "ingredients_analysis_tags": [
+      "en:palm-oil-content-unknown",
+      "en:vegan-status-unknown",
+      "en:vegetarian-status-unknown"
+     ],
+     "serving_quantity": 200.0,
+     "serving_quantity_unit": "g",
+     "serving_size": "200 g",
+     "nutrient_levels": {
+      "fat": "low",
+      "salt": "low",
+      "saturated-fat": "low",
+      "sugars": "low"
+     },
+     "nutrition_data_per": "100g",
+     "nutrition_data_prepared_per": "100g",
+     "nutriments": {
+      "energy-kcal_100g": 42.0,
+      "energy-kj_100g": 177.85,
+      "fat_100g": 1.2,
+      "saturated-fat_100g": 0.75,
+      "carbohydrates_100g": 4.65,
+      "sugars_100g": 4.65,
+      "proteins_100g": 3.2,
+      "fiber_100g": 0.0,
+      "salt_100g": 0.07875,
+      "sodium_100g": 0.063
+     },
+     "nutriscore_data": {
+      "is_fat_oil_nuts_seeds": 0,
+      "negative_points": 6,
+      "score": -1,
+      "positive_points": 7,
+      "is_water": 0,
+      "grade": "b",
+      "positive_points_max": 18,
+      "positive_nutrients": [
+       "proteins",
+       "fiber",
+       "fruits_vegetables_legumes"
+      ],
+      "is_red_meat_product": 0,
+      "is_cheese": 0,
+      "is_beverage": 1,
+      "count_proteins": 1,
+      "negative_points_max": 54,
+      "count_proteins_reason": "beverage",
+      "components": {
+       "negative": [
+        {
+         "points": 3,
+         "value": 177.85,
+         "points_max": 10,
+         "id": "energy",
+         "unit": "kJ"
+        },
+        {
+         "id": "sugars",
+         "unit": "g",
+         "points_max": 10,
+         "value": 4.65,
+         "points": 3
+        },
+        {
+         "id": "saturated_fat",
+         "unit": "g",
+         "points_max": 10,
+         "value": 0.75,
+         "points": 0
+        },
+        {
+         "value": 0.08,
+         "points": 0,
+         "unit": "g",
+         "id": "salt",
+         "points_max": 20
+        },
+        {
+         "value": 0,
+         "points": 0,
+         "id": "non_nutritive_sweeteners",
+         "unit": "number",
+         "points_max": 4
+        }
+       ],
+       "positive": [
+        {
+         "id": "proteins",
+         "unit": "g",
+         "points_max": 7,
+         "value": 3.2,
+         "points": 7
+        },
+        {
+         "points_max": 5,
+         "id": "fiber",
+         "unit": "g",
+         "points": 0,
+         "value": 0
+        },
+        {
+         "points": 0,
+         "value": 0,
+         "points_max": 6,
+         "unit": "%",
+         "id": "fruits_vegetables_legumes"
+        }
+       ]
+      }
+     },
+     "nutriscore_grade": "b",
+     "popularity_key": 3,
+     "popularity_tags": [
+      "top-75-percent-scans-2023",
+      "top-80-percent-scans-2023",
+      "top-85-percent-scans-2023",
+      "top-90-percent-scans-2023",
+      "top-50000-us-scans-2023",
+      "top-100000-us-scans-2023",
+      "top-country-us-scans-2023",
+      "top-5000-br-scans-2023",
+      "top-10000-br-scans-2023",
+      "top-50000-br-scans-2023",
+      "top-100000-br-scans-2023",
+      "top-75-percent-scans-2025",
+      "top-80-percent-scans-2025",
+      "top-85-percent-scans-2025",
+      "top-90-percent-scans-2025",
+      "top-500-br-scans-2025",
+      "top-1000-br-scans-2025",
+      "top-5000-br-scans-2025",
+      "top-10000-br-scans-2025",
+      "top-50000-br-scans-2025",
+      "top-100000-br-scans-2025",
+      "top-country-br-scans-2025",
+      "top-75-percent-scans-2026",
+      "top-80-percent-scans-2026",
+      "top-85-percent-scans-2026",
+      "top-90-percent-scans-2026",
+      "top-500-br-scans-2026",
+      "top-1000-br-scans-2026",
+      "top-5000-br-scans-2026",
+      "top-10000-br-scans-2026",
+      "top-50000-br-scans-2026",
+      "top-100000-br-scans-2026",
+      "top-country-br-scans-2026"
+     ],
+     "nutriscore_score": -1,
+     "completeness": 0.8,
+     "states_tags": [
+      "en:to-be-completed",
+      "en:nutrition-facts-completed",
+      "en:ingredients-completed",
+      "en:expiration-date-to-be-completed",
+      "en:packaging-code-to-be-completed",
+      "en:characteristics-to-be-completed",
+      "en:origins-to-be-completed",
+      "en:categories-completed",
+      "en:brands-completed",
+      "en:packaging-completed",
+      "en:quantity-completed",
+      "en:product-name-completed",
+      "en:photos-validated",
+      "en:packaging-photo-selected",
+      "en:nutrition-photo-selected",
+      "en:ingredients-photo-selected",
+      "en:front-photo-selected",
+      "en:photos-uploaded"
+     ],
+     "misc_tags": [
+      "en:ecobalyse-api-not-called",
+      "en:ecobalyse-ingredients-matched-between-0-and-9",
+      "en:ecobalyse-reference-quantity-from-product-quantity",
+      "en:environmental-score-changed",
+      "en:environmental-score-computed",
+      "en:environmental-score-missing-data-labels",
+      "en:environmental-score-missing-data-no-packagings",
+      "en:environmental-score-missing-data-origins",
+      "en:environmental-score-missing-data-packagings",
+      "en:environmental-score-missing-data-warning",
+      "en:estimated-ingredients-with-recipe-estimator-cvxpy",
+      "en:forest-footprint-computed",
+      "en:forest-footprint-grade-a",
+      "en:nutrients-not-estimated-from-ingredients-too-few-ingredients-with-nutrition-data",
+      "en:nutriscore-2021-b-2023-b",
+      "en:nutriscore-2021-same-as-2023",
+      "en:nutriscore-computed",
+      "en:nutrition-all-nutriscore-values-known",
+      "en:nutrition-data-per-serving",
+      "en:nutrition-fruits-vegetables-legumes-estimate-from-ingredients",
+      "en:nutrition-fruits-vegetables-nuts-estimate-from-ingredients",
+      "en:packagings-empty",
+      "en:packagings-not-complete",
+      "en:packagings-number-of-components-0",
+      "en:storage-conditions-not-set",
+      "en:number-of-uploaded-images-7-to-10",
+      "en:main-countries-br-ingredients-not-in-country-language",
+      "en:main-countries-br-only-1-field-in-country-language",
+      "en:main-countries-old-product-without-scans-in-2020"
+     ],
+     "data_quality_info_tags": [
+      "en:no-packaging-data",
+      "en:food-groups-1-known",
+      "en:food-groups-2-known",
+      "en:food-groups-3-unknown"
+     ],
+     "data_sources": "App - smoothie-openfoodfacts, Apps, App - Yuka, App - macrofactor",
+     "correctors_tags": [
+      "kingofrome11",
+      "yuka.sY2b0xO6T85zoF3NwEKvllFVf9nBnzXeESX4smeHn_qJIpnZOIhOs7D7HKs",
+      "kiliweb",
+      "macrofactor",
+      "foodless"
+     ],
+     "created_t": 1657826120,
+     "creator": "smoothie-app",
+     "editors_tags": [
+      "algum-br",
+      "bot-tags-and-languages",
+      "foodless",
+      "kiliweb",
+      "kingofrome11",
+      "macrofactor",
+      "roboto-app",
+      "smoothie-app",
+      "yuka.sY2b0xO6T85zoF3NwEKvllFVf9nBnzXeESX4smeHn_qJIpnZOIhOs7D7HKs"
+     ],
+     "last_editor": "foodless",
+     "last_modified_by": "foodless",
+     "last_modified_t": 1793055673,
+     "last_updated_t": 1793120245,
+     "photographers": [
+      "smoothie-app",
+      "kingofrome11",
+      "kiliweb",
+      "macrofactor"
+     ],
+     "rev": 42,
+     "product_name": "Leite Ninho",
+     "product_name_pt": "Leite Ninho Levinho",
+     "product_name_en": "Leite Ninho",
+     "ingredients_text": "ES: leite semidesnatado com 1,2% de gordura, minerais [cálcio (fosfato tricálcico), ferro (pirofosfato férrico) e zinco (sulfato de zinco)], vitaminas [vitamina C (ácido ascórbico), vitamina E (acetato de DL-alfa-tocoferila), vitamina A (acetato de retinila) e vitamina D (colecalciferol)], estabilizantes citrato de sódio, trifosfato de sódio, monofosfato de sódio e difosfato de sódio. ALÉRGICOS: CONTÉM LEITE. CONTÉM LACTOSE. NÃO CONTÉM GLÚTEN.",
+     "ingredients_text_en": "ES: leite semidesnatado com 1,2% de gordura, minerais [cálcio (fosfato tricálcico), ferro (pirofosfato férrico) e zinco (sulfato de zinco)], vitaminas [vitamina C (ácido ascórbico), vitamina E (acetato de DL-alfa-tocoferila), vitamina A (acetato de retinila) e vitamina D (colecalciferol)], estabilizantes citrato de sódio, trifosfato de sódio, monofosfato de sódio e difosfato de sódio. ALÉRGICOS: CONTÉM LEITE. CONTÉM LACTOSE. NÃO CONTÉM GLÚTEN.",
+     "images": {
+      "uploaded": {
+       "9": {
+        "uploaded_t": 1729389444,
+        "uploader": "macrofactor",
+        "sizes": {
+         "full": {
+          "h": 1027,
+          "w": 602
+         }
+        }
+       },
+       "8": {
+        "uploaded_t": 1729389441,
+        "uploader": "macrofactor",
+        "sizes": {
+         "full": {
+          "h": 1459,
+          "w": 786
+         }
+        }
+       },
+       "6": {
+        "uploaded_t": 1660089017,
+        "uploader": "kiliweb",
+        "sizes": {
+         "full": {
+          "h": 978,
+          "w": 486
+         }
+        }
+       },
+       "7": {
+        "uploaded_t": 1660089018,
+        "uploader": "kiliweb",
+        "sizes": {
+         "full": {
+          "h": 712,
+          "w": 587
+         }
+        }
+       },
+       "1": {
+        "uploaded_t": 1657826120,
+        "uploader": "smoothie-app",
+        "sizes": {
+         "full": {
+          "h": 2840,
+          "w": 1136
+         }
+        }
+       },
+       "3": {
+        "uploaded_t": 1657827616,
+        "uploader": "kingofrome11",
+        "sizes": {
+         "full": {
+          "h": 584,
+          "w": 1672
+         }
+        }
+       },
+       "2": {
+        "uploaded_t": 1657826301,
+        "uploader": "smoothie-app",
+        "sizes": {
+         "full": {
+          "h": 629,
+          "w": 1243
+         }
+        }
+       },
+       "4": {
+        "uploaded_t": 1657827754,
+        "uploader": "kingofrome11",
+        "sizes": {
+         "full": {
+          "h": 2844,
+          "w": 1820
+         }
+        }
+       },
+       "10": {
+        "uploaded_t": 1742163045,
+        "uploader": "macrofactor",
+        "sizes": {
+         "full": {
+          "h": 1700,
+          "w": 1275
+         }
+        }
+       },
+       "5": {
+        "uploaded_t": 1657827828,
+        "uploader": "kingofrome11",
+        "sizes": {
+         "full": {
+          "h": 949,
+          "w": 1440
+         }
+        }
+       }
+      },
+      "selected": {
+       "front": {
+        "pt": {
+         "rev": 35,
+         "imgid": 10,
+         "sizes": {
+          "full": {
+           "h": 1700,
+           "w": 1275
+          }
+         }
+        },
+        "en": {
+         "rev": 22,
+         "imgid": 6,
+         "sizes": {
+          "full": {
+           "h": 978,
+           "w": 486
+          }
+         }
+        }
+       },
+       "ingredients": {
+        "en": {
+         "rev": 7,
+         "imgid": 3,
+         "sizes": {
+          "full": {
+           "h": 584,
+           "w": 1672
+          }
+         }
+        }
+       },
+       "nutrition": {
+        "en": {
+         "rev": 24,
+         "imgid": 7,
+         "sizes": {
+          "full": {
+           "h": 712,
+           "w": 587
+          }
+         }
+        },
+        "pt": {
+         "rev": 30,
+         "imgid": 9,
+         "sizes": {
+          "full": {
+           "h": 1027,
+           "w": 602
+          }
+         }
+        }
+       },
+       "packaging": {
+        "en": {
+         "rev": 12,
+         "imgid": 5,
+         "sizes": {
+          "full": {
+           "h": 949,
+           "w": 1440
+          }
+         }
+        }
+       }
+      }
+     },
+     "image_front_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/front_en.22.400.jpg",
+     "image_front_small_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/front_en.22.200.jpg",
+     "image_front_thumb_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/front_en.22.100.jpg",
+     "image_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/front_en.22.400.jpg",
+     "image_small_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/front_en.22.200.jpg",
+     "image_thumb_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/front_en.22.100.jpg",
+     "image_ingredients_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/ingredients_en.7.400.jpg",
+     "image_ingredients_small_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/ingredients_en.7.200.jpg",
+     "image_ingredients_thumb_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/ingredients_en.7.100.jpg",
+     "image_nutrition_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/nutrition_en.24.400.jpg",
+     "image_nutrition_small_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/nutrition_en.24.200.jpg",
+     "image_nutrition_thumb_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/nutrition_en.24.100.jpg",
+     "image_packaging_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/packaging_en.12.400.jpg",
+     "image_packaging_small_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/packaging_en.12.200.jpg",
+     "image_packaging_thumb_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/packaging_en.12.100.jpg",
+     "_score": 27.81805
+    },
+    {
+     "last_indexed_datetime": "2026-12-03T17:31:38.932990+00:00",
+     "code": "7891000399590",
+     "obsolete": false,
+     "categories": [
+      "en:dairies",
+      "en:milks-liquid-and-powder",
+      "en:milks"
+     ],
+     "brands": [
+      "xx:nestle"
+     ],
+     "compared_to_category": "en:milks",
+     "lang": "en",
+     "lc": "en",
+     "languages": [
+      "en:english",
+      "en:portuguese",
+      "en:2",
+      "en:multilingual"
+     ],
+     "countries": [
+      "en:brazil"
+     ],
+     "states": [
+      "en:to-be-completed",
+      "en:nutrition-facts-completed",
+      "en:ingredients-to-be-completed",
+      "en:expiration-date-to-be-completed",
+      "en:packaging-code-to-be-completed",
+      "en:characteristics-to-be-completed",
+      "en:origins-to-be-completed",
+      "en:categories-completed",
+      "en:brands-completed",
+      "en:packaging-to-be-completed",
+      "en:quantity-to-be-completed",
+      "en:product-name-completed",
+      "en:photos-to-be-uploaded"
+     ],
+     "unique_scans_n": 3,
+     "scans_n": 5,
+     "nutrition_grades": "e",
+     "nutrition_grades_tags": [
+      "e"
+     ],
+     "environmental_score_grade": "d",
+     "environmental_score_score": 38,
+     "environmental_score": [
+      "d"
+     ],
+     "categories_properties_tags": [
+      "en:dairies",
+      "en:milks-liquid-and-powder",
+      "en:milks"
+     ],
+     "serving_quantity": 25.0,
+     "serving_quantity_unit": "g",
+     "serving_size": "25 g",
+     "nutrient_levels": {
+      "fat": "high",
+      "salt": "moderate",
+      "saturated-fat": "high",
+      "sugars": "high"
+     },
+     "nutrition_data_per": "100g",
+     "nutrition_data_prepared_per": "100g",
+     "nutriments": {
+      "energy-kcal_100g": 496.0,
+      "energy-kj_100g": 2059.2,
+      "fat_100g": 26.8,
+      "saturated-fat_100g": 17.6,
+      "carbohydrates_100g": 37.6,
+      "sugars_100g": 36.0,
+      "proteins_100g": 25.2,
+      "salt_100g": 0.98,
+      "sodium_100g": 0.392
+     },
+     "nutriscore_data": {
+      "is_water": 0,
+      "grade": "e",
+      "positive_points": 7,
+      "score": 27,
+      "negative_points": 34,
+      "is_fat_oil_nuts_seeds": 0,
+      "count_proteins": 1,
+      "negative_points_max": 54,
+      "count_proteins_reason": "beverage",
+      "components": {
+       "positive": [
+        {
+         "points_max": 7,
+         "id": "proteins",
+         "unit": "g",
+         "points": 7,
+         "value": 25.2
+        },
+        {
+         "points": 0,
+         "value": null,
+         "points_max": 5,
+         "unit": "g",
+         "id": "fiber"
+        },
+        {
+         "unit": "%",
+         "id": "fruits_vegetables_legumes",
+         "points_max": 6,
+         "value": null,
+         "points": 0
+        }
+       ],
+       "negative": [
+        {
+         "points": 10,
+         "value": 2059.2,
+         "points_max": 10,
+         "id": "energy",
+         "unit": "kJ"
+        },
+        {
+         "value": 36,
+         "points": 10,
+         "id": "sugars",
+         "unit": "g",
+         "points_max": 10
+        },
+        {
+         "points_max": 10,
+         "unit": "g",
+         "id": "saturated_fat",
+         "points": 10,
+         "value": 17.6
+        },
+        {
+         "points_max": 20,
+         "id": "salt",
+         "unit": "g",
+         "points": 4,
+         "value": 0.98
+        },
+        {
+         "value": null,
+         "points": 0,
+         "id": "non_nutritive_sweeteners",
+         "unit": "number",
+         "points_max": 4
+        }
+       ]
+      },
+      "is_cheese": 0,
+      "is_beverage": 1,
+      "positive_nutrients": [
+       "proteins",
+       "fiber",
+       "fruits_vegetables_legumes"
+      ],
+      "is_red_meat_product": 0,
+      "positive_points_max": 18
+     },
+     "nutriscore_grade": "e",
+     "popularity_key": 3,
+     "popularity_tags": [
+      "top-75-percent-scans-2025",
+      "top-80-percent-scans-2025",
+      "top-85-percent-scans-2025",
+      "top-90-percent-scans-2025",
+      "top-500-br-scans-2025",
+      "top-1000-br-scans-2025",
+      "top-5000-br-scans-2025",
+      "top-10000-br-scans-2025",
+      "top-50000-br-scans-2025",
+      "top-100000-br-scans-2025",
+      "top-country-br-scans-2025"
+     ],
+     "nutriscore_score": 27,
+     "completeness": 0.4,
+     "states_tags": [
+      "en:to-be-completed",
+      "en:nutrition-facts-completed",
+      "en:ingredients-to-be-completed",
+      "en:expiration-date-to-be-completed",
+      "en:packaging-code-to-be-completed",
+      "en:characteristics-to-be-completed",
+      "en:origins-to-be-completed",
+      "en:categories-completed",
+      "en:brands-completed",
+      "en:packaging-to-be-completed",
+      "en:quantity-to-be-completed",
+      "en:product-name-completed",
+      "en:photos-to-be-uploaded"
+     ],
+     "misc_tags": [
+      "en:environmental-score-changed",
+      "en:environmental-score-computed",
+      "en:environmental-score-grade-changed",
+      "en:environmental-score-missing-data-labels",
+      "en:environmental-score-missing-data-no-packagings",
+      "en:environmental-score-missing-data-origins",
+      "en:environmental-score-missing-data-packagings",
+      "en:environmental-score-missing-data-warning",
+      "en:nutrients-not-estimated-from-ingredients-no-ingredients",
+      "en:nutriscore-2021-e-2023-e",
+      "en:nutriscore-2021-same-as-2023",
+      "en:nutriscore-computed",
+      "en:nutriscore-missing-fiber",
+      "en:nutrition-data-per-serving",
+      "en:nutrition-no-fiber-or-fruits-vegetables-nuts",
+      "en:nutrition-no-fruits-vegetables-nuts",
+      "en:packagings-empty",
+      "en:packagings-not-complete",
+      "en:packagings-number-of-components-0",
+      "en:main-countries-br-ingredients-not-in-country-language",
+      "en:main-countries-br-only-1-field-in-country-language",
+      "en:main-countries-old-product-without-scans-in-2020"
+     ],
+     "data_quality_info_tags": [
+      "en:no-packaging-data",
+      "en:food-groups-1-known",
+      "en:food-groups-2-known",
+      "en:food-groups-3-unknown"
+     ],
+     "data_sources": "App - macrofactor, Apps",
+     "correctors_tags": [
+      "macrofactor"
+     ],
+     "created_t": 1723152750,
+     "creator": "foodvisor",
+     "editors_tags": [
+      "foodvisor",
+      "macrofactor",
+      "migucastel",
+      "new-nutrition-bot"
+     ],
+     "last_editor": "migucastel",
+     "last_modified_by": "migucastel",
+     "last_modified_t": 1777766619,
+     "last_updated_t": 1777766619,
+     "rev": 4,
+     "product_name": "Leite em pó - Ninho",
+     "product_name_pt": "Leite em Pó Integral Ninho",
+     "product_name_en": "Leite em pó - Ninho",
+     "images": {
+      "uploaded": {},
+      "selected": {}
+     },
+     "_score": 22.861416
+    },
+    {
+     "last_indexed_datetime": "2026-12-03T17:30:01.288894+00:00",
+     "code": "7891000397077",
+     "obsolete": false,
+     "categories": [
+      "en:beverages-and-beverages-preparations",
+      "en:beverages",
+      "en:dairies",
+      "en:dried-products",
+      "en:milks-liquid-and-powder",
+      "en:dried-products-to-be-rehydrated",
+      "en:milks",
+      "en:dehydrated-beverages",
+      "en:skimmed-milks",
+      "en:milk-powders"
+     ],
+     "brands": [
+      "xx:nestle"
+     ],
+     "compared_to_category": "en:milk-powders",
+     "lang": "pt",
+     "lc": "pt",
+     "languages": [
+      "en:english",
+      "en:portuguese",
+      "en:2",
+      "en:multilingual"
+     ],
+     "quantity": "350g",
+     "product_quantity": 350.0,
+     "product_quantity_unit": "g",
+     "countries": [
+      "en:brazil"
+     ],
+     "states": [
+      "en:to-be-completed",
+      "en:nutrition-facts-completed",
+      "en:ingredients-completed",
+      "en:expiration-date-to-be-completed",
+      "en:packaging-code-to-be-completed",
+      "en:characteristics-to-be-completed",
+      "en:origins-to-be-completed",
+      "en:categories-completed",
+      "en:brands-completed",
+      "en:packaging-to-be-completed",
+      "en:quantity-completed",
+      "en:product-name-completed",
+      "en:photos-to-be-validated",
+      "en:packaging-photo-to-be-selected",
+      "en:nutrition-photo-to-be-selected",
+      "en:ingredients-photo-to-be-selected",
+      "en:front-photo-selected",
+      "en:photos-uploaded"
+     ],
+     "ingredients_tags": [
+      "en:whole-milk",
+      "en:dairy",
+      "en:milk",
+      "en:minerals",
+      "en:iron",
+      "en:zinc",
+      "en:vitamins",
+      "en:vitamin-c",
+      "en:vitamin-e",
+      "en:vitamin-a",
+      "pt:vitamin-d",
+      "en:cholecalciferol",
+      "en:vitamin-d",
+      "en:calcium",
+      "en:ferric-diphosphate",
+      "en:zinc-sulfate",
+      "pt:i-ascorbato-de-sodio",
+      "pt:acetato-de-dl-alfa-tocoferila",
+      "pt:acetato-de-retinila",
+      "en:e170i",
+      "en:e170",
+      "en:e509"
+     ],
+     "ingredients_analysis": [
+      "en:palm-oil-free",
+      "en:non-vegan",
+      "en:vegetarian-status-unknown"
+     ],
+     "ingredients_n": 19,
+     "known_ingredients_n": 15,
+     "unknown_ingredients_n": 4,
+     "unique_scans_n": 2,
+     "scans_n": 2,
+     "nutrition_grades": "unknown",
+     "nutrition_grades_tags": [
+      "unknown"
+     ],
+     "environmental_score_grade": "f",
+     "environmental_score_score": -20,
+     "environmental_score": [
+      "f"
+     ],
+     "nova_group": 1,
+     "uploaded_images": [
+      {
+       "uploaded_t": 1754570022,
+       "uploader": "gianella73",
+       "sizes": {
+        "full": {
+         "h": 4000,
+         "w": 3000
+        }
+       }
+      },
+      {
+       "uploaded_t": 1781385840,
+       "uploader": "foodless",
+       "sizes": {
+        "full": {
+         "h": 4096,
+         "w": 2120
+        }
+       }
+      },
+      {
+       "uploaded_t": 1779224077,
+       "uploader": "foodless",
+       "sizes": {
+        "full": {
+         "h": 4096,
+         "w": 2120
+        }
+       }
+      }
+     ],
+     "selected_images": {
+      "front": [
+       {
+        "rev": 16,
+        "sizes": {
+         "full": {
+          "h": 4096,
+          "w": 2120
+         }
+        }
+       }
+      ]
+     },
+     "last_image_t": 1781385841,
+     "additives_n": 0,
+     "allergens": [
+      "en:milk"
+     ],
+     "vitamins": [
+      "en:vitamin-c",
+      "en:vitamin-e",
+      "en:vitamin-a",
+      "en:vitamin-d",
+      "en:cholecalciferol"
+     ],
+     "minerals": [
+      "en:mineral",
+      "en:calcium",
+      "en:calcium-carbonate",
+      "en:calcium-chloride",
+      "en:iron",
+      "en:ferric-diphosphate",
+      "en:zinc",
+      "en:zinc-sulfate"
+     ],
+     "categories_properties_tags": [
+      "en:beverages-and-beverages-preparations",
+      "en:beverages",
+      "en:dairies",
+      "en:dried-products",
+      "en:milks-liquid-and-powder",
+      "en:dried-products-to-be-rehydrated",
+      "en:milks",
+      "en:dehydrated-beverages",
+      "en:skimmed-milks",
+      "en:milk-powders"
+     ],
+     "ingredients": [
+      {
+       "id": "en:whole-milk",
+       "is_in_taxonomy": true,
+       "percent_estimate": 54.5454545454545,
+       "percent_max": 100.0,
+       "percent_min": 9.09090909090909
+      },
+      {
+       "ingredients": [
+        {
+         "ingredients": [
+          {
+           "id": "en:e170i",
+           "is_in_taxonomy": true,
+           "percent_estimate": 11.3636363636364,
+           "percent_max": 50.0,
+           "percent_min": 0.0
+          },
+          {
+           "id": "en:e509",
+           "is_in_taxonomy": true,
+           "percent_estimate": 11.3636363636364,
+           "percent_max": 25.0,
+           "percent_min": 0.0
+          }
+         ],
+         "id": "en:calcium",
+         "is_in_taxonomy": true,
+         "percent_estimate": 22.7272727272727,
+         "percent_max": 50.0,
+         "percent_min": 0.0
+        }
+       ],
+       "id": "en:minerals",
+       "is_in_taxonomy": true,
+       "percent_estimate": 22.7272727272727,
+       "percent_max": 50.0,
+       "percent_min": 0.0
+      },
+      {
+       "ingredients": [
+        {
+         "id": "en:ferric-diphosphate",
+         "is_in_taxonomy": true,
+         "percent_estimate": 11.3636363636364,
+         "percent_max": 33.3333333333333,
+         "percent_min": 0.0
+        }
+       ],
+       "id": "en:iron",
+       "is_in_taxonomy": true,
+       "percent_estimate": 11.3636363636364,
+       "percent_max": 33.3333333333333,
+       "percent_min": 0.0
+      },
+      {
+       "ingredients": [
+        {
+         "id": "en:zinc-sulfate",
+         "is_in_taxonomy": true,
+         "percent_estimate": 5.68181818181818,
+         "percent_max": 25.0,
+         "percent_min": 0.0
+        }
+       ],
+       "id": "en:zinc",
+       "is_in_taxonomy": true,
+       "percent_estimate": 5.68181818181818,
+       "percent_max": 25.0,
+       "percent_min": 0.0
+      },
+      {
+       "id": "en:vitamins",
+       "is_in_taxonomy": true,
+       "percent_estimate": 2.84090909090909,
+       "percent_max": 20.0,
+       "percent_min": 0.0
+      },
+      {
+       "ingredients": [
+        {
+         "id": "pt:i-ascorbato-de-sodio",
+         "is_in_taxonomy": false,
+         "percent_estimate": 1.42045454545455,
+         "percent_max": 16.6666666666667,
+         "percent_min": 0.0
+        }
+       ],
+       "id": "en:vitamin-c",
+       "is_in_taxonomy": true,
+       "percent_estimate": 1.42045454545455,
+       "percent_max": 16.6666666666667,
+       "percent_min": 0.0
+      },
+      {
+       "ingredients": [
+        {
+         "id": "pt:acetato-de-dl-alfa-tocoferila",
+         "is_in_taxonomy": false,
+         "percent_estimate": 0.710227272727273,
+         "percent_max": 14.2857142857143,
+         "percent_min": 0.0
+        }
+       ],
+       "id": "en:vitamin-e",
+       "is_in_taxonomy": true,
+       "percent_estimate": 0.710227272727273,
+       "percent_max": 14.2857142857143,
+       "percent_min": 0.0
+      },
+      {
+       "ingredients": [
+        {
+         "id": "pt:acetato-de-retinila",
+         "is_in_taxonomy": false,
+         "percent_estimate": 0.35511363636364,
+         "percent_max": 12.5,
+         "percent_min": 0.0
+        }
+       ],
+       "id": "en:vitamin-a",
+       "is_in_taxonomy": true,
+       "percent_estimate": 0.35511363636364,
+       "percent_max": 12.5,
+       "percent_min": 0.0
+      },
+      {
+       "id": "en:vitamins",
+       "is_in_taxonomy": true,
+       "percent_estimate": 0.17755681818182,
+       "percent_max": 11.1111111111111,
+       "percent_min": 0.0
+      },
+      {
+       "id": "pt:vitamin-d",
+       "is_in_taxonomy": false,
+       "percent_estimate": 0.0887784090909065,
+       "percent_max": 10.0,
+       "percent_min": 0.0
+      },
+      {
+       "id": "en:cholecalciferol",
+       "is_in_taxonomy": true,
+       "percent_estimate": 0.0887784090909065,
+       "percent_max": 9.09090909090909,
+       "percent_min": 0.0
+      }
+     ],
+     "ingredients_analysis_tags": [
+      "en:palm-oil-free",
+      "en:non-vegan",
+      "en:vegetarian-status-unknown"
+     ],
+     "serving_quantity": 25.0,
+     "serving_quantity_unit": "g",
+     "serving_size": "25g",
+     "nutrition_data_per": "100g",
+     "nutrition_data_prepared_per": "100g",
+     "nutriments": {
+      "energy-kcal_100g": 432.0,
+      "energy-kj_100g": 1813.6,
+      "fat_100g": 15.2,
+      "saturated-fat_100g": 10.4,
+      "carbohydrates_100g": 44.0,
+      "sugars_100g": 44.0,
+      "proteins_100g": 29.6,
+      "fiber_100g": 0.0,
+      "salt_100g": 1.14,
+      "sodium_100g": 0.456,
+      "alcohol_100g": 0.0
+     },
+     "nutriscore_grade": "unknown",
+     "popularity_key": 10,
+     "popularity_tags": [
+      "top-75-percent-scans-2025",
+      "top-80-percent-scans-2025",
+      "top-85-percent-scans-2025",
+      "top-90-percent-scans-2025",
+      "top-5000-br-scans-2025",
+      "top-10000-br-scans-2025",
+      "top-50000-br-scans-2025",
+      "top-100000-br-scans-2025",
+      "top-country-br-scans-2025",
+      "top-75-percent-scans-2026",
+      "top-80-percent-scans-2026",
+      "top-85-percent-scans-2026",
+      "top-90-percent-scans-2026",
+      "top-500-br-scans-2026",
+      "top-1000-br-scans-2026",
+      "top-5000-br-scans-2026",
+      "top-10000-br-scans-2026",
+      "top-50000-br-scans-2026",
+      "top-100000-br-scans-2026",
+      "top-country-br-scans-2026"
+     ],
+     "completeness": 0.6625,
+     "states_tags": [
+      "en:to-be-completed",
+      "en:nutrition-facts-completed",
+      "en:ingredients-completed",
+      "en:expiration-date-to-be-completed",
+      "en:packaging-code-to-be-completed",
+      "en:characteristics-to-be-completed",
+      "en:origins-to-be-completed",
+      "en:categories-completed",
+      "en:brands-completed",
+      "en:packaging-to-be-completed",
+      "en:quantity-completed",
+      "en:product-name-completed",
+      "en:photos-to-be-validated",
+      "en:packaging-photo-to-be-selected",
+      "en:nutrition-photo-to-be-selected",
+      "en:ingredients-photo-to-be-selected",
+      "en:front-photo-selected",
+      "en:photos-uploaded"
+     ],
+     "misc_tags": [
+      "en:environmental-score-changed",
+      "en:environmental-score-computed",
+      "en:environmental-score-grade-changed",
+      "en:environmental-score-missing-data-labels",
+      "en:environmental-score-missing-data-no-packagings",
+      "en:environmental-score-missing-data-origins",
+      "en:environmental-score-missing-data-packagings",
+      "en:environmental-score-missing-data-warning",
+      "en:nutrients-not-estimated-from-ingredients-too-few-ingredients-with-nutrition-data",
+      "en:nutriscore-missing-prepared-nutrition-data",
+      "en:nutriscore-not-computed",
+      "en:nutrition-data-per-serving",
+      "en:nutrition-no-fiber-or-fruits-vegetables-nuts",
+      "en:nutrition-no-fruits-vegetables-nuts",
+      "en:packagings-empty",
+      "en:packagings-not-complete",
+      "en:packagings-number-of-components-0",
+      "en:main-countries-old-product-without-scans-in-2020"
+     ],
+     "data_quality_info_tags": [
+      "en:no-packaging-data",
+      "en:ingredients-percent-analysis-ok",
+      "en:food-groups-1-known",
+      "en:food-groups-2-known",
+      "en:food-groups-3-unknown"
+     ],
+     "data_sources": "App - smoothie-openfoodfacts, Apps",
+     "correctors_tags": [
+      "smoothie-app",
+      "gianella73",
+      "foythz",
+      "foodless"
+     ],
+     "created_t": 1718790341,
+     "creator": "foodvisor",
+     "editors_tags": [
+      "foodless",
+      "foodvisor",
+      "foythz",
+      "gianella73",
+      "new-nutrition-bot",
+      "smoothie-app"
+     ],
+     "last_editor": "foodless",
+     "last_modified_by": "foodless",
+     "last_modified_t": 1781385841,
+     "last_updated_t": 1793123936,
+     "photographers": [
+      "gianella73",
+      "foodless"
+     ],
+     "rev": 16,
+     "product_name": "Leite em Pó Ninho Adulto Semi Desnatado",
+     "product_name_pt": "Leite em Pó Ninho Adulto Semi Desnatado",
+     "product_name_en": "Leite ninho semi desnatado",
+     "ingredients_text": "Leite integral, minerais [cálcio (carbonato de cálcio e cloreto de cálcio), ferro (pirofosfato férrico) e zinco (sulfato de zinco)] e vitaminas [vitamina C (I-ascorbato de sódio), vitamina E (acetato de dl-alfa tocoferila), vitamina A (acetato de retinila) e vitamina D (colecalciferol)].",
+     "ingredients_text_pt": "Leite integral, minerais [cálcio (carbonato de cálcio e cloreto de cálcio), ferro (pirofosfato férrico) e zinco (sulfato de zinco)] e vitaminas [vitamina C (I-ascorbato de sódio), vitamina E (acetato de dl-alfa tocoferila), vitamina A (acetato de retinila) e vitamina D (colecalciferol)].",
+     "images": {
+      "uploaded": {
+       "1": {
+        "uploaded_t": 1754570022,
+        "uploader": "gianella73",
+        "sizes": {
+         "full": {
+          "h": 4000,
+          "w": 3000
+         }
+        }
+       },
+       "3": {
+        "uploaded_t": 1781385840,
+        "uploader": "foodless",
+        "sizes": {
+         "full": {
+          "h": 4096,
+          "w": 2120
+         }
+        }
+       },
+       "2": {
+        "uploaded_t": 1779224077,
+        "uploader": "foodless",
+        "sizes": {
+         "full": {
+          "h": 4096,
+          "w": 2120
+         }
+        }
+       }
+      },
+      "selected": {
+       "front": {
+        "pt": {
+         "rev": 16,
+         "sizes": {
+          "full": {
+           "h": 4096,
+           "w": 2120
+          }
+         }
+        }
+       }
+      }
+     },
+     "image_front_url": "https://images.openfoodfacts.org/images/products/789/100/039/7077/front_pt.16.400.jpg",
+     "image_front_small_url": "https://images.openfoodfacts.org/images/products/789/100/039/7077/front_pt.16.200.jpg",
+     "image_front_thumb_url": "https://images.openfoodfacts.org/images/products/789/100/039/7077/front_pt.16.100.jpg",
+     "image_url": "https://images.openfoodfacts.org/images/products/789/100/039/7077/front_pt.16.400.jpg",
+     "image_small_url": "https://images.openfoodfacts.org/images/products/789/100/039/7077/front_pt.16.200.jpg",
+     "image_thumb_url": "https://images.openfoodfacts.org/images/products/789/100/039/7077/front_pt.16.100.jpg",
+     "_score": 22.769363
+    }
+   ],
+   "aggregations": null,
+   "facets": {},
+   "charts": {},
+   "page": 1,
+   "page_size": 3,
+   "page_count": 8,
+   "debug": null,
+   "took": 5,
+   "timed_out": false,
+   "count": 24,
+   "is_count_exact": true,
+   "warnings": null
+  }
+ },
+ "other_country": {
+  "q": "leite ninho +countries:\"en:france\"",
+  "status": 200,
+  "body": {
+   "hits": [],
+   "aggregations": null,
+   "facets": {},
+   "charts": {},
+   "page": 1,
+   "page_size": 3,
+   "page_count": 0,
+   "debug": null,
+   "took": 5,
+   "timed_out": false,
+   "count": 0,
+   "is_count_exact": true,
+   "warnings": null
+  }
+ },
+ "world": {
+  "q": "leite ninho",
+  "status": 200,
+  "body": {
+   "hits": [
+    {
+     "last_indexed_datetime": "2026-12-03T17:17:32.402749+00:00",
+     "code": "7898215157427",
+     "obsolete": false,
+     "categories": [
+      "en:dairies",
+      "en:milks-liquid-and-powder",
+      "en:milks",
+      "en:lacticínios"
+     ],
+     "brands": [
+      "xx:nestle"
+     ],
+     "emb_codes": [
+      "fsc-c014047"
+     ],
+     "compared_to_category": "en:milks",
+     "lang": "en",
+     "lc": "en",
+     "languages": [
+      "en:english",
+      "en:portuguese",
+      "en:2",
+      "en:multilingual"
+     ],
+     "quantity": "1 L",
+     "product_quantity": 1000.0,
+     "product_quantity_unit": "ml",
+     "countries": [
+      "en:brazil"
+     ],
+     "states": [
+      "en:to-be-completed",
+      "en:nutrition-facts-completed",
+      "en:ingredients-completed",
+      "en:expiration-date-to-be-completed",
+      "en:packaging-code-to-be-completed",
+      "en:characteristics-to-be-completed",
+      "en:origins-to-be-completed",
+      "en:categories-completed",
+      "en:brands-completed",
+      "en:packaging-completed",
+      "en:quantity-completed",
+      "en:product-name-completed",
+      "en:photos-validated",
+      "en:packaging-photo-selected",
+      "en:nutrition-photo-selected",
+      "en:ingredients-photo-selected",
+      "en:front-photo-selected",
+      "en:photos-uploaded"
+     ],
+     "ingredients_tags": [
+      "en:ES",
+      "en:minerais",
+      "en:vitaminas",
+      "en:estabilizantes citrato de sódio",
+      "en:trifosfato de sódio",
+      "en:monofosfato de sódio e difosfato de sódio",
+      "en:ALÉRGICOS",
+      "en:leite semidesnatado com 1.2% de gordura",
+      "en:cálcio",
+      "en:ferro",
+      "en:e zinco",
+      "en:vitamina C",
+      "en:vitamina E",
+      "en:vitamina A",
+      "en:e vitamina D",
+      "en:CONTÉM LEITE",
+      "en:CONTÉM LACTOSE",
+      "en:NÃO CONTÉM GLÚTEN",
+      "en:fosfato tricálcico",
+      "en:pirofosfato férrico",
+      "en:sulfato de zinco",
+      "en:ácido ascórbico",
+      "en:acetato de DL-alfa-tocoferila",
+      "en:acetato de retinila",
+      "en:colecalciferol"
+     ],
+     "ingredients_analysis": [
+      "en:palm-oil-content-unknown",
+      "en:vegan-status-unknown",
+      "en:vegetarian-status-unknown"
+     ],
+     "ingredients_n": 25,
+     "known_ingredients_n": 0,
+     "unknown_ingredients_n": 25,
+     "unique_scans_n": 3,
+     "scans_n": 3,
+     "nutrition_grades": "b",
+     "nutrition_grades_tags": [
+      "b"
+     ],
+     "environmental_score_grade": "d",
+     "environmental_score_score": 38,
+     "environmental_score": [
+      "d"
+     ],
+     "emb_codes_tags": [
+      "fsc-c014047"
+     ],
+     "uploaded_images": [
+      {
+       "uploaded_t": 1729389444,
+       "uploader": "macrofactor",
+       "sizes": {
+        "full": {
+         "h": 1027,
+         "w": 602
+        }
+       }
+      },
+      {
+       "uploaded_t": 1729389441,
+       "uploader": "macrofactor",
+       "sizes": {
+        "full": {
+         "h": 1459,
+         "w": 786
+        }
+       }
+      },
+      {
+       "uploaded_t": 1660089017,
+       "uploader": "kiliweb",
+       "sizes": {
+        "full": {
+         "h": 978,
+         "w": 486
+        }
+       }
+      },
+      {
+       "uploaded_t": 1660089018,
+       "uploader": "kiliweb",
+       "sizes": {
+        "full": {
+         "h": 712,
+         "w": 587
+        }
+       }
+      },
+      {
+       "uploaded_t": 1657826120,
+       "uploader": "smoothie-app",
+       "sizes": {
+        "full": {
+         "h": 2840,
+         "w": 1136
+        }
+       }
+      },
+      {
+       "uploaded_t": 1657827616,
+       "uploader": "kingofrome11",
+       "sizes": {
+        "full": {
+         "h": 584,
+         "w": 1672
+        }
+       }
+      },
+      {
+       "uploaded_t": 1657826301,
+       "uploader": "smoothie-app",
+       "sizes": {
+        "full": {
+         "h": 629,
+         "w": 1243
+        }
+       }
+      },
+      {
+       "uploaded_t": 1657827754,
+       "uploader": "kingofrome11",
+       "sizes": {
+        "full": {
+         "h": 2844,
+         "w": 1820
+        }
+       }
+      },
+      {
+       "uploaded_t": 1742163045,
+       "uploader": "macrofactor",
+       "sizes": {
+        "full": {
+         "h": 1700,
+         "w": 1275
+        }
+       }
+      },
+      {
+       "uploaded_t": 1657827828,
+       "uploader": "kingofrome11",
+       "sizes": {
+        "full": {
+         "h": 949,
+         "w": 1440
+        }
+       }
+      }
+     ],
+     "selected_images": {
+      "front": [
+       {
+        "rev": 35,
+        "imgid": 10,
+        "sizes": {
+         "full": {
+          "h": 1700,
+          "w": 1275
+         }
+        }
+       },
+       {
+        "rev": 22,
+        "imgid": 6,
+        "sizes": {
+         "full": {
+          "h": 978,
+          "w": 486
+         }
+        }
+       }
+      ],
+      "ingredients": [
+       {
+        "rev": 7,
+        "imgid": 3,
+        "sizes": {
+         "full": {
+          "h": 584,
+          "w": 1672
+         }
+        }
+       }
+      ],
+      "nutrition": [
+       {
+        "rev": 24,
+        "imgid": 7,
+        "sizes": {
+         "full": {
+          "h": 712,
+          "w": 587
+         }
+        }
+       },
+       {
+        "rev": 30,
+        "imgid": 9,
+        "sizes": {
+         "full": {
+          "h": 1027,
+          "w": 602
+         }
+        }
+       }
+      ],
+      "packaging": [
+       {
+        "rev": 12,
+        "imgid": 5,
+        "sizes": {
+         "full": {
+          "h": 949,
+          "w": 1440
+         }
+        }
+       }
+      ]
+     },
+     "last_image_t": 1742163046,
+     "additives_n": 0,
+     "vitamins": [
+      "en:vitamin-d"
+     ],
+     "categories_properties_tags": [
+      "en:dairies",
+      "en:milks-liquid-and-powder",
+      "en:milks",
+      "en:lacticínios"
+     ],
+     "ingredients": [
+      {
+       "ingredients": [
+        {
+         "id": "en:leite semidesnatado com 1.2% de gordura",
+         "is_in_taxonomy": false,
+         "percent_estimate": 58.62
+        }
+       ],
+       "id": "en:ES",
+       "is_in_taxonomy": false,
+       "percent_estimate": 58.62
+      },
+      {
+       "ingredients": [
+        {
+         "ingredients": [
+          {
+           "id": "en:fosfato tricálcico",
+           "is_in_taxonomy": false,
+           "percent_estimate": 12.34
+          }
+         ],
+         "id": "en:cálcio",
+         "is_in_taxonomy": false,
+         "percent_estimate": 12.34
+        },
+        {
+         "ingredients": [
+          {
+           "id": "en:pirofosfato férrico",
+           "is_in_taxonomy": false,
+           "percent_estimate": 3.8
+          }
+         ],
+         "id": "en:ferro",
+         "is_in_taxonomy": false,
+         "percent_estimate": 3.8
+        },
+        {
+         "ingredients": [
+          {
+           "id": "en:sulfato de zinco",
+           "is_in_taxonomy": false,
+           "percent_estimate": 1.91
+          }
+         ],
+         "id": "en:e zinco",
+         "is_in_taxonomy": false,
+         "percent_estimate": 1.91
+        }
+       ],
+       "id": "en:minerais",
+       "is_in_taxonomy": false,
+       "percent_estimate": 18.05
+      },
+      {
+       "ingredients": [
+        {
+         "ingredients": [
+          {
+           "id": "en:ácido ascórbico",
+           "is_in_taxonomy": false,
+           "percent_estimate": 5.82
+          }
+         ],
+         "id": "en:vitamina C",
+         "is_in_taxonomy": false,
+         "percent_estimate": 5.82
+        },
+        {
+         "ingredients": [
+          {
+           "id": "en:acetato de DL-alfa-tocoferila",
+           "is_in_taxonomy": false,
+           "percent_estimate": 1.79
+          }
+         ],
+         "id": "en:vitamina E",
+         "is_in_taxonomy": false,
+         "percent_estimate": 1.79
+        },
+        {
+         "ingredients": [
+          {
+           "id": "en:acetato de retinila",
+           "is_in_taxonomy": false,
+           "percent_estimate": 0.9
+          }
+         ],
+         "id": "en:vitamina A",
+         "is_in_taxonomy": false,
+         "percent_estimate": 0.9
+        },
+        {
+         "ingredients": [
+          {
+           "id": "en:colecalciferol",
+           "is_in_taxonomy": false,
+           "percent_estimate": 0.55
+          }
+         ],
+         "id": "en:e vitamina D",
+         "is_in_taxonomy": false,
+         "percent_estimate": 0.55
+        }
+       ],
+       "id": "en:vitaminas",
+       "is_in_taxonomy": false,
+       "percent_estimate": 9.06
+      },
+      {
+       "id": "en:estabilizantes citrato de sódio",
+       "is_in_taxonomy": false,
+       "percent_estimate": 5.55
+      },
+      {
+       "id": "en:trifosfato de sódio",
+       "is_in_taxonomy": false,
+       "percent_estimate": 3.8
+      },
+      {
+       "id": "en:monofosfato de sódio e difosfato de sódio",
+       "is_in_taxonomy": false,
+       "percent_estimate": 2.79
+      },
+      {
+       "ingredients": [
+        {
+         "id": "en:CONTÉM LEITE",
+         "is_in_taxonomy": false,
+         "percent_estimate": 1.46
+        },
+        {
+         "id": "en:CONTÉM LACTOSE",
+         "is_in_taxonomy": false,
+         "percent_estimate": 0.45
+        },
+        {
+         "id": "en:NÃO CONTÉM GLÚTEN",
+         "is_in_taxonomy": false,
+         "percent_estimate": 0.23
+        }
+       ],
+       "id": "en:ALÉRGICOS",
+       "is_in_taxonomy": false,
+       "percent_estimate": 2.14
+      }
+     ],
+     "ingredients_analysis_tags": [
+      "en:palm-oil-content-unknown",
+      "en:vegan-status-unknown",
+      "en:vegetarian-status-unknown"
+     ],
+     "serving_quantity": 200.0,
+     "serving_quantity_unit": "g",
+     "serving_size": "200 g",
+     "nutrient_levels": {
+      "fat": "low",
+      "salt": "low",
+      "saturated-fat": "low",
+      "sugars": "low"
+     },
+     "nutrition_data_per": "100g",
+     "nutrition_data_prepared_per": "100g",
+     "nutriments": {
+      "energy-kcal_100g": 42.0,
+      "energy-kj_100g": 177.85,
+      "fat_100g": 1.2,
+      "saturated-fat_100g": 0.75,
+      "carbohydrates_100g": 4.65,
+      "sugars_100g": 4.65,
+      "proteins_100g": 3.2,
+      "fiber_100g": 0.0,
+      "salt_100g": 0.07875,
+      "sodium_100g": 0.063
+     },
+     "nutriscore_data": {
+      "is_fat_oil_nuts_seeds": 0,
+      "negative_points": 6,
+      "score": -1,
+      "positive_points": 7,
+      "is_water": 0,
+      "grade": "b",
+      "positive_points_max": 18,
+      "positive_nutrients": [
+       "proteins",
+       "fiber",
+       "fruits_vegetables_legumes"
+      ],
+      "is_red_meat_product": 0,
+      "is_cheese": 0,
+      "is_beverage": 1,
+      "count_proteins": 1,
+      "negative_points_max": 54,
+      "count_proteins_reason": "beverage",
+      "components": {
+       "negative": [
+        {
+         "points": 3,
+         "value": 177.85,
+         "points_max": 10,
+         "id": "energy",
+         "unit": "kJ"
+        },
+        {
+         "id": "sugars",
+         "unit": "g",
+         "points_max": 10,
+         "value": 4.65,
+         "points": 3
+        },
+        {
+         "id": "saturated_fat",
+         "unit": "g",
+         "points_max": 10,
+         "value": 0.75,
+         "points": 0
+        },
+        {
+         "value": 0.08,
+         "points": 0,
+         "unit": "g",
+         "id": "salt",
+         "points_max": 20
+        },
+        {
+         "value": 0,
+         "points": 0,
+         "id": "non_nutritive_sweeteners",
+         "unit": "number",
+         "points_max": 4
+        }
+       ],
+       "positive": [
+        {
+         "id": "proteins",
+         "unit": "g",
+         "points_max": 7,
+         "value": 3.2,
+         "points": 7
+        },
+        {
+         "points_max": 5,
+         "id": "fiber",
+         "unit": "g",
+         "points": 0,
+         "value": 0
+        },
+        {
+         "points": 0,
+         "value": 0,
+         "points_max": 6,
+         "unit": "%",
+         "id": "fruits_vegetables_legumes"
+        }
+       ]
+      }
+     },
+     "nutriscore_grade": "b",
+     "popularity_key": 3,
+     "popularity_tags": [
+      "top-75-percent-scans-2023",
+      "top-80-percent-scans-2023",
+      "top-85-percent-scans-2023",
+      "top-90-percent-scans-2023",
+      "top-50000-us-scans-2023",
+      "top-100000-us-scans-2023",
+      "top-country-us-scans-2023",
+      "top-5000-br-scans-2023",
+      "top-10000-br-scans-2023",
+      "top-50000-br-scans-2023",
+      "top-100000-br-scans-2023",
+      "top-75-percent-scans-2025",
+      "top-80-percent-scans-2025",
+      "top-85-percent-scans-2025",
+      "top-90-percent-scans-2025",
+      "top-500-br-scans-2025",
+      "top-1000-br-scans-2025",
+      "top-5000-br-scans-2025",
+      "top-10000-br-scans-2025",
+      "top-50000-br-scans-2025",
+      "top-100000-br-scans-2025",
+      "top-country-br-scans-2025",
+      "top-75-percent-scans-2026",
+      "top-80-percent-scans-2026",
+      "top-85-percent-scans-2026",
+      "top-90-percent-scans-2026",
+      "top-500-br-scans-2026",
+      "top-1000-br-scans-2026",
+      "top-5000-br-scans-2026",
+      "top-10000-br-scans-2026",
+      "top-50000-br-scans-2026",
+      "top-100000-br-scans-2026",
+      "top-country-br-scans-2026"
+     ],
+     "nutriscore_score": -1,
+     "completeness": 0.8,
+     "states_tags": [
+      "en:to-be-completed",
+      "en:nutrition-facts-completed",
+      "en:ingredients-completed",
+      "en:expiration-date-to-be-completed",
+      "en:packaging-code-to-be-completed",
+      "en:characteristics-to-be-completed",
+      "en:origins-to-be-completed",
+      "en:categories-completed",
+      "en:brands-completed",
+      "en:packaging-completed",
+      "en:quantity-completed",
+      "en:product-name-completed",
+      "en:photos-validated",
+      "en:packaging-photo-selected",
+      "en:nutrition-photo-selected",
+      "en:ingredients-photo-selected",
+      "en:front-photo-selected",
+      "en:photos-uploaded"
+     ],
+     "misc_tags": [
+      "en:ecobalyse-api-not-called",
+      "en:ecobalyse-ingredients-matched-between-0-and-9",
+      "en:ecobalyse-reference-quantity-from-product-quantity",
+      "en:environmental-score-changed",
+      "en:environmental-score-computed",
+      "en:environmental-score-missing-data-labels",
+      "en:environmental-score-missing-data-no-packagings",
+      "en:environmental-score-missing-data-origins",
+      "en:environmental-score-missing-data-packagings",
+      "en:environmental-score-missing-data-warning",
+      "en:estimated-ingredients-with-recipe-estimator-cvxpy",
+      "en:forest-footprint-computed",
+      "en:forest-footprint-grade-a",
+      "en:nutrients-not-estimated-from-ingredients-too-few-ingredients-with-nutrition-data",
+      "en:nutriscore-2021-b-2023-b",
+      "en:nutriscore-2021-same-as-2023",
+      "en:nutriscore-computed",
+      "en:nutrition-all-nutriscore-values-known",
+      "en:nutrition-data-per-serving",
+      "en:nutrition-fruits-vegetables-legumes-estimate-from-ingredients",
+      "en:nutrition-fruits-vegetables-nuts-estimate-from-ingredients",
+      "en:packagings-empty",
+      "en:packagings-not-complete",
+      "en:packagings-number-of-components-0",
+      "en:storage-conditions-not-set",
+      "en:number-of-uploaded-images-7-to-10",
+      "en:main-countries-br-ingredients-not-in-country-language",
+      "en:main-countries-br-only-1-field-in-country-language",
+      "en:main-countries-old-product-without-scans-in-2020"
+     ],
+     "data_quality_info_tags": [
+      "en:no-packaging-data",
+      "en:food-groups-1-known",
+      "en:food-groups-2-known",
+      "en:food-groups-3-unknown"
+     ],
+     "data_sources": "App - smoothie-openfoodfacts, Apps, App - Yuka, App - macrofactor",
+     "correctors_tags": [
+      "kingofrome11",
+      "yuka.sY2b0xO6T85zoF3NwEKvllFVf9nBnzXeESX4smeHn_qJIpnZOIhOs7D7HKs",
+      "kiliweb",
+      "macrofactor",
+      "foodless"
+     ],
+     "created_t": 1657826120,
+     "creator": "smoothie-app",
+     "editors_tags": [
+      "algum-br",
+      "bot-tags-and-languages",
+      "foodless",
+      "kiliweb",
+      "kingofrome11",
+      "macrofactor",
+      "roboto-app",
+      "smoothie-app",
+      "yuka.sY2b0xO6T85zoF3NwEKvllFVf9nBnzXeESX4smeHn_qJIpnZOIhOs7D7HKs"
+     ],
+     "last_editor": "foodless",
+     "last_modified_by": "foodless",
+     "last_modified_t": 1793055673,
+     "last_updated_t": 1793120245,
+     "photographers": [
+      "smoothie-app",
+      "kingofrome11",
+      "kiliweb",
+      "macrofactor"
+     ],
+     "rev": 42,
+     "product_name": "Leite Ninho",
+     "product_name_pt": "Leite Ninho Levinho",
+     "product_name_en": "Leite Ninho",
+     "ingredients_text": "ES: leite semidesnatado com 1,2% de gordura, minerais [cálcio (fosfato tricálcico), ferro (pirofosfato férrico) e zinco (sulfato de zinco)], vitaminas [vitamina C (ácido ascórbico), vitamina E (acetato de DL-alfa-tocoferila), vitamina A (acetato de retinila) e vitamina D (colecalciferol)], estabilizantes citrato de sódio, trifosfato de sódio, monofosfato de sódio e difosfato de sódio. ALÉRGICOS: CONTÉM LEITE. CONTÉM LACTOSE. NÃO CONTÉM GLÚTEN.",
+     "ingredients_text_en": "ES: leite semidesnatado com 1,2% de gordura, minerais [cálcio (fosfato tricálcico), ferro (pirofosfato férrico) e zinco (sulfato de zinco)], vitaminas [vitamina C (ácido ascórbico), vitamina E (acetato de DL-alfa-tocoferila), vitamina A (acetato de retinila) e vitamina D (colecalciferol)], estabilizantes citrato de sódio, trifosfato de sódio, monofosfato de sódio e difosfato de sódio. ALÉRGICOS: CONTÉM LEITE. CONTÉM LACTOSE. NÃO CONTÉM GLÚTEN.",
+     "images": {
+      "uploaded": {
+       "9": {
+        "uploaded_t": 1729389444,
+        "uploader": "macrofactor",
+        "sizes": {
+         "full": {
+          "h": 1027,
+          "w": 602
+         }
+        }
+       },
+       "8": {
+        "uploaded_t": 1729389441,
+        "uploader": "macrofactor",
+        "sizes": {
+         "full": {
+          "h": 1459,
+          "w": 786
+         }
+        }
+       },
+       "6": {
+        "uploaded_t": 1660089017,
+        "uploader": "kiliweb",
+        "sizes": {
+         "full": {
+          "h": 978,
+          "w": 486
+         }
+        }
+       },
+       "7": {
+        "uploaded_t": 1660089018,
+        "uploader": "kiliweb",
+        "sizes": {
+         "full": {
+          "h": 712,
+          "w": 587
+         }
+        }
+       },
+       "1": {
+        "uploaded_t": 1657826120,
+        "uploader": "smoothie-app",
+        "sizes": {
+         "full": {
+          "h": 2840,
+          "w": 1136
+         }
+        }
+       },
+       "3": {
+        "uploaded_t": 1657827616,
+        "uploader": "kingofrome11",
+        "sizes": {
+         "full": {
+          "h": 584,
+          "w": 1672
+         }
+        }
+       },
+       "2": {
+        "uploaded_t": 1657826301,
+        "uploader": "smoothie-app",
+        "sizes": {
+         "full": {
+          "h": 629,
+          "w": 1243
+         }
+        }
+       },
+       "4": {
+        "uploaded_t": 1657827754,
+        "uploader": "kingofrome11",
+        "sizes": {
+         "full": {
+          "h": 2844,
+          "w": 1820
+         }
+        }
+       },
+       "10": {
+        "uploaded_t": 1742163045,
+        "uploader": "macrofactor",
+        "sizes": {
+         "full": {
+          "h": 1700,
+          "w": 1275
+         }
+        }
+       },
+       "5": {
+        "uploaded_t": 1657827828,
+        "uploader": "kingofrome11",
+        "sizes": {
+         "full": {
+          "h": 949,
+          "w": 1440
+         }
+        }
+       }
+      },
+      "selected": {
+       "front": {
+        "pt": {
+         "rev": 35,
+         "imgid": 10,
+         "sizes": {
+          "full": {
+           "h": 1700,
+           "w": 1275
+          }
+         }
+        },
+        "en": {
+         "rev": 22,
+         "imgid": 6,
+         "sizes": {
+          "full": {
+           "h": 978,
+           "w": 486
+          }
+         }
+        }
+       },
+       "ingredients": {
+        "en": {
+         "rev": 7,
+         "imgid": 3,
+         "sizes": {
+          "full": {
+           "h": 584,
+           "w": 1672
+          }
+         }
+        }
+       },
+       "nutrition": {
+        "en": {
+         "rev": 24,
+         "imgid": 7,
+         "sizes": {
+          "full": {
+           "h": 712,
+           "w": 587
+          }
+         }
+        },
+        "pt": {
+         "rev": 30,
+         "imgid": 9,
+         "sizes": {
+          "full": {
+           "h": 1027,
+           "w": 602
+          }
+         }
+        }
+       },
+       "packaging": {
+        "en": {
+         "rev": 12,
+         "imgid": 5,
+         "sizes": {
+          "full": {
+           "h": 949,
+           "w": 1440
+          }
+         }
+        }
+       }
+      }
+     },
+     "image_front_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/front_en.22.400.jpg",
+     "image_front_small_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/front_en.22.200.jpg",
+     "image_front_thumb_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/front_en.22.100.jpg",
+     "image_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/front_en.22.400.jpg",
+     "image_small_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/front_en.22.200.jpg",
+     "image_thumb_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/front_en.22.100.jpg",
+     "image_ingredients_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/ingredients_en.7.400.jpg",
+     "image_ingredients_small_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/ingredients_en.7.200.jpg",
+     "image_ingredients_thumb_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/ingredients_en.7.100.jpg",
+     "image_nutrition_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/nutrition_en.24.400.jpg",
+     "image_nutrition_small_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/nutrition_en.24.200.jpg",
+     "image_nutrition_thumb_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/nutrition_en.24.100.jpg",
+     "image_packaging_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/packaging_en.12.400.jpg",
+     "image_packaging_small_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/packaging_en.12.200.jpg",
+     "image_packaging_thumb_url": "https://images.openfoodfacts.org/images/products/789/821/515/7427/packaging_en.12.100.jpg",
+     "_score": 22.857235
+    },
+    {
+     "last_indexed_datetime": "2026-12-03T17:31:38.932990+00:00",
+     "code": "7891000399590",
+     "obsolete": false,
+     "categories": [
+      "en:dairies",
+      "en:milks-liquid-and-powder",
+      "en:milks"
+     ],
+     "brands": [
+      "xx:nestle"
+     ],
+     "compared_to_category": "en:milks",
+     "lang": "en",
+     "lc": "en",
+     "languages": [
+      "en:english",
+      "en:portuguese",
+      "en:2",
+      "en:multilingual"
+     ],
+     "countries": [
+      "en:brazil"
+     ],
+     "states": [
+      "en:to-be-completed",
+      "en:nutrition-facts-completed",
+      "en:ingredients-to-be-completed",
+      "en:expiration-date-to-be-completed",
+      "en:packaging-code-to-be-completed",
+      "en:characteristics-to-be-completed",
+      "en:origins-to-be-completed",
+      "en:categories-completed",
+      "en:brands-completed",
+      "en:packaging-to-be-completed",
+      "en:quantity-to-be-completed",
+      "en:product-name-completed",
+      "en:photos-to-be-uploaded"
+     ],
+     "unique_scans_n": 3,
+     "scans_n": 5,
+     "nutrition_grades": "e",
+     "nutrition_grades_tags": [
+      "e"
+     ],
+     "environmental_score_grade": "d",
+     "environmental_score_score": 38,
+     "environmental_score": [
+      "d"
+     ],
+     "categories_properties_tags": [
+      "en:dairies",
+      "en:milks-liquid-and-powder",
+      "en:milks"
+     ],
+     "serving_quantity": 25.0,
+     "serving_quantity_unit": "g",
+     "serving_size": "25 g",
+     "nutrient_levels": {
+      "fat": "high",
+      "salt": "moderate",
+      "saturated-fat": "high",
+      "sugars": "high"
+     },
+     "nutrition_data_per": "100g",
+     "nutrition_data_prepared_per": "100g",
+     "nutriments": {
+      "energy-kcal_100g": 496.0,
+      "energy-kj_100g": 2059.2,
+      "fat_100g": 26.8,
+      "saturated-fat_100g": 17.6,
+      "carbohydrates_100g": 37.6,
+      "sugars_100g": 36.0,
+      "proteins_100g": 25.2,
+      "salt_100g": 0.98,
+      "sodium_100g": 0.392
+     },
+     "nutriscore_data": {
+      "is_water": 0,
+      "grade": "e",
+      "positive_points": 7,
+      "score": 27,
+      "negative_points": 34,
+      "is_fat_oil_nuts_seeds": 0,
+      "count_proteins": 1,
+      "negative_points_max": 54,
+      "count_proteins_reason": "beverage",
+      "components": {
+       "positive": [
+        {
+         "points_max": 7,
+         "id": "proteins",
+         "unit": "g",
+         "points": 7,
+         "value": 25.2
+        },
+        {
+         "points": 0,
+         "value": null,
+         "points_max": 5,
+         "unit": "g",
+         "id": "fiber"
+        },
+        {
+         "unit": "%",
+         "id": "fruits_vegetables_legumes",
+         "points_max": 6,
+         "value": null,
+         "points": 0
+        }
+       ],
+       "negative": [
+        {
+         "points": 10,
+         "value": 2059.2,
+         "points_max": 10,
+         "id": "energy",
+         "unit": "kJ"
+        },
+        {
+         "value": 36,
+         "points": 10,
+         "id": "sugars",
+         "unit": "g",
+         "points_max": 10
+        },
+        {
+         "points_max": 10,
+         "unit": "g",
+         "id": "saturated_fat",
+         "points": 10,
+         "value": 17.6
+        },
+        {
+         "points_max": 20,
+         "id": "salt",
+         "unit": "g",
+         "points": 4,
+         "value": 0.98
+        },
+        {
+         "value": null,
+         "points": 0,
+         "id": "non_nutritive_sweeteners",
+         "unit": "number",
+         "points_max": 4
+        }
+       ]
+      },
+      "is_cheese": 0,
+      "is_beverage": 1,
+      "positive_nutrients": [
+       "proteins",
+       "fiber",
+       "fruits_vegetables_legumes"
+      ],
+      "is_red_meat_product": 0,
+      "positive_points_max": 18
+     },
+     "nutriscore_grade": "e",
+     "popularity_key": 3,
+     "popularity_tags": [
+      "top-75-percent-scans-2025",
+      "top-80-percent-scans-2025",
+      "top-85-percent-scans-2025",
+      "top-90-percent-scans-2025",
+      "top-500-br-scans-2025",
+      "top-1000-br-scans-2025",
+      "top-5000-br-scans-2025",
+      "top-10000-br-scans-2025",
+      "top-50000-br-scans-2025",
+      "top-100000-br-scans-2025",
+      "top-country-br-scans-2025"
+     ],
+     "nutriscore_score": 27,
+     "completeness": 0.4,
+     "states_tags": [
+      "en:to-be-completed",
+      "en:nutrition-facts-completed",
+      "en:ingredients-to-be-completed",
+      "en:expiration-date-to-be-completed",
+      "en:packaging-code-to-be-completed",
+      "en:characteristics-to-be-completed",
+      "en:origins-to-be-completed",
+      "en:categories-completed",
+      "en:brands-completed",
+      "en:packaging-to-be-completed",
+      "en:quantity-to-be-completed",
+      "en:product-name-completed",
+      "en:photos-to-be-uploaded"
+     ],
+     "misc_tags": [
+      "en:environmental-score-changed",
+      "en:environmental-score-computed",
+      "en:environmental-score-grade-changed",
+      "en:environmental-score-missing-data-labels",
+      "en:environmental-score-missing-data-no-packagings",
+      "en:environmental-score-missing-data-origins",
+      "en:environmental-score-missing-data-packagings",
+      "en:environmental-score-missing-data-warning",
+      "en:nutrients-not-estimated-from-ingredients-no-ingredients",
+      "en:nutriscore-2021-e-2023-e",
+      "en:nutriscore-2021-same-as-2023",
+      "en:nutriscore-computed",
+      "en:nutriscore-missing-fiber",
+      "en:nutrition-data-per-serving",
+      "en:nutrition-no-fiber-or-fruits-vegetables-nuts",
+      "en:nutrition-no-fruits-vegetables-nuts",
+      "en:packagings-empty",
+      "en:packagings-not-complete",
+      "en:packagings-number-of-components-0",
+      "en:main-countries-br-ingredients-not-in-country-language",
+      "en:main-countries-br-only-1-field-in-country-language",
+      "en:main-countries-old-product-without-scans-in-2020"
+     ],
+     "data_quality_info_tags": [
+      "en:no-packaging-data",
+      "en:food-groups-1-known",
+      "en:food-groups-2-known",
+      "en:food-groups-3-unknown"
+     ],
+     "data_sources": "App - macrofactor, Apps",
+     "correctors_tags": [
+      "macrofactor"
+     ],
+     "created_t": 1723152750,
+     "creator": "foodvisor",
+     "editors_tags": [
+      "foodvisor",
+      "macrofactor",
+      "migucastel",
+      "new-nutrition-bot"
+     ],
+     "last_editor": "migucastel",
+     "last_modified_by": "migucastel",
+     "last_modified_t": 1777766619,
+     "last_updated_t": 1777766619,
+     "rev": 4,
+     "product_name": "Leite em pó - Ninho",
+     "product_name_pt": "Leite em Pó Integral Ninho",
+     "product_name_en": "Leite em pó - Ninho",
+     "images": {
+      "uploaded": {},
+      "selected": {}
+     },
+     "_score": 17.899393
+    },
+    {
+     "last_indexed_datetime": "2026-12-03T17:30:01.288894+00:00",
+     "code": "7891000397077",
+     "obsolete": false,
+     "categories": [
+      "en:beverages-and-beverages-preparations",
+      "en:beverages",
+      "en:dairies",
+      "en:dried-products",
+      "en:milks-liquid-and-powder",
+      "en:dried-products-to-be-rehydrated",
+      "en:milks",
+      "en:dehydrated-beverages",
+      "en:skimmed-milks",
+      "en:milk-powders"
+     ],
+     "brands": [
+      "xx:nestle"
+     ],
+     "compared_to_category": "en:milk-powders",
+     "lang": "pt",
+     "lc": "pt",
+     "languages": [
+      "en:english",
+      "en:portuguese",
+      "en:2",
+      "en:multilingual"
+     ],
+     "quantity": "350g",
+     "product_quantity": 350.0,
+     "product_quantity_unit": "g",
+     "countries": [
+      "en:brazil"
+     ],
+     "states": [
+      "en:to-be-completed",
+      "en:nutrition-facts-completed",
+      "en:ingredients-completed",
+      "en:expiration-date-to-be-completed",
+      "en:packaging-code-to-be-completed",
+      "en:characteristics-to-be-completed",
+      "en:origins-to-be-completed",
+      "en:categories-completed",
+      "en:brands-completed",
+      "en:packaging-to-be-completed",
+      "en:quantity-completed",
+      "en:product-name-completed",
+      "en:photos-to-be-validated",
+      "en:packaging-photo-to-be-selected",
+      "en:nutrition-photo-to-be-selected",
+      "en:ingredients-photo-to-be-selected",
+      "en:front-photo-selected",
+      "en:photos-uploaded"
+     ],
+     "ingredients_tags": [
+      "en:whole-milk",
+      "en:dairy",
+      "en:milk",
+      "en:minerals",
+      "en:iron",
+      "en:zinc",
+      "en:vitamins",
+      "en:vitamin-c",
+      "en:vitamin-e",
+      "en:vitamin-a",
+      "pt:vitamin-d",
+      "en:cholecalciferol",
+      "en:vitamin-d",
+      "en:calcium",
+      "en:ferric-diphosphate",
+      "en:zinc-sulfate",
+      "pt:i-ascorbato-de-sodio",
+      "pt:acetato-de-dl-alfa-tocoferila",
+      "pt:acetato-de-retinila",
+      "en:e170i",
+      "en:e170",
+      "en:e509"
+     ],
+     "ingredients_analysis": [
+      "en:palm-oil-free",
+      "en:non-vegan",
+      "en:vegetarian-status-unknown"
+     ],
+     "ingredients_n": 19,
+     "known_ingredients_n": 15,
+     "unknown_ingredients_n": 4,
+     "unique_scans_n": 2,
+     "scans_n": 2,
+     "nutrition_grades": "unknown",
+     "nutrition_grades_tags": [
+      "unknown"
+     ],
+     "environmental_score_grade": "f",
+     "environmental_score_score": -20,
+     "environmental_score": [
+      "f"
+     ],
+     "nova_group": 1,
+     "uploaded_images": [
+      {
+       "uploaded_t": 1754570022,
+       "uploader": "gianella73",
+       "sizes": {
+        "full": {
+         "h": 4000,
+         "w": 3000
+        }
+       }
+      },
+      {
+       "uploaded_t": 1781385840,
+       "uploader": "foodless",
+       "sizes": {
+        "full": {
+         "h": 4096,
+         "w": 2120
+        }
+       }
+      },
+      {
+       "uploaded_t": 1779224077,
+       "uploader": "foodless",
+       "sizes": {
+        "full": {
+         "h": 4096,
+         "w": 2120
+        }
+       }
+      }
+     ],
+     "selected_images": {
+      "front": [
+       {
+        "rev": 16,
+        "sizes": {
+         "full": {
+          "h": 4096,
+          "w": 2120
+         }
+        }
+       }
+      ]
+     },
+     "last_image_t": 1781385841,
+     "additives_n": 0,
+     "allergens": [
+      "en:milk"
+     ],
+     "vitamins": [
+      "en:vitamin-c",
+      "en:vitamin-e",
+      "en:vitamin-a",
+      "en:vitamin-d",
+      "en:cholecalciferol"
+     ],
+     "minerals": [
+      "en:mineral",
+      "en:calcium",
+      "en:calcium-carbonate",
+      "en:calcium-chloride",
+      "en:iron",
+      "en:ferric-diphosphate",
+      "en:zinc",
+      "en:zinc-sulfate"
+     ],
+     "categories_properties_tags": [
+      "en:beverages-and-beverages-preparations",
+      "en:beverages",
+      "en:dairies",
+      "en:dried-products",
+      "en:milks-liquid-and-powder",
+      "en:dried-products-to-be-rehydrated",
+      "en:milks",
+      "en:dehydrated-beverages",
+      "en:skimmed-milks",
+      "en:milk-powders"
+     ],
+     "ingredients": [
+      {
+       "id": "en:whole-milk",
+       "is_in_taxonomy": true,
+       "percent_estimate": 54.5454545454545,
+       "percent_max": 100.0,
+       "percent_min": 9.09090909090909
+      },
+      {
+       "ingredients": [
+        {
+         "ingredients": [
+          {
+           "id": "en:e170i",
+           "is_in_taxonomy": true,
+           "percent_estimate": 11.3636363636364,
+           "percent_max": 50.0,
+           "percent_min": 0.0
+          },
+          {
+           "id": "en:e509",
+           "is_in_taxonomy": true,
+           "percent_estimate": 11.3636363636364,
+           "percent_max": 25.0,
+           "percent_min": 0.0
+          }
+         ],
+         "id": "en:calcium",
+         "is_in_taxonomy": true,
+         "percent_estimate": 22.7272727272727,
+         "percent_max": 50.0,
+         "percent_min": 0.0
+        }
+       ],
+       "id": "en:minerals",
+       "is_in_taxonomy": true,
+       "percent_estimate": 22.7272727272727,
+       "percent_max": 50.0,
+       "percent_min": 0.0
+      },
+      {
+       "ingredients": [
+        {
+         "id": "en:ferric-diphosphate",
+         "is_in_taxonomy": true,
+         "percent_estimate": 11.3636363636364,
+         "percent_max": 33.3333333333333,
+         "percent_min": 0.0
+        }
+       ],
+       "id": "en:iron",
+       "is_in_taxonomy": true,
+       "percent_estimate": 11.3636363636364,
+       "percent_max": 33.3333333333333,
+       "percent_min": 0.0
+      },
+      {
+       "ingredients": [
+        {
+         "id": "en:zinc-sulfate",
+         "is_in_taxonomy": true,
+         "percent_estimate": 5.68181818181818,
+         "percent_max": 25.0,
+         "percent_min": 0.0
+        }
+       ],
+       "id": "en:zinc",
+       "is_in_taxonomy": true,
+       "percent_estimate": 5.68181818181818,
+       "percent_max": 25.0,
+       "percent_min": 0.0
+      },
+      {
+       "id": "en:vitamins",
+       "is_in_taxonomy": true,
+       "percent_estimate": 2.84090909090909,
+       "percent_max": 20.0,
+       "percent_min": 0.0
+      },
+      {
+       "ingredients": [
+        {
+         "id": "pt:i-ascorbato-de-sodio",
+         "is_in_taxonomy": false,
+         "percent_estimate": 1.42045454545455,
+         "percent_max": 16.6666666666667,
+         "percent_min": 0.0
+        }
+       ],
+       "id": "en:vitamin-c",
+       "is_in_taxonomy": true,
+       "percent_estimate": 1.42045454545455,
+       "percent_max": 16.6666666666667,
+       "percent_min": 0.0
+      },
+      {
+       "ingredients": [
+        {
+         "id": "pt:acetato-de-dl-alfa-tocoferila",
+         "is_in_taxonomy": false,
+         "percent_estimate": 0.710227272727273,
+         "percent_max": 14.2857142857143,
+         "percent_min": 0.0
+        }
+       ],
+       "id": "en:vitamin-e",
+       "is_in_taxonomy": true,
+       "percent_estimate": 0.710227272727273,
+       "percent_max": 14.2857142857143,
+       "percent_min": 0.0
+      },
+      {
+       "ingredients": [
+        {
+         "id": "pt:acetato-de-retinila",
+         "is_in_taxonomy": false,
+         "percent_estimate": 0.35511363636364,
+         "percent_max": 12.5,
+         "percent_min": 0.0
+        }
+       ],
+       "id": "en:vitamin-a",
+       "is_in_taxonomy": true,
+       "percent_estimate": 0.35511363636364,
+       "percent_max": 12.5,
+       "percent_min": 0.0
+      },
+      {
+       "id": "en:vitamins",
+       "is_in_taxonomy": true,
+       "percent_estimate": 0.17755681818182,
+       "percent_max": 11.1111111111111,
+       "percent_min": 0.0
+      },
+      {
+       "id": "pt:vitamin-d",
+       "is_in_taxonomy": false,
+       "percent_estimate": 0.0887784090909065,
+       "percent_max": 10.0,
+       "percent_min": 0.0
+      },
+      {
+       "id": "en:cholecalciferol",
+       "is_in_taxonomy": true,
+       "percent_estimate": 0.0887784090909065,
+       "percent_max": 9.09090909090909,
+       "percent_min": 0.0
+      }
+     ],
+     "ingredients_analysis_tags": [
+      "en:palm-oil-free",
+      "en:non-vegan",
+      "en:vegetarian-status-unknown"
+     ],
+     "serving_quantity": 25.0,
+     "serving_quantity_unit": "g",
+     "serving_size": "25g",
+     "nutrition_data_per": "100g",
+     "nutrition_data_prepared_per": "100g",
+     "nutriments": {
+      "energy-kcal_100g": 432.0,
+      "energy-kj_100g": 1813.6,
+      "fat_100g": 15.2,
+      "saturated-fat_100g": 10.4,
+      "carbohydrates_100g": 44.0,
+      "sugars_100g": 44.0,
+      "proteins_100g": 29.6,
+      "fiber_100g": 0.0,
+      "salt_100g": 1.14,
+      "sodium_100g": 0.456,
+      "alcohol_100g": 0.0
+     },
+     "nutriscore_grade": "unknown",
+     "popularity_key": 10,
+     "popularity_tags": [
+      "top-75-percent-scans-2025",
+      "top-80-percent-scans-2025",
+      "top-85-percent-scans-2025",
+      "top-90-percent-scans-2025",
+      "top-5000-br-scans-2025",
+      "top-10000-br-scans-2025",
+      "top-50000-br-scans-2025",
+      "top-100000-br-scans-2025",
+      "top-country-br-scans-2025",
+      "top-75-percent-scans-2026",
+      "top-80-percent-scans-2026",
+      "top-85-percent-scans-2026",
+      "top-90-percent-scans-2026",
+      "top-500-br-scans-2026",
+      "top-1000-br-scans-2026",
+      "top-5000-br-scans-2026",
+      "top-10000-br-scans-2026",
+      "top-50000-br-scans-2026",
+      "top-100000-br-scans-2026",
+      "top-country-br-scans-2026"
+     ],
+     "completeness": 0.6625,
+     "states_tags": [
+      "en:to-be-completed",
+      "en:nutrition-facts-completed",
+      "en:ingredients-completed",
+      "en:expiration-date-to-be-completed",
+      "en:packaging-code-to-be-completed",
+      "en:characteristics-to-be-completed",
+      "en:origins-to-be-completed",
+      "en:categories-completed",
+      "en:brands-completed",
+      "en:packaging-to-be-completed",
+      "en:quantity-completed",
+      "en:product-name-completed",
+      "en:photos-to-be-validated",
+      "en:packaging-photo-to-be-selected",
+      "en:nutrition-photo-to-be-selected",
+      "en:ingredients-photo-to-be-selected",
+      "en:front-photo-selected",
+      "en:photos-uploaded"
+     ],
+     "misc_tags": [
+      "en:environmental-score-changed",
+      "en:environmental-score-computed",
+      "en:environmental-score-grade-changed",
+      "en:environmental-score-missing-data-labels",
+      "en:environmental-score-missing-data-no-packagings",
+      "en:environmental-score-missing-data-origins",
+      "en:environmental-score-missing-data-packagings",
+      "en:environmental-score-missing-data-warning",
+      "en:nutrients-not-estimated-from-ingredients-too-few-ingredients-with-nutrition-data",
+      "en:nutriscore-missing-prepared-nutrition-data",
+      "en:nutriscore-not-computed",
+      "en:nutrition-data-per-serving",
+      "en:nutrition-no-fiber-or-fruits-vegetables-nuts",
+      "en:nutrition-no-fruits-vegetables-nuts",
+      "en:packagings-empty",
+      "en:packagings-not-complete",
+      "en:packagings-number-of-components-0",
+      "en:main-countries-old-product-without-scans-in-2020"
+     ],
+     "data_quality_info_tags": [
+      "en:no-packaging-data",
+      "en:ingredients-percent-analysis-ok",
+      "en:food-groups-1-known",
+      "en:food-groups-2-known",
+      "en:food-groups-3-unknown"
+     ],
+     "data_sources": "App - smoothie-openfoodfacts, Apps",
+     "correctors_tags": [
+      "smoothie-app",
+      "gianella73",
+      "foythz",
+      "foodless"
+     ],
+     "created_t": 1718790341,
+     "creator": "foodvisor",
+     "editors_tags": [
+      "foodless",
+      "foodvisor",
+      "foythz",
+      "gianella73",
+      "new-nutrition-bot",
+      "smoothie-app"
+     ],
+     "last_editor": "foodless",
+     "last_modified_by": "foodless",
+     "last_modified_t": 1781385841,
+     "last_updated_t": 1793123936,
+     "photographers": [
+      "gianella73",
+      "foodless"
+     ],
+     "rev": 16,
+     "product_name": "Leite em Pó Ninho Adulto Semi Desnatado",
+     "product_name_pt": "Leite em Pó Ninho Adulto Semi Desnatado",
+     "product_name_en": "Leite ninho semi desnatado",
+     "ingredients_text": "Leite integral, minerais [cálcio (carbonato de cálcio e cloreto de cálcio), ferro (pirofosfato férrico) e zinco (sulfato de zinco)] e vitaminas [vitamina C (I-ascorbato de sódio), vitamina E (acetato de dl-alfa tocoferila), vitamina A (acetato de retinila) e vitamina D (colecalciferol)].",
+     "ingredients_text_pt": "Leite integral, minerais [cálcio (carbonato de cálcio e cloreto de cálcio), ferro (pirofosfato férrico) e zinco (sulfato de zinco)] e vitaminas [vitamina C (I-ascorbato de sódio), vitamina E (acetato de dl-alfa tocoferila), vitamina A (acetato de retinila) e vitamina D (colecalciferol)].",
+     "images": {
+      "uploaded": {
+       "1": {
+        "uploaded_t": 1754570022,
+        "uploader": "gianella73",
+        "sizes": {
+         "full": {
+          "h": 4000,
+          "w": 3000
+         }
+        }
+       },
+       "3": {
+        "uploaded_t": 1781385840,
+        "uploader": "foodless",
+        "sizes": {
+         "full": {
+          "h": 4096,
+          "w": 2120
+         }
+        }
+       },
+       "2": {
+        "uploaded_t": 1779224077,
+        "uploader": "foodless",
+        "sizes": {
+         "full": {
+          "h": 4096,
+          "w": 2120
+         }
+        }
+       }
+      },
+      "selected": {
+       "front": {
+        "pt": {
+         "rev": 16,
+         "sizes": {
+          "full": {
+           "h": 4096,
+           "w": 2120
+          }
+         }
+        }
+       }
+      }
+     },
+     "image_front_url": "https://images.openfoodfacts.org/images/products/789/100/039/7077/front_pt.16.400.jpg",
+     "image_front_small_url": "https://images.openfoodfacts.org/images/products/789/100/039/7077/front_pt.16.200.jpg",
+     "image_front_thumb_url": "https://images.openfoodfacts.org/images/products/789/100/039/7077/front_pt.16.100.jpg",
+     "image_url": "https://images.openfoodfacts.org/images/products/789/100/039/7077/front_pt.16.400.jpg",
+     "image_small_url": "https://images.openfoodfacts.org/images/products/789/100/039/7077/front_pt.16.200.jpg",
+     "image_thumb_url": "https://images.openfoodfacts.org/images/products/789/100/039/7077/front_pt.16.100.jpg",
+     "_score": 17.79943
+    }
+   ],
+   "aggregations": null,
+   "facets": {},
+   "charts": {},
+   "page": 1,
+   "page_size": 3,
+   "page_count": 9,
+   "debug": null,
+   "took": 5,
+   "timed_out": false,
+   "count": 25,
+   "is_count_exact": true,
+   "warnings": null
+  }
+ }
+}

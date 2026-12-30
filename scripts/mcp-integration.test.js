@@ -25,7 +25,7 @@ process.env.NODE_ENV = 'test';
 // Node-ABI mismatch on better-sqlite3 (e.g. running against a Node
 // build that doesn't match the .node binary compiled for the Docker
 // image) skips the suite with a clear diagnostic instead of crashing.
-// The Docker container runs Node 20 with a matching binding, so this
+// The Docker container runs Node 24 with a matching binding, so this
 // suite always runs there.
 let db, registerReadTools, registerWriteTools, registerDestroyTools;
 try {
@@ -199,10 +199,22 @@ test('log_meal expands saved meal items into diary and preserves per-item source
   assert.equal(banana.source_meal_id, breakfastMealId); // stamped
 });
 
-test('log_meal REFUSES recipes', async () => {
-  const r = await server.call('log_meal', { meal_id: breakfastRecipeId, date: '2026-08-08' });
+test('log_meal logs a recipe as one entry, servings as its quantity (#331)', async () => {
+  const r = await server.call('log_meal', { meal_id: breakfastRecipeId, date: '2026-08-07', servings: 2 });
+  assert.equal(r.isError, undefined);
+  assert.equal(_json(r).logged.item_count, 1);
+  const items = JSON.parse(db.prepare(`SELECT items FROM diary WHERE user_id = ? AND date = '2026-08-07'`).get(userId).items);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].name, 'Overnight Oats');
+  assert.equal(items[0].is_recipe, 1);
+  assert.equal(items[0].quantity, 2);
+  assert.equal(items[0].source_meal_id, breakfastRecipeId);
+});
+
+test('log_meal refuses servings for a meal', async () => {
+  const r = await server.call('log_meal', { meal_id: breakfastMealId, date: '2026-08-07', servings: 2 });
   assert.equal(r.isError, true);
-  assert.match(_text(r), /is a recipe/i);
+  assert.match(_text(r), /servings is for recipes/);
 });
 
 test('search_meals returns the seeded meal and excludes recipes by default', async () => {

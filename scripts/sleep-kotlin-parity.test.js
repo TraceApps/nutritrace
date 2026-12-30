@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { render, OUT } from './gen-sleep-kotlin-test.mjs';
+import { render, OUT, renderHrv, OUT_HRV } from './gen-sleep-kotlin-test.mjs';
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
 const worker = read('../android/app/src/main/java/com/nutritrace/app/HealthConnectSyncWorker.kt');
@@ -23,6 +23,14 @@ test('the Kotlin fixture test is generated from the current fixtures', () => {
     'fixtures changed: run `node scripts/gen-sleep-kotlin-test.mjs` and commit the result');
 });
 
+test('#279: the Kotlin HRV fixture test is generated from the current fixtures', () => {
+  assert.equal(readFileSync(OUT_HRV, 'utf8'), renderHrv(),
+    'fixtures changed: run `node scripts/gen-sleep-kotlin-test.mjs` and commit the result');
+  const { cases } = JSON.parse(read('./fixtures/hrv-nights.json'));
+  const kt = readFileSync(OUT_HRV, 'utf8');
+  for (const c of cases) assert.ok(kt.includes(JSON.stringify(c.name).replace(/\$/g, '\\$')), c.name);
+});
+
 test('every fixture case reaches the Kotlin test', () => {
   const { cases } = JSON.parse(read('./fixtures/sleep-sessions.json'));
   const kt = readFileSync(OUT, 'utf8');
@@ -30,9 +38,10 @@ test('every fixture case reaches the Kotlin test', () => {
 });
 
 test('the worker hands every session to SleepDerivation', () => {
-  const block = worker.slice(worker.indexOf('// Sleep: every session of the night'), worker.indexOf('// Body fat (latest)'));
-  assert.match(block, /val sleepFrom = day\.minusDays\(1\)\.atStartOfDay\(zone\)\.toInstant\(\)/);
-  assert.match(block, /out\.putAll\(SleepDerivation\.derive\(sessions, day\.toString\(\), zone\)\)/);
+  // Each day read gets the night that ended on it (#294).
+  const block = worker.slice(worker.indexOf('// Sleep: every session of each night'), worker.indexOf('return out', worker.indexOf('// Sleep: every session of each night')));
+  assert.match(block, /val sleepFrom = dayStart\(days\.first\(\)\.minusDays\(1\)\)/);
+  assert.match(block, /for \(d in days\) out\.getValue\(d\.toString\(\)\)\.putAll\(SleepDerivation\.derive\(sessions, d\.toString\(\), zone\)\)/);
   assert.match(block, /origin = r\.metadata\.dataOrigin\.packageName/);
   assert.doesNotMatch(block, /lastOrNull\(\)/, 'no more "keep the last record"');
   assert.doesNotMatch(worker, /sleep_awake_min/, 'the non-canonical awake id is gone');

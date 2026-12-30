@@ -3,7 +3,7 @@
  * (src/lib/aiChat.js) and in the server's proxy (server/routes/ai.js).
  *
  * The lists were checked against the vendors' model and deprecation pages on
- * 2026-10-09. These tests keep the two copies identical, keep shut-down and
+ * 2026-12-27. These tests keep the two copies identical, keep shut-down and
  * renamed IDs working for anyone who saved them, and keep the picker to
  * models a new user can actually use.
  */
@@ -28,11 +28,11 @@ test.after(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 const ids = provider => client.AI_MODELS[provider].map(m => m.value).filter(v => v !== '__custom__');
 
 test('the picker lists the current models, with the cheapest and the most capable marked', () => {
-  assert.deepEqual(ids('claude'), ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-1',
-    'claude-sonnet-5', 'claude-opus-5', 'claude-fable-5', 'claude-opus-4-8']);
-  assert.deepEqual(ids('openai'), ['gpt-6-luna', 'gpt-5.6-terra', 'gpt-5.6-sol', 'gpt-5.6-luna', 'gpt-4o-mini', 'gpt-4o']);
-  // Trace needs tool calls over Chat Completions, which GPT-6.1 Sol and GPT-6 Astra don't do.
-  assert.ok(!ids('openai').includes('gpt-6.1-sol') && !ids('openai').includes('gpt-6-astra'));
+  assert.deepEqual(ids('claude'), ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6', 'claude-fable-5-2',
+    'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-1']);
+  assert.deepEqual(ids('openai'), ['gpt-6-luna', 'gpt-5.6-terra', 'gpt-5.6-sol', 'gpt-5.6-luna']);
+  // Trace needs tool calls over Chat Completions, which the GPT-6 models above Luna don't do.
+  assert.ok(ids('openai').every(m => !/^gpt-6(?!-luna)/.test(m)));
   assert.deepEqual(ids('gemini'), ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash',
     'gemini-3.1-pro-preview', 'gemini-3.6-flash']);
   for (const p of ['claude', 'openai', 'gemini']) {
@@ -69,6 +69,8 @@ test('saved models: renamed ones go out under the new name, shut-down Gemini one
   assert.equal(g(''), 'gemini-3.8-flash');
   assert.equal(client.renamedModel('gpt-5.6'), 'gpt-5.6-sol');
   assert.equal(client.renamedModel('claude-opus-5'), 'claude-opus-5');
+  // Shut down by OpenAI on 2027-01-14; its own replacement is GPT-6 Luna.
+  for (const gone of ['gpt-4o', 'gpt-4o-mini']) assert.equal(client.renamedModel(gone), 'gpt-6-luna');
   // OpenAI-compatible endpoints name their own models: never renamed there.
   const src = readFileSync(new URL('../src/lib/aiChat.js', import.meta.url), 'utf8');
   assert.match(src, /case 'openai':\s+return _callOpenAIWithTools\(apiKey, renamedModel\(model\)/);
@@ -90,4 +92,23 @@ test('Settings search finds the AI section by the new model names', () => {
   const settings = readFileSync(new URL('../src/routes/Settings.svelte', import.meta.url), 'utf8');
   const ai = settings.match(/^\s*ai:\s*\[([^\]]*)\]/m)[1];
   for (const kw of ['fable', 'luna', 'sol', 'terra', 'flash']) assert.match(ai, new RegExp(`'${kw}'`), kw);
+});
+
+test('Custom Model ID sits above its field, so the label stays on one line at phone width', () => {
+  const trace = readFileSync(new URL('../src/components/settings/SettingsTrace.svelte', import.meta.url), 'utf8');
+  const block = trace.slice(trace.indexOf("{#if aiModelSelectVal === '__custom__'}"), trace.indexOf('custom_model_hint'));
+  assert.match(block, /<label class="form-label" for="ai-custom-model">\{\$_\('settings_trace\.labels\.custom_model_id'\)\}<\/label>/);
+  assert.match(block, /<input id="ai-custom-model" class="input" style="width:100%"/);
+  assert.doesNotMatch(block, /setting-label|width:220px/);
+});
+
+test('Provider and Model keep their label on one line and let the picker beside it give way', () => {
+  const trace = readFileSync(new URL('../src/components/settings/SettingsTrace.svelte', import.meta.url), 'utf8');
+  for (const key of ['provider', 'model']) {
+    const rows = trace.match(new RegExp(`<span class="setting-label[^"]*">\\{\\$_\\('settings_trace\\.labels\\.${key}'\\)\\}</span>\\s*(?:\\{#if envLocks\\.ai\\}\\s*)?<(?:select|input) class="[^"]*"`, 'g'));
+    assert.ok(rows?.length, key);
+    for (const r of rows) assert.match(r, /setting-label pick-label">[\s\S]*class="[^"]*\bpick"/, r);
+  }
+  assert.match(trace, /\.setting-row > \.pick-label \{ flex: 0 0 auto; \}/);
+  assert.match(trace, /\.setting-row > \.pick \{ flex: 0 1 auto; min-width: 0;/);
 });

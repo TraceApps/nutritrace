@@ -7,6 +7,9 @@
 
 import { Capacitor } from '@capacitor/core';
 import { originalUrlForCachedImage } from './image-cache-map.js';
+import { classifyServerAddress } from './local-address.js';
+import { mirroredConfirmation, blockedError } from './plain-http.js';
+import { serverMediaUrl, serverMediaSource } from './server-media.js';
 
 /**
  * True when running inside the Capacitor native shell (Android / iOS).
@@ -79,6 +82,9 @@ export function needsNativeSetup() {
 export function setAuthToken(token) {
   if (token) localStorage.setItem('nt:authToken', token);
   else localStorage.removeItem('nt:authToken');
+  // A sign-in means the server has accounts: the next launch knows it
+  // before the server answers (stores/auth.js). Signing out keeps it.
+  if (token) localStorage.setItem('nt:cachedUserMgmt', '1');
   _mirrorAuthToSyncMeta();
 }
 
@@ -96,6 +102,10 @@ export function getAuthToken() {
  * private data directory, not world-readable. Future improvement could swap
  * the auth_token row for EncryptedSharedPreferences.
  *
+ * 'server_http_ok' is the server URL again when it is plain http:// to a
+ * server on your own network that you said Connect Anyway to, and empty
+ * otherwise; the worker sends over plain HTTP only when the two match (#194).
+ *
  * Best-effort: silently skips on web, on local-only mode, on startup before
  * the DB is initialized, or on any other failure. Each setter calls this; on
  * app launch the auth store also fires it once via _bootMirror() below.
@@ -104,6 +114,7 @@ function _mirrorAuthToSyncMeta() {
   if (!isNative) return;
   const url   = localStorage.getItem('nt:serverUrl')  || '';
   const token = localStorage.getItem('nt:authToken')  || '';
+  const httpOk = mirroredConfirmation(url);
   (async () => {
     try {
       const { getDb } = await import('./db-native.js');
@@ -112,6 +123,7 @@ function _mirrorAuthToSyncMeta() {
                    ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
       await db.run(sql, ['server_url', url]);
       await db.run(sql, ['auth_token', token]);
+      await db.run(sql, ['server_http_ok', httpOk]);
     } catch { /* db not ready or local-only mode — fine */ }
   })();
 }
@@ -123,29 +135,47 @@ export function bootMirrorAuth() {
 }
 
 /**
- * Translate a connect-server error into something the user can act on.
- * Release-signed Android APKs ship with a strict network_security_config
- * that blocks cleartext (http://) traffic — the WebView and CapacitorHttp
- * surface this as a generic network error or "ERR_CLEARTEXT_NOT_PERMITTED".
- * If the user typed an http:// URL, point them at the HTTPS setup docs
- * instead of leaving them staring at a generic failure.
+ * A server that answered but has no account yet (a fresh install): it needs
+ * setting up in a browser before an app can sign in. `res` is what
+ * CapacitorHttp returns for /api/health ({ status, data }). Newer servers say
+ * so with a 200, older ones with a 503 "Setup required".
  */
-export function explainConnectError(rawError, serverUrl) {
+export function healthNeedsSetup(res) {
+  try {
+    const d = typeof res?.data === 'string' ? JSON.parse(res.data) : res?.data;
+    return !!d?.setup_required;
+  } catch { return false; }
+}
+
+/**
+ * Translate a connect-server error into something the user can act on.
+ * `t` is svelte-i18n's translate function ($_).
+ *
+ * The Android app uses plain http:// only with a server on your own network,
+ * after the warning (lib/plain-http.js, #194); any other http:// address is
+ * refused before a request is made. So a plain-HTTP failure is either that
+ * refusal, or a local server the phone can't reach (a wrong address, or not
+ * on the same network or VPN), and the message says which.
+ *
+ * lib/server-signin.js marks the answers that weren't the server's own:
+ * a fresh install, and a web page in its place (a sign-in proxy, or not
+ * the server's address, #36).
+ */
+export function explainConnectError(rawError, serverUrl, t) {
+  if (rawError?.webPage) return t('server_signin.web_page');
+  if (rawError?.code === 'needs_setup') return t('native_setup.errors.server_needs_setup');
+  const fallback = rawError?.message || t('native_setup.errors.unreachable');
+  if (!isNative) return fallback;
+  const kind = classifyServerAddress(serverUrl);
+  if (kind === 'invalid') return t('plain_http.invalid_address');
   const msg = (rawError?.message || String(rawError) || '').toLowerCase();
-  const isHttp = typeof serverUrl === 'string' && serverUrl.toLowerCase().startsWith('http://');
-  const looksLikeCleartextBlock =
-    msg.includes('cleartext') ||
-    msg.includes('err_cleartext') ||
-    (isNative && isHttp && (msg.includes('network') || msg.includes('not reachable') || msg.includes('failed to fetch')));
-  if (isHttp && looksLikeCleartextBlock) {
-    return 'This build only allows HTTPS connections. Set up a reverse proxy (Caddy, Tailscale, Cloudflare Tunnel) or install a debug APK. See DEPLOY.md → Connecting from Android.';
+  if (kind === 'public' || rawError?.code === blockedError().code || msg.includes('cleartext')) {
+    return t('plain_http.refused_short');
   }
-  if (isHttp && isNative) {
-    // Plain http on native — even if it succeeded, surface the warning so
-    // users on debug builds know release builds will reject this URL.
-    return rawError?.message || 'Could not reach server';
+  if (kind === 'local' && /network|not reachable|failed to fetch|connect|timed? ?out|unreachable/.test(msg)) {
+    return t('plain_http.unreachable', { values: { url: serverUrl } });
   }
-  return rawError?.message || 'Could not reach server';
+  return fallback;
 }
 
 /**
@@ -234,7 +264,13 @@ const _webviewOrigin = typeof window !== 'undefined' ? window.location.origin : 
 
 export function resolveAssetUrl(path) {
   if (!path) return path;
-  if (path.startsWith('data:') || path.startsWith('file:')) return path;
+  // Resolved once already: start again from the server's address, so the
+  // offline copy is found when there is one (lib/server-media.js).
+  if (isNative) path = serverMediaSource(path);
+  if (path.startsWith('data:')) return path;
+  // A file on this phone (lib/phone-pictures.js): the web view opens it only
+  // through the app's own address.
+  if (path.startsWith('file:')) return isNative ? Capacitor.convertFileSrc(path) : path;
   if (_webviewOrigin && path.startsWith(_webviewOrigin)) return path;
   if (isNative) {
     // Vite copies public/ to the root of the local Capacitor web bundle.
@@ -255,9 +291,10 @@ export function resolveAssetUrl(path) {
     // what makes a pasted URL from an arbitrary site render broken after
     // save. See feedback_proxy_images.md for the full write-up.
     if (path.startsWith('https://')) return path;
-    // Server-hosted images
-    if (url && !path.startsWith('http')) return url + path;
-    if (path.startsWith('http')) return path;
+    // Server-hosted images. A plain-HTTP server's go through the app's own
+    // origin (lib/server-media.js).
+    if (url && !path.startsWith('http')) return serverMediaUrl(url + path);
+    if (path.startsWith('http')) return serverMediaUrl(path);
   }
   // PWA: prefix server-relative paths with base path so they resolve under
   // the configured subpath instead of the document root.

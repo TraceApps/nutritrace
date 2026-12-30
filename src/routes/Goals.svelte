@@ -1,13 +1,18 @@
 <script>
+  import { escapeHtml } from '../lib/escape-html.js';
   import { closeOnBack } from '../lib/back-stack.js';
   import { onMount, tick } from 'svelte';
   import { slide } from 'svelte/transition';
-  import { _ } from 'svelte-i18n';
+  import { _, locale } from 'svelte-i18n';
+  import { tr } from '../lib/i18n-label.js';
   import { push } from 'svelte-spa-router';
   import { DB, localDateStr } from '../lib/db.js';
   import { NtApi } from '../lib/api.js';
+  import { isNative } from '../lib/platform.js';
+  import { apiBodyData, bodyDataPath, refreshApiBodyData } from '../lib/api-body.js';
   import { portal } from '../lib/portal.js';
-  import { goals, goalTemplates, energyUnit, weightUnit, heightUnit, lengthUnit, visibleNutriments, hiddenBodyStats, waterGoalMl, waterUnit, pageBanners, bannerStyle, wellnessEnabled, fitbitEnabled, garminEnabled, googleHealthEnabled, healthConnectEnabled, fitbitFamilyEnabled, calorieGoalMode, calorieGoalFactor } from '../stores/settings.js';
+  import { goals, goalTemplates, energyUnit, weightUnit, heightUnit, lengthUnit, visibleNutriments, hiddenBodyStats, waterGoalMl, waterUnit, pageBanners, bannerStyle, wellnessEnabled, fitbitEnabled, garminEnabled, googleHealthEnabled, healthConnectEnabled, fitbitFamilyEnabled, withingsEnabled, calorieGoalMode, calorieGoalFactor, weekStartDay, bulkSet } from '../stores/settings.js';
+  import { weekdayOrder } from '../lib/week.js';
   import { NUTRIMENTS, Nutrition } from '../lib/nutrition.js';
   import { readBodyStat } from '../lib/body-stats-unit.js';
   import { decimalInput, parseDecimal } from '../lib/decimal-input.js';
@@ -17,6 +22,16 @@
   import MacroRing from '../components/diary/MacroRing.svelte';
   import { foldText } from '../lib/search-text.js';
   import { fold } from '../lib/fold.js';
+  import CoachingTabs from '../components/coaching/CoachingTabs.svelte';
+  import TargetsCard from '../components/coaching/TargetsCard.svelte';
+  import { coachTab, coachingState, coachRecommendations, loadCoachRecommendations } from '../stores/coaching.js';
+  import { coachNameFor, goalsCardRecommendation } from '../lib/coaching-view.js';
+  import { onSynced, syncTouched, takeUntouched } from '../lib/sync-refresh.js';
+
+  // A coach's recommended targets: only for someone with a coach (nobody
+  // else asks for anything, and Goals looks as it always did for them).
+  $: if ($coachTab) loadCoachRecommendations({ refresh: true }).catch(() => {});
+  $: _coachRec = $coachTab ? goalsCardRecommendation($coachRecommendations) : null;
 
 
   // Mirror settings/Goals.svelte: any wearable that reports calorie burn
@@ -24,17 +39,17 @@
   // adding a new source doesn't silently disable the button.
   $: _hasWearable = $fitbitFamilyEnabled || $garminEnabled;
 
-  const BODY_STATS = [
-    { id: 'weight',     label: 'Weight',     isBody: true },
-    { id: 'neck',       label: 'Neck',       isBody: true },
-    { id: 'waist',      label: 'Waist',      isBody: true },
-    { id: 'hips',       label: 'Hips',       isBody: true },
-    { id: 'chest',      label: 'Chest',      isBody: true },
-    { id: 'thighs',     label: 'Thighs',     isBody: true },
-    { id: 'biceps',     label: 'Biceps',     isBody: true },
-    { id: 'calves',     label: 'Calves',     isBody: true },
-    { id: 'body_fat',   label: 'Body Fat',   isBody: true, unit: '%' },
-    { id: 'body_water', label: 'Body Water', isBody: true, unit: '%' },
+  $: BODY_STATS = [
+    { id: 'weight',     label: tr('body_metrics', 'weight', 'Weight', $locale),     isBody: true },
+    { id: 'neck',       label: tr('body_metrics', 'neck', 'Neck', $locale),         isBody: true },
+    { id: 'waist',      label: tr('body_metrics', 'waist', 'Waist', $locale),       isBody: true },
+    { id: 'hips',       label: tr('body_metrics', 'hips', 'Hips', $locale),         isBody: true },
+    { id: 'chest',      label: tr('body_metrics', 'chest', 'Chest', $locale),       isBody: true },
+    { id: 'thighs',     label: tr('body_metrics', 'thighs', 'Thighs', $locale),     isBody: true },
+    { id: 'biceps',     label: tr('body_metrics', 'biceps', 'Biceps', $locale),     isBody: true },
+    { id: 'calves',     label: tr('body_metrics', 'calves', 'Calves', $locale),     isBody: true },
+    { id: 'body_fat',   label: tr('body_metrics', 'body_fat', 'Body Fat', $locale), isBody: true, unit: '%' },
+    { id: 'body_water', label: tr('body_metrics', 'body_water', 'Body Water', $locale), isBody: true, unit: '%' },
   ];
 
   $: wUnit = $weightUnit || 'kg';
@@ -51,24 +66,24 @@
     if (n.id === 'kilojoules' && ($energyUnit||'kcal') === 'kcal') return false;
     if (n.id === 'calories'   && ($energyUnit||'kcal') === 'kJ') return false;
     return true;
-  });
+  }).map(n => ({ ...n, label: tr('nutriments', n.id, n.label, $locale) }));
 
   // Wellness goal fields (shown when wellness is enabled)
-  const WELLNESS_GOALS = [
+  $: WELLNESS_GOALS = [
     // Fitbit — Movement
-    { id: 'steps',              label: 'Daily Steps',       unit: 'steps', isWellness: true },
-    { id: 'active_minutes',     label: 'Active Minutes',    unit: 'min',   isWellness: true },
-    { id: 'floors',             label: 'Floors Climbed',    unit: 'floors',isWellness: true },
-    { id: 'calories_out',       label: 'Calories Burned',   unit: 'kcal',  isWellness: true },
+    { id: 'steps',              label: tr('wellness_goals', 'steps', 'Daily Steps', $locale),             unit: 'steps', isWellness: true },
+    { id: 'active_minutes',     label: tr('wellness_goals', 'active_minutes', 'Active Minutes', $locale), unit: 'min',   isWellness: true },
+    { id: 'floors',             label: tr('wellness_goals', 'floors', 'Floors Climbed', $locale),         unit: 'floors',isWellness: true },
+    { id: 'calories_out',       label: tr('wellness_goals', 'calories_out', 'Calories Burned', $locale),   unit: 'kcal',  isWellness: true },
     // Fitbit — Sleep
-    { id: 'sleep_duration_min', label: 'Sleep Duration',    unit: 'min',   isWellness: true },
-    { id: 'sleep_efficiency',   label: 'Sleep Efficiency',  unit: '%',     isWellness: true },
+    { id: 'sleep_duration_min', label: tr('wellness_goals', 'sleep_duration_min', 'Sleep Duration', $locale), unit: 'min', isWellness: true },
+    { id: 'sleep_efficiency',   label: tr('wellness_goals', 'sleep_efficiency', 'Sleep Efficiency', $locale), unit: '%', isWellness: true },
     // Fitbit — Heart
-    { id: 'hrv_daily_rmssd',    label: 'HRV (RMSSD)',       unit: 'ms',    isWellness: true },
+    { id: 'hrv_daily_rmssd',    label: tr('wellness_goals', 'hrv_daily_rmssd', 'HRV (RMSSD)', $locale),   unit: 'ms',    isWellness: true },
     // Withings — Body
-    { id: 'weight_kg',          label: 'Target Weight',     unit: 'kg',    isWellness: true },
-    { id: 'body_fat_pct',       label: 'Target Body Fat',   unit: '%',     isWellness: true },
-    { id: 'muscle_mass_kg',     label: 'Target Muscle Mass',unit: 'kg',    isWellness: true },
+    { id: 'weight_kg',          label: tr('wellness_goals', 'weight_kg', 'Target Weight', $locale),       unit: 'kg',    isWellness: true },
+    { id: 'body_fat_pct',       label: tr('wellness_goals', 'body_fat_pct', 'Target Body Fat', $locale),  unit: '%',     isWellness: true },
+    { id: 'muscle_mass_kg',     label: tr('wellness_goals', 'muscle_mass_kg', 'Target Muscle Mass', $locale), unit: 'kg', isWellness: true },
   ];
 
   // All fields for goal-setting: all body stats + all nutrients + wellness if enabled
@@ -150,9 +165,14 @@
     return next;
   }
 
-  function applyTemplate(tpl) {
-    goals.set(_migrateKilojoulesGoal({ ...tpl.goals }));
-    if (tpl.waterGoalMl != null) waterGoalMl.set(tpl.waterGoalMl);
+  async function applyTemplate(tpl) {
+    const next = { goals: _migrateKilojoulesGoal({ ...tpl.goals }) };
+    if (tpl.waterGoalMl != null) next.waterGoalMl = tpl.waterGoalMl;
+    // A template saved before a coach's change also holds the calorie mode.
+    if (tpl.calorieGoalMode) next.calorieGoalMode = tpl.calorieGoalMode;
+    // One bulk write makes one effective-date snapshot: a reader can never
+    // see the template's food goals without its matching water goal.
+    await bulkSet(next);
     showApplyConfirm = null;
     activeTab = 'yours';
     showSuccess($_('goals.toast.template_applied', { values: { name: tpl.name } }));
@@ -180,7 +200,7 @@
   let recentBodyStats = {};
   let todayWaterMl = 0;
   let todayWellness    = {}; // merged fitbit + garmin for today
-  let _wellnessLoaded  = false;
+  let _wellnessSeq     = 0;  // the newest read wins, not the slowest
 
   // Dynamic calorie goal support
   let _dynamicCaloriesOut = null;
@@ -201,16 +221,33 @@
   // one call covers fitbit + google-health + health-connect; the shared
   // derived store ($fitbitFamilyEnabled) is the canonical gate.
   async function loadWellnessToday() {
-    _wellnessLoaded = true;
-    let fitbit = {}, garmin = {};
-    try { if ($fitbitFamilyEnabled) { const r = await NtApi.get(`/api/wellness/fitbit/data?date=${today}`); fitbit = r[today] || {}; } } catch {}
+    const seq = ++_wellnessSeq;
+    let fitbit = {}, garmin = {}, withings = {};
+    // With Fitbit and Health Connect off, the API's measurements alone (#350).
+    try { const p = bodyDataPath({ date: today }, $fitbitFamilyEnabled, $apiBodyData); if (p) { const r = await NtApi.get(p); fitbit = r[today] || {}; } } catch {}
     try { if ($garminEnabled) { const r = await NtApi.get(`/api/wellness/garmin/data?date=${today}`); garmin = r[today] || {}; } } catch {}
-    todayWellness = { ...fitbit, ...garmin };
+    // A Withings scale's weight and body fat, for those goals.
+    try {
+      if ($withingsEnabled) {
+        const r = await NtApi.get(`/api/wellness/withings/data?date=${today}`);
+        for (const [k, v] of Object.entries(r[today] || {})) withings[k] = v && typeof v === 'object' ? v.value : v;
+      }
+    } catch {}
+    if (seq !== _wellnessSeq) return;
+    todayWellness = { ...fitbit, ...garmin, ...withings };
   }
+  onMount(() => { refreshApiBodyData(NtApi, { native: isNative }); });
 
   // Fire as soon as settings stores resolve true — avoids the first-load race
   // where onMount ran before settings loaded from server (both start false).
-  $: if (($fitbitFamilyEnabled || $garminEnabled) && !_wellnessLoaded) loadWellnessToday();
+  // Read again when a source turns on, or measurements turn up through the API.
+  let _wellnessKey = '';
+  $: _wellnessSources = [$fitbitFamilyEnabled, $garminEnabled, $withingsEnabled, $apiBodyData];
+  $: if (_wellnessSources.join() !== _wellnessKey) {
+    _wellnessKey = _wellnessSources.join();
+    if (_wellnessSources.some(Boolean)) loadWellnessToday();
+    else { _wellnessSeq++; todayWellness = {}; }   // every source off: nothing stale left
+  }
 
   // Half open like a book, the targets go on the left-hand page and the
   // preview on the right, with the crease as the gutter between them: the
@@ -235,12 +272,13 @@
     && goalsFoldLeftW >= 280
     && goalsBodyW - goalsFoldLeftW - goalsHinge >= 280;
 
-  onMount(async () => {
-    // #146 migration on page load. See _migrateKilojoulesGoal above.
-    goals.update(_migrateKilojoulesGoal);
-
-    // Load diary data first — don't block on server calls
+  // Today's diary and the recent body-stat readings, from the phone's
+  // database: on opening the page, and again after a sync changed diary days.
+  let _diarySeq = 0;
+  async function loadDiaryData() {
+    const seq = ++_diarySeq;
     const entry = await NtApi.getDiaryDate(today).catch(() => null);
+    if (seq !== _diarySeq) return;
     if (entry) {
       todayBodyStats = entry.body_stats || entry.bodyStats || {};
       todayTotals = Nutrition.sum((entry.items || []).map(i => Nutrition.calculate(i)));
@@ -256,6 +294,7 @@
       const cutoff = new Date(); cutoff.setDate(cutoff.getDate() - 30);
       const cutoffStr = localDateStr(cutoff);
       const all = await NtApi.getAllDiary().catch(() => []);
+      if (seq !== _diarySeq) return;
       const recent = (all || [])
         .filter(e => e?.date && e.date >= cutoffStr && e.date <= today)
         .sort((a, b) => b.date.localeCompare(a.date));   // newest first
@@ -270,17 +309,40 @@
       }
       recentBodyStats = found;
     } catch {}
-    // Dynamic goal from server — non-blocking
-    if ($calorieGoalMode === 'dynamic') {
-      NtApi.get(`/api/wellness/calories-out?date=${today}`)
-        .then(r => { _dynamicCaloriesOut = r.calories_out; })
-        .catch(() => { _dynamicCaloriesOut = null; });
-    }
-    // Adaptive TDEE — fetch even when not the active mode so the readiness
-    // card shows progress while a user is building up data toward enabling it.
+  }
+
+  // `quiet`: read again after a sync; a failed read keeps what is shown.
+  function loadDynamicGoal({ quiet = false } = {}) {
+    if ($calorieGoalMode !== 'dynamic') return;
+    NtApi.get(`/api/wellness/calories-out?date=${today}`)
+      .then(r => { _dynamicCaloriesOut = r.calories_out; })
+      .catch(() => { if (!quiet) _dynamicCaloriesOut = null; });
+  }
+  function loadAdaptive({ quiet = false } = {}) {
     NtApi.get('/api/goals/adaptive-tdee')
       .then(r => { _adaptive = r; _adaptiveLoaded = true; })
-      .catch(() => { _adaptive = null; _adaptiveLoaded = true; });
+      .catch(() => { if (!quiet) _adaptive = null; _adaptiveLoaded = true; });
+  }
+
+  // A sync that changed diary days or wellness values: the day's numbers,
+  // and the calorie goal worked out from them (the adaptive one from recent
+  // intake and weights, a scale's weight arriving with the wellness rows;
+  // the dynamic one from yesterday's burn).
+  onMount(() => onSynced(['diary', 'wellness'], (d) => {
+    if (syncTouched(d, ['diary'])) loadDiaryData();
+    loadAdaptive({ quiet: true });
+    if (syncTouched(d, ['wellness'])) loadDynamicGoal({ quiet: true });
+  }));
+
+  onMount(async () => {
+    // #146 migration on page load. See _migrateKilojoulesGoal above.
+    goals.update(_migrateKilojoulesGoal);
+    await loadDiaryData();
+    // Dynamic goal from server, non-blocking.
+    loadDynamicGoal();
+    // Adaptive TDEE: fetch even when not the active mode so the readiness
+    // card shows progress while a user is building up data toward enabling it.
+    loadAdaptive();
   });
 
   // ── Water goal helpers ────────────────────────────────────────────────────
@@ -321,6 +383,7 @@
   }
   function openEditWater() {
     editWaterVal = String(mlToDisplay($waterGoalMl, $waterUnit));
+    _waterOpened = editWaterVal;
     editWaterOpen = true;
   }
   function saveWaterGoal() {
@@ -366,6 +429,7 @@
   const _WL_STATS_MAP = {
     steps:              'wl_steps',
     active_minutes:     'wl_active',
+    calories_out:       'wl_calories',
     sleep_duration_min: 'wl_sleep',
     resting_hr:         'wl_rhr',
     hrv_daily_rmssd:    'wl_hrv',
@@ -386,32 +450,68 @@
     const id = _statsIdForGoal(stat);
     if (id) push('#/statistics?metric=' + id + '&range=1M');
   }
-  function openEdit(stat) {
-    editStat = stat;
-    const storageId = _goalStorageId(stat.id);
-    const g = $goals[storageId];
+  // The edit sheet's fields for a goal as it is stored (none: a new one).
+  function _goalFieldsOf(stat, g) {
     const kj = (stat.id === 'kilojoules') ||
                (stat.id === 'calories_out' && $energyUnit === 'kJ');
     const toDisp = (v) => kj && v != null && v !== '' ? Math.round(Nutrition.kcalToKj(parseFloat(v))) : v;
-    if (g) {
-      editShared  = g.sharedGoal !== false;
-      editIsMin   = g.isMin || false;
-      editShowDiary  = g.showInDiary  !== false;
-      editShowStats  = g.showInStats  !== false;
-      editIsPercent  = g.isPercent    || false;
-      editAutoAdjust = g.autoAdjust   || false;
-      if (editShared) {
-        editVal0 = String(toDisp(g.max ?? g.min ?? ''));
-      } else {
-        editDayVals = g.days ? g.days.map(v => v != null ? String(toDisp(v)) : '') : ['','','','','','',''];
-        editVal0 = String(editDayVals[0]);
-      }
-    } else {
-      editShared  = true; editIsMin = false;
-      editVal0 = ''; editDayVals = ['','','','','','',''];
-      editShowDiary = true; editShowStats = true;
-      editIsPercent = false; editAutoAdjust = false;
+    if (!g) {
+      return { shared: true, isMin: false, val0: '', dayVals: ['','','','','','',''],
+        showDiary: true, showStats: true, isPercent: false, autoAdjust: false };
     }
+    const f = {
+      shared: g.sharedGoal !== false, isMin: g.isMin || false,
+      showDiary: g.showInDiary !== false, showStats: g.showInStats !== false,
+      isPercent: g.isPercent || false, autoAdjust: g.autoAdjust || false,
+      // Kept as the sheet had them when the goal is one target.
+      dayVals: editDayVals, val0: '',
+    };
+    if (f.shared) {
+      f.val0 = String(toDisp(g.max ?? g.min ?? ''));
+    } else {
+      f.dayVals = g.days ? g.days.map(v => v != null ? String(toDisp(v)) : '') : ['','','','','','',''];
+      // The first day shown (the week's first day, #232) seeds One Target.
+      f.val0 = String(f.dayVals[$weekStartDay]);
+    }
+    return f;
+  }
+  const _goalFields = () => ({ shared: editShared, isMin: editIsMin, val0: editVal0, dayVals: editDayVals,
+    showDiary: editShowDiary, showStats: editShowStats, isPercent: editIsPercent, autoAdjust: editAutoAdjust });
+  function _setGoalFields(f) {
+    editShared = f.shared; editIsMin = f.isMin; editVal0 = f.val0; editDayVals = f.dayVals;
+    editShowDiary = f.showDiary; editShowStats = f.showStats; editIsPercent = f.isPercent; editAutoAdjust = f.autoAdjust;
+  }
+
+  // Android: goals come down with a sync's settings. A goal open in the
+  // sheet takes the newer values into the fields you haven't changed; the
+  // ones you have keep yours. One removed elsewhere says so, and Save is
+  // off. The water goal's sheet the same way.
+  let _goalOpened = null, _goalHad = false, _goalGone = false;
+  let _waterOpened = null;
+  onMount(() => onSynced(['settings'], () => {
+    if (editOpen && editStat && _goalOpened && !_goalGone) {
+      const g = $goals[_goalStorageId(editStat.id)];
+      if (_goalHad && !g) _goalGone = true;
+      else {
+        const took = takeUntouched(_goalFields(), _goalOpened, _goalFieldsOf(editStat, g));
+        _setGoalFields(took.form);
+        _goalOpened = took.opened;
+      }
+    }
+    if (editWaterOpen && _waterOpened != null) {
+      const fresh = String(mlToDisplay($waterGoalMl, $waterUnit));
+      if (editWaterVal === _waterOpened) editWaterVal = fresh;
+      _waterOpened = fresh;
+    }
+  }));
+
+  function openEdit(stat) {
+    editStat = stat;
+    const g = $goals[_goalStorageId(stat.id)];
+    _setGoalFields(_goalFieldsOf(stat, g));
+    _goalOpened = JSON.parse(JSON.stringify(_goalFields()));
+    _goalHad = !!g;
+    _goalGone = false;
     clearTimeout(_gLockTimer);
     _gLock = true;
     editOpen = true;
@@ -419,7 +519,7 @@
   }
 
   function saveGoal() {
-    if (!editStat) return;
+    if (!editStat || _goalGone) return;
     const kj = (editStat.id === 'kilojoules') ||
                (editStat.id === 'calories_out' && $energyUnit === 'kJ');
     const toStore = (n) => kj && n != null ? n / 4.184 : n;
@@ -468,6 +568,8 @@
     editOpen = false;
   }
 
+  // Indexed by weekday (0 Sunday), as goals store their days; the editor
+  // lists them from the week's first day (#232).
   const DAYS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 
   const MACRO_DENSITY = { fat: 9, 'saturated-fat': 9, carbohydrates: 4, sugars: 4, proteins: 4 };
@@ -690,17 +792,19 @@
   <header class="page-header" class:banner-gradient={$bannerStyle === 'gradient'} class:banner-animated={$bannerStyle === 'animated'}>
     <h1>{$_('routes.goals.title')}</h1>
   </header>
+  <!-- Goals | Coach | Clients: only for people in coaching. -->
+  <CoachingTabs />
 
   <!-- Tabs -->
   <div class="tab-bar">
     <button class="tab-btn" class:active={activeTab==='yours'} on:click={() => activeTab='yours'}>
-      Your Goals
+      {$_('goals_page.tabs.yours')}
     </button>
     <button class="tab-btn" class:active={activeTab==='all'} on:click={() => activeTab='all'}>
-      All Fields
+      {$_('goals_page.tabs.all')}
     </button>
     <button class="tab-btn" class:active={activeTab==='templates'} on:click={() => activeTab='templates'}>
-      Templates
+      {$_('goals_page.tabs.templates')}
     </button>
   </div>
 
@@ -712,18 +816,18 @@
 
     <!-- ─── LEFT RAIL (desktop only) ────────────────────────────────────── -->
     <aside class="goals-left-rail">
-      <div class="goals-rail-heading">Navigate</div>
+      <div class="goals-rail-heading">{$_('goals_page.rail.navigate')}</div>
       <button class="goals-rail-nav" class:active={activeTab === 'yours'} on:click={() => activeTab = 'yours'}>
         <span class="material-symbols-rounded">flag</span>
-        Your Goals
+        {$_('goals_page.tabs.yours')}
       </button>
       <button class="goals-rail-nav" class:active={activeTab === 'all'} on:click={() => activeTab = 'all'}>
         <span class="material-symbols-rounded">list</span>
-        All Fields
+        {$_('goals_page.tabs.all')}
       </button>
       <button class="goals-rail-nav" class:active={activeTab === 'templates'} on:click={() => activeTab = 'templates'}>
         <span class="material-symbols-rounded">bookmark</span>
-        Templates
+        {$_('goals_page.tabs.templates')}
       </button>
 
       <div class="goals-rail-heading" style="margin-top:16px">{$_('settings_goals.calorie_goal_mode')}</div>
@@ -789,6 +893,10 @@
 
     <!-- ─── CENTER PANE ─────────────────────────────────────────────────── -->
     <div class="goals-main">
+
+    {#if _coachRec && activeTab === 'yours'}
+      <TargetsCard rec={_coachRec} coachName={coachNameFor($coachingState, _coachRec.pairing_id)} on:answered={() => loadCoachRecommendations()} />
+    {/if}
 
     <!-- ── Adaptive TDEE readiness card (shown only when adaptive mode is on) ── -->
     {#if activeTab === 'yours' && $calorieGoalMode === 'adaptive' && _adaptiveLoaded}
@@ -859,33 +967,33 @@
       <div class="card goals-macro-card">
         <div class="goals-macro-head">
           <div>
-            <div class="font-medium">Macros</div>
+            <div class="font-medium">{$_('goals_page.macros.title')}</div>
           </div>
         </div>
         <div class="goals-macro-grid">
-          <button class="goals-macro-cell" on:click={() => openEdit({ id: 'proteins',      label: 'Protein', unit: 'g' })}>
-            <span class="gm-lbl">Protein</span>
+          <button class="goals-macro-cell" on:click={() => openEdit({ id: 'proteins', label: $_('nutriments.proteins'), unit: 'g' })}>
+            <span class="gm-lbl">{$_('nutriments.proteins')}</span>
             <span class="gm-val">{_proteinGoalG ?? '—'}<span class="gm-u">g</span></span>
             <span class="gm-pct">{_macroPct.p}%</span>
           </button>
-          <button class="goals-macro-cell" on:click={() => openEdit({ id: 'carbohydrates', label: 'Carbohydrates', unit: 'g' })}>
-            <span class="gm-lbl">Carbs</span>
+          <button class="goals-macro-cell" on:click={() => openEdit({ id: 'carbohydrates', label: $_('goals_page.macros.carbohydrates'), unit: 'g' })}>
+            <span class="gm-lbl">{$_('nutriments.carbohydrates')}</span>
             <span class="gm-val">{_carbsGoalG ?? '—'}<span class="gm-u">g</span></span>
             <span class="gm-pct">{_macroPct.c}%</span>
           </button>
-          <button class="goals-macro-cell" on:click={() => openEdit({ id: 'fat',           label: 'Fat', unit: 'g' })}>
-            <span class="gm-lbl">Fat</span>
+          <button class="goals-macro-cell" on:click={() => openEdit({ id: 'fat', label: $_('nutriments.fat'), unit: 'g' })}>
+            <span class="gm-lbl">{$_('nutriments.fat')}</span>
             <span class="gm-val">{_fatGoalG ?? '—'}<span class="gm-u">g</span></span>
             <span class="gm-pct">{_macroPct.f}%</span>
           </button>
         </div>
         <div class="goals-macro-presets">
-          <button class="chip" class:chip-active={_currentPreset === 'Balanced'} on:click={() => applyMacroPreset('balanced')}>Balanced 30/40/30</button>
-          <button class="chip" class:chip-active={_currentPreset === 'Keto'} on:click={() => applyMacroPreset('keto')}>Keto 25/5/70</button>
-          <button class="chip" class:chip-active={_currentPreset === 'High-Protein'} on:click={() => applyMacroPreset('high-protein')}>High-Protein 40/30/30</button>
+          <button class="chip" class:chip-active={_currentPreset === 'Balanced'} on:click={() => applyMacroPreset('balanced')}>{$_('goals_page.macros.balanced')}</button>
+          <button class="chip" class:chip-active={_currentPreset === 'Keto'} on:click={() => applyMacroPreset('keto')}>{$_('goals_page.macros.keto')}</button>
+          <button class="chip" class:chip-active={_currentPreset === 'High-Protein'} on:click={() => applyMacroPreset('high-protein')}>{$_('goals_page.macros.high_protein')}</button>
           {#if _currentPreset}
-            <span class="goals-macro-current" title="Ratio matches this preset (±2% tolerance)">
-              Currently: <strong>{_currentPreset}</strong>
+            <span class="goals-macro-current" title={$_('goals_page.macros.preset_match_hint')}>
+              {$_('goals_page.macros.currently')} <strong>{_currentPreset === 'Balanced' ? $_('goals_page.macros.name_balanced') : _currentPreset === 'Keto' ? $_('goals_page.macros.name_keto') : _currentPreset === 'High-Protein' ? $_('goals_page.macros.name_high_protein') : $_('goals_page.macros.name_custom')}</strong>
             </span>
           {/if}
         </div>
@@ -1242,9 +1350,9 @@
 
       <div class="goals-preview-macrobar" title="Macro split by kcal">
         {#if _macroKcalSum > 0}
-          <div class="gp-seg gp-p" style="width:{_macroPct.p}%" title="Protein {_macroPct.p}%"></div>
-          <div class="gp-seg gp-c" style="width:{_macroPct.c}%" title="Carbs {_macroPct.c}%"></div>
-          <div class="gp-seg gp-f" style="width:{_macroPct.f}%" title="Fat {_macroPct.f}%"></div>
+          <div class="gp-seg gp-p" style="width:{_macroPct.p}%" title={$_('common.macro_pct.protein', { values: { pct: _macroPct.p } })}></div>
+          <div class="gp-seg gp-c" style="width:{_macroPct.c}%" title={$_('common.macro_pct.carbs', { values: { pct: _macroPct.c } })}></div>
+          <div class="gp-seg gp-f" style="width:{_macroPct.f}%" title={$_('common.macro_pct.fat', { values: { pct: _macroPct.f } })}></div>
         {:else}
           <div class="gp-seg gp-empty" style="width:100%"></div>
         {/if}
@@ -1291,6 +1399,12 @@
         <h3 class="sheet-title">{editStat.label} {_editUnit ? '('+_editUnit+')' : ''}</h3>
       </div>
       <div class="sheet-body" bind:this={_editGoalSheetEl} on:keydown={_onEditGoalKey}>
+        {#if _goalGone}
+          <div class="goal-gone" role="status">
+            <span class="material-symbols-rounded" aria-hidden="true">delete</span>
+            <span>{$_('goals.gone')}</span>
+          </div>
+        {/if}
 
         <!-- Display options -->
         {#if !editStat?.isWellness}
@@ -1365,7 +1479,8 @@
           <input class="input" type="text" inputmode="decimal" use:decimalInput
             placeholder="0" bind:value={editVal0} />
         {:else}
-          {#each DAYS as day, i}
+          {#each weekdayOrder($weekStartDay) as i}
+            {@const day = DAYS[i]}
             <label class="form-label">{$_('goals_page.editor.value_label_day', { values: { day, unit: editIsPercent ? $_('goals_page.editor.value_percent_of_cal') : (_editUnit || '') } })}</label>
             <input class="input" type="text" inputmode="decimal" use:decimalInput
               placeholder="0" bind:value={editDayVals[i]} style="margin-bottom:8px" />
@@ -1378,7 +1493,7 @@
             {$_('goals_page.editor.remove_goal')}
           </button>
         {/if}
-        <button class="btn btn-primary w-full" on:click={saveGoal}>{$_('goals.save_goal')}</button>
+        <button class="btn btn-primary w-full" on:click={saveGoal} disabled={_goalGone}>{$_('goals.save_goal')}</button>
       </div>
     </div>
   </div>
@@ -1433,7 +1548,7 @@
       <div class="sheet-handle"></div>
       <div class="sheet-header"><h3 class="sheet-title">{$_('goals_page.templates.apply_title')}</h3></div>
       <div class="sheet-body">
-        <p>{@html $_('goals_page.templates.apply_confirm', { values: { name: showApplyConfirm.name } })}</p>
+        <p>{@html $_('goals_page.templates.apply_confirm', { values: { name: escapeHtml(showApplyConfirm.name) } })}</p>
         <p class="text-3 text-sm">{$_('goals_page.templates.apply_desc', { values: { count: showApplyConfirm.goalCount || Object.keys(showApplyConfirm.goals).filter(k => showApplyConfirm.goals[k]?.min != null || showApplyConfirm.goals[k]?.max != null).length + (showApplyConfirm.waterGoalMl > 0 ? 1 : 0) } })}</p>
       </div>
       <div class="sheet-footer" style="display:flex;flex-direction:column;gap:8px">
@@ -1609,6 +1724,15 @@
   .sheet-header { padding: 12px 20px 4px; }
   .sheet-title  { font-size: 16px; font-weight: 700; }
   .sheet-body   { flex: 1; overflow-y: auto; padding: 8px 20px 0; display: flex; flex-direction: column; gap: 8px; }
+  .goal-gone {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 12px;
+    background: var(--accent-dim, rgba(59,130,246,0.10));
+    border: 1px solid var(--accent, #3b82f6);
+    border-radius: var(--radius-md);
+    color: var(--text-1); font-size: 13px;
+  }
+  .goal-gone .material-symbols-rounded { font-size: 20px; color: var(--accent, #3b82f6); }
   .sheet-footer { padding: 16px 20px; }
 
   /* Section labels */

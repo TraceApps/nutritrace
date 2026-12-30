@@ -14,6 +14,7 @@
  */
 import { Router } from 'express';
 import { wrap, logger } from '../logger.js';
+import { redactUrl } from '../lib/redact-url.js';
 import { requireAuth, userMgmtActive } from '../middleware/auth.js';
 import db from '../db.js';
 import { fetchChecked, serviceBase, readBody } from '../lib/ssrf-guard.js';
@@ -50,7 +51,7 @@ function _getStoredBase(userId) {
 router.post('/proxy', async (req, res) => {
   const rid = Math.random().toString(36).slice(2, 8);
   try {
-    logger.info(`[cooktrace-proxy ${rid}] start user=${req.user?.id ?? 'null'} path=${req.body?.path}`);
+    logger.info(`[cooktrace-proxy ${rid}] start user=${req.user?.id ?? 'null'} path=${redactUrl(req.body?.path)}`);
     const { baseUrl, token, path, method } = req.body || {};
     if (!baseUrl || !token || !path) {
       return res.status(400).json({ error: 'baseUrl, token and path required' });
@@ -64,7 +65,7 @@ router.post('/proxy', async (req, res) => {
         return res.status(400).json({ error: 'No CookTrace URL configured. Set it in Settings > Connected Services first.' });
       }
       if (allowedBase !== requestedBase) {
-        logger.warn(`[cooktrace-proxy ${rid}] baseUrl mismatch saved=${allowedBase} requested=${requestedBase}`);
+        logger.warn(`[cooktrace-proxy ${rid}] baseUrl mismatch saved=${redactUrl(allowedBase)} requested=${redactUrl(requestedBase)}`);
         return res.status(403).json({ error: 'CookTrace URL must match the one saved in Settings.' });
       }
     }
@@ -74,7 +75,7 @@ router.post('/proxy', async (req, res) => {
       return res.status(400).json({ error: 'Not a CookTrace request this app makes' });
     }
     const url = requestedBase + apiPath;
-    logger.info(`[cooktrace-proxy ${rid}] fetching ${url}`);
+    logger.info(`[cooktrace-proxy ${rid}] fetching ${redactUrl(url)}`);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
 
@@ -98,6 +99,13 @@ router.post('/proxy', async (req, res) => {
 
     logger.info(`[cooktrace-proxy ${rid}] response status=${response.status} ct=${response.headers.get('content-type')}`);
 
+    // CookTrace's rate limit (per token, API_RATE_LIMIT_PER_MIN there) goes
+    // back to the app, so a long job like Import All Recipes can wait when
+    // it says to instead of losing the rest (#330).
+    for (const h of ['Retry-After', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset']) {
+      const v = response.headers.get(h);
+      if (v != null && /^[0-9]{1,12}$/.test(v)) res.set(h, v);
+    }
     const rawText = await readBody(response, 5 * 1024 * 1024).then(b => b.toString('utf8')).catch(() => '');
     if (!response.ok) {
       logger.warn(`[cooktrace-proxy ${rid}] upstream ${response.status}: ${rawText.slice(0, 200)}`);

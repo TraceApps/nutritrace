@@ -29,6 +29,8 @@ function conn(name) {
     // Each write waits a turn, as a trip across the native bridge does, so
     // other work (a sign-in, a timer) can run while a sync is writing.
     // BRIDGE_DELAY_MS makes each trip that slow (a long pull on a phone).
+    // All of them or none, as the plugin does by default.
+    async executeSet(set) { let n = 0; db.transaction(() => { for (const s of set) n += Number(db.prepare(s.statement).run(...norm(s.values)).changes); })(); return { changes: { changes: n } }; },
     async run(sql, params) { await new Promise(r => (process.env.BRIDGE_DELAY_MS ? setTimeout(r, Number(process.env.BRIDGE_DELAY_MS)) : setImmediate(r))); globalThis.__bridgeRuns = (globalThis.__bridgeRuns || 0) + 1; const r = db.prepare(sql).run(...norm(params)); return { changes: { changes: Number(r.changes), lastId: Number(r.lastInsertRowid) } }; },
   };
 }

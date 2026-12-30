@@ -10,10 +10,15 @@
  * secrets are stored encrypted via server/lib/token-crypto.js.
  */
 import { Issuer, generators, custom } from 'openid-client';
+import { isEnabled as twoStepEnabled, isRequired as twoStepRequired } from './two-step.js';
+import { emailUnconfirmed } from './link-grant.js';
 import crypto from 'crypto';
 import db from '../db.js';
 import { encrypt, decrypt } from './token-crypto.js';
 import { logger } from '../logger.js';
+import { resolveIdTokenAlg } from './oidc-alg.js';
+import { endCoachingIfNotCoach } from './coaching.js';
+import { ensureGoalHistoryBaseline } from './goal-history-baseline.js';
 
 // openid-client v5.7.x defaults outgoing HTTP requests to a 3500ms timeout,
 // which is too tight in practice — first-time Authentik / Keycloak / Authelia
@@ -102,7 +107,11 @@ export async function getClient(providerId) {
     redirect_uris: _safeJsonArray(provider.redirect_uris),
     response_types: _safeJsonArray(provider.response_types),
     token_endpoint_auth_method: provider.token_endpoint_auth_method,
-    id_token_signed_response_alg: provider.id_token_signed_response_alg,
+    // RS256 (the default) unless the issuer doesn't offer it; see oidc-alg.js.
+    id_token_signed_response_alg: resolveIdTokenAlg(
+      provider.id_token_signed_response_alg,
+      issuer.metadata?.id_token_signing_alg_values_supported,
+    ),
     // Providers are stored with 'none' here, meaning a plain JSON userinfo
     // response. openid-client reads any value as "expect a signed JWT", so
     // only pass a real algorithm through.
@@ -118,11 +127,12 @@ export function invalidateDiscovery(providerId) {
 
 // ── PKCE / state persistence (reuses oauth_state) ─────────────────────────
 
-export function persistState({ providerId, redirectUri, returnPath, codeVerifier, state, nonce, mobile, linkUserId, appChallenge }) {
+export function persistState({ providerId, redirectUri, returnPath, codeVerifier, state, nonce, mobile, linkUserId, linkBinding, appChallenge }) {
   const expiresAt = new Date(Date.now() + STATE_TTL_MS).toISOString();
   const data = { providerId, redirectUri, returnPath, codeVerifier, nonce };
   if (mobile)      data.mobile = true;
   if (linkUserId)  data.linkUserId = linkUserId;
+  if (linkBinding) data.linkBinding = linkBinding;
   if (appChallenge) data.appChallenge = appChallenge;
   db.prepare(
     `INSERT OR REPLACE INTO oauth_state (state, user_id, provider, data, expires_at)
@@ -155,6 +165,7 @@ export function consumeState(state) {
 // sign-in can swap it for the token: it sent the SHA-256 of a secret
 // (app_challenge) when it opened the login URL, and must present the secret
 // itself (verifier) with the code. Same idea as PKCE, one hop further.
+// The session is made when the code is swapped, never kept with it.
 
 const HANDOFF_TTL_MS = 2 * 60 * 1000;
 const APP_CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;   // base64url SHA-256
@@ -163,28 +174,45 @@ export function isValidAppChallenge(v) {
   return typeof v === 'string' && APP_CHALLENGE_RE.test(v);
 }
 
-export function persistHandoff({ appChallenge, token, idTokenHint, providerId }) {
+export function persistHandoff({ appChallenge, userId, sv = 0, idTokenHint, providerId }) {
   const code = crypto.randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + HANDOFF_TTL_MS).toISOString();
+  db.prepare(`DELETE FROM oauth_state WHERE provider = 'oidc-handoff' AND expires_at < ?`).run(new Date().toISOString());
   db.prepare(
-    `INSERT INTO oauth_state (state, user_id, provider, data, expires_at) VALUES (?, NULL, 'oidc-handoff', ?, ?)`
-  ).run(code, JSON.stringify({ appChallenge, token, idTokenHint: idTokenHint || null, providerId }), expiresAt);
+    `INSERT INTO oauth_state (state, user_id, provider, data, expires_at) VALUES (?, ?, 'oidc-handoff', ?, ?)`
+  ).run(code, userId, JSON.stringify({ appChallenge, sv, idTokenHint: idTokenHint || null, providerId }), expiresAt);
   return code;
 }
 
-/** Single use: the row is deleted whether or not the verifier matches. */
+/**
+ * { userId, sv, idTokenHint, providerId } for a code and its verifier, or
+ * null. `sv`: the account's session number when the code was made.
+ * Single use: the row is taken in one statement whether or not the verifier
+ * matches, so two requests racing with one code can't both have it.
+ */
 export function consumeHandoff(code, verifier) {
-  if (typeof code !== 'string' || typeof verifier !== 'string' || !code || !verifier) return null;
-  const row = db.prepare(`SELECT * FROM oauth_state WHERE state = ? AND provider = 'oidc-handoff'`).get(code);
+  if (typeof code !== 'string' || typeof verifier !== 'string' || !code || !verifier || code.length > 200) return null;
+  const row = db.prepare(`DELETE FROM oauth_state WHERE state = ? AND provider = 'oidc-handoff' RETURNING *`).get(code);
   if (!row) return null;
-  db.prepare(`DELETE FROM oauth_state WHERE state = ?`).run(code);
   if (new Date(row.expires_at).getTime() < Date.now()) return null;
   let data;
   try { data = JSON.parse(row.data); } catch { return null; }
   const expected = Buffer.from(String(data.appChallenge || ''), 'utf8');
   const actual = Buffer.from(crypto.createHash('sha256').update(verifier).digest('base64url'), 'utf8');
   if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) return null;
-  return data;
+  if (!row.user_id) return null;
+  return { userId: row.user_id, sv: Number(data.sv) || 0, idTokenHint: data.idTokenHint || null, providerId: data.providerId };
+}
+
+/**
+ * Older Android builds (from before the code above) don't send
+ * app_challenge, and are handed the session in the deep link itself, which
+ * another app registered for the link could catch. Kept so they can still
+ * sign in until they update; OIDC_APP_LINK_TOKEN=off refuses it.
+ */
+export function appLinkTokenAllowed() {
+  const v = String(process.env.OIDC_APP_LINK_TOKEN ?? '').trim().toLowerCase();
+  return !['0', 'off', 'false', 'no'].includes(v);
 }
 
 // ── Auth flow helpers ─────────────────────────────────────────────────────
@@ -244,6 +272,19 @@ export function resolveUser(provider, claims) {
   // 2. Verified-email auto-link to existing local user
   if (email && emailVerified && autoLink) {
     const localByEmail = db.prepare(`SELECT * FROM users WHERE email = ?`).get(email);
+    // An account with two-step sign-in on is never linked by email alone:
+    // whoever holds that email at the identity provider would skip the
+    // password and the code (#222). The person links it themselves.
+    // Required for everyone and not set up yet counts too: the password
+    // path would make them set it up first.
+    if (localByEmail && (twoStepEnabled(localByEmail.id) || (twoStepRequired() && localByEmail.password_hash))) {
+      throw new Error(`Your ${provider.display_name || 'OIDC'} account matches a NutriTrace account that uses two-step sign-in. Sign in with your password and code once, then link this provider from Profile, Linked Accounts.`);
+    }
+    // An email changed with a session alone, not confirmed since, links
+    // nothing: a stolen session could set its own email (#222).
+    if (localByEmail && emailUnconfirmed(localByEmail)) {
+      throw new Error(`Your ${provider.display_name || 'OIDC'} account matches a NutriTrace account whose email was changed and not confirmed yet. Sign in with your password and confirm the email in Profile, or link this provider from Profile, Linked Accounts.`);
+    }
     if (localByEmail) {
       db.prepare(
         `INSERT INTO user_oidc_links (user_id, oidc_provider_id, oidc_sub, email_verified, last_login_at)
@@ -278,6 +319,8 @@ export function resolveUser(provider, claims) {
     ).run(username, fullName, emailVal);
 
     const newUser = db.prepare(`SELECT * FROM users WHERE id = ?`).get(result.lastInsertRowid);
+    // Goal history starts with the account (server/routes/auth.js does the same).
+    ensureGoalHistoryBaseline(db, newUser.id);
     db.prepare(
       `INSERT INTO user_oidc_links (user_id, oidc_provider_id, oidc_sub, email_verified, last_login_at)
        VALUES (?, ?, ?, ?, datetime('now'))`
@@ -306,11 +349,15 @@ export function applyAdminMapping(provider, user, claims) {
     isAdmin = claimVal === provider.admin_group_value
            || claimVal.split(/[\s,]+/).includes(provider.admin_group_value);
   }
-  const desired = isAdmin ? 'admin' : 'user';
+  // The provider only knows admin or not. A Coach an admin made in Users
+  // stays a Coach; it is a User everywhere except coaching.
+  const desired = isAdmin ? 'admin' : (user.role === 'coach' ? 'coach' : 'user');
   if (user.role !== desired) {
     db.prepare(`UPDATE users SET role = ? WHERE id = ?`).run(desired, user.id);
     user.role = desired;
     logger.info(`[oidc] role for user ${user.id} (${user.username}) → ${desired} via provider ${provider.id}`);
+    // An admin who coached and lost admin stops coaching.
+    endCoachingIfNotCoach(user.id, null);
   }
 }
 

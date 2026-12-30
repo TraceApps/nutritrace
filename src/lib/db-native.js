@@ -8,9 +8,16 @@
  */
 
 import { CapacitorSQLite, SQLiteConnection } from '@capacitor-community/sqlite';
+import { scrubDatabaseValues } from './server-media.js';
 import { hydrateWithoutFoods } from './diary-hydration.js';
 import { parseAltUnits } from './units.js';
-import { itemSourceRef } from './item-source.js';
+import { itemSourceRef, relinkItems, relinkIngredients, itemFoodMatches, relinkedAt } from './item-source.js';
+import { baseOf, statsBase, changesOf, statsChanges } from './sync-base.js';
+import { editRevives, instantMs } from './field-sync.js';
+import { relinkStamp } from './relink-stamp.js';
+import { missingTags } from './body-stats-unit.js';
+import { storedCategories } from './categories.js';
+import { GOAL_HISTORY_FIELD_OF_SETTING, GOAL_HISTORY_KEYS, goalSnapshot, isGoalHistoryDate } from './goal-snapshot.js';
 
 const LOCAL_USER_ID = 1;
 const DB_NAME = 'nutritrace_local';
@@ -43,6 +50,7 @@ const SCHEMA = `
     -- without these fields fall through to existing scaler behavior.
     nutrition_basis TEXT DEFAULT NULL,
     alt_units       TEXT DEFAULT NULL,
+    categories      TEXT DEFAULT NULL,
     density_g_ml    REAL DEFAULT NULL,
     -- Federation source columns for the CT pantry bulk-import.
     source_app          TEXT DEFAULT NULL,
@@ -67,6 +75,7 @@ const SCHEMA = `
     portion            REAL DEFAULT 100,
     unit               TEXT DEFAULT 'g',
     servings           INTEGER DEFAULT 1,
+    categories         TEXT DEFAULT NULL,
     visibility         TEXT NOT NULL DEFAULT 'private',
     source_id          INTEGER,
     favorite           INTEGER NOT NULL DEFAULT 0,
@@ -181,6 +190,30 @@ const SCHEMA = `
     UNIQUE(user_id, key)
   );
 
+  -- The goals in effect on each local calendar day, as the server keeps
+  -- them (server/db.js). Filled when a goal setting changes here, so a day
+  -- changed with no connection goes up with its own targets, and by a pull
+  -- so this copy stays whole. Not read by any screen. field_times is part of
+  -- the first version of the table; an install that created it without the
+  -- column is not supported.
+  CREATE TABLE IF NOT EXISTS goal_history (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id        INTEGER DEFAULT 1,
+    effective_date TEXT NOT NULL,
+    snapshot       TEXT NOT NULL,
+    changed_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    source         TEXT DEFAULT NULL,
+    sync_status    TEXT DEFAULT 'synced',
+    -- The fields changed here and not sent yet, each with when ({ field:
+    -- time }). The push sends them so the server merges the day field by
+    -- field, as it merges settings (server/routes/sync.js).
+    field_times    TEXT DEFAULT NULL,
+    UNIQUE(user_id, effective_date)
+  );
+  CREATE INDEX IF NOT EXISTS idx_goal_history_user_date
+    ON goal_history(user_id, effective_date);
+
   CREATE TABLE IF NOT EXISTS sync_meta (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -236,6 +269,49 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS idx_fasts_active     ON fasts(user_id, end_at);
   CREATE INDEX IF NOT EXISTS idx_fasts_sync       ON fasts(sync_status);
   CREATE INDEX IF NOT EXISTS idx_fasts_server     ON fasts(server_id);
+
+  -- Coaching (server mode): the conversations this account can read, kept
+  -- for a dead zone. A message written here waits with sync_status
+  -- 'pending' and its own uuid (the server stores a uuid once); a delete
+  -- waits as 'pending_delete'. image_local holds a photo not sent yet.
+  CREATE TABLE IF NOT EXISTS coach_messages (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id         INTEGER,
+    uuid              TEXT NOT NULL UNIQUE,
+    pairing_id        INTEGER NOT NULL,
+    sender_id         INTEGER,
+    body              TEXT,
+    image             TEXT,
+    image_local       TEXT,
+    post_path         TEXT,
+    recommendation_id INTEGER,
+    read_at           TEXT,
+    created_at        TEXT,
+    updated_at        TEXT,
+    deleted_at        TEXT,
+    error             TEXT,
+    sync_status       TEXT DEFAULT 'synced'
+  );
+  CREATE INDEX IF NOT EXISTS idx_coach_messages_pairing ON coach_messages(pairing_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_coach_messages_sync    ON coach_messages(sync_status);
+
+  -- Coach recommendations (from 1.5's targets and day plans), same shape.
+  CREATE TABLE IF NOT EXISTS coach_recommendations (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id     INTEGER,
+    pairing_id    INTEGER,
+    kind          TEXT,
+    date          TEXT,
+    payload       TEXT,
+    note          TEXT,
+    status        TEXT,
+    response_note TEXT,
+    created_at    TEXT,
+    responded_at  TEXT,
+    updated_at    TEXT,
+    deleted_at    TEXT,
+    sync_status   TEXT DEFAULT 'synced'
+  );
 
   CREATE INDEX IF NOT EXISTS idx_foods_user ON foods(user_id);
   CREATE INDEX IF NOT EXISTS idx_foods_server ON foods(server_id);
@@ -371,6 +447,19 @@ async function _applySchema(db) {
   } catch (e) {
     console.debug('[db-native] foods OFF-units migration skipped:', e?.message);
   }
+  // Categories as a list (#332): a food's single category becomes its list;
+  // meals and recipes had nowhere to keep theirs.
+  for (const tbl of ['foods', 'meals']) {
+    try {
+      const info = await db.query(`PRAGMA table_info(${tbl})`);
+      if (!(info?.values || []).some(r => r.name === 'categories')) {
+        await db.execute(`ALTER TABLE ${tbl} ADD COLUMN categories TEXT DEFAULT NULL`);
+        if (tbl === 'foods') await db.execute(`UPDATE foods SET categories = json_array(trim(category)) WHERE category IS NOT NULL AND trim(category) != ''`);
+      }
+    } catch (e) {
+      console.debug(`[db-native] ${tbl}.categories migration skipped:`, e?.message);
+    }
+  }
 
   // activity_log.met + is_template — issue #77 (2024 Compendium picker).
   // met stores MET when the entry came from the compendium; NULL otherwise
@@ -388,6 +477,27 @@ async function _applySchema(db) {
     }
   } catch (e) {
     console.debug('[db-native] activity_log MET/template migration skipped:', e?.message);
+  }
+
+  // The copy the server has of each synced row (src/lib/sync-base.js), so a
+  // push can say which fields this phone changed. Rows from before have
+  // none and go up whole, as they always did, until the server's copy
+  // comes down or their next push lands.
+  // And when each field was last changed here and not sent yet
+  // (edit_times), so a field changed before a later change of another one
+  // keeps its own time.
+  for (const tbl of ['foods', 'meals', 'activity_log', 'fasts', 'diary']) {
+    try {
+      const info = await db.query(`PRAGMA table_info(${tbl})`);
+      if (!(info?.values || []).some(r => r.name === 'server_base')) {
+        await db.execute(`ALTER TABLE ${tbl} ADD COLUMN server_base TEXT DEFAULT NULL`);
+      }
+      if (!(info?.values || []).some(r => r.name === 'edit_times')) {
+        await db.execute(`ALTER TABLE ${tbl} ADD COLUMN edit_times TEXT DEFAULT NULL`);
+      }
+    } catch (e) {
+      console.debug(`[db-native] ${tbl}.server_base migration skipped:`, e?.message);
+    }
   }
 
   // wellness_data.sync_status: tracks which Health Connect rows need to be
@@ -497,6 +607,16 @@ async function _applySchema(db) {
     console.debug('[db-native] diary items shrink skipped:', e?.message);
   }
 
+  // One row per recommendation on this phone: a refresh and a sync running
+  // together could otherwise write the same one twice. Duplicates from
+  // before go first (the newest local row stays).
+  try {
+    await db.run(`DELETE FROM coach_recommendations WHERE server_id IS NOT NULL AND id NOT IN (SELECT MAX(id) FROM coach_recommendations WHERE server_id IS NOT NULL GROUP BY server_id)`, []);
+    await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_coach_recs_server ON coach_recommendations(server_id)`);
+  } catch (e) {
+    console.debug('[db-native] coach_recommendations index skipped:', e?.message);
+  }
+
   // The server's clock offset learned before (see _editNow).
   try {
     const v = (await db.query(`SELECT value FROM sync_meta WHERE key = 'clock_offset_ms'`))?.values?.[0]?.value;
@@ -581,6 +701,9 @@ async function _openUnencrypted() {
   await _closeAny();
   const db = await sqlite.createConnection(DB_NAME, false, 'no-encryption', DB_VERSION, false);
   await db.open();
+  // What's kept is the server's address, never the app's own media path
+  // (lib/server-media.js).
+  scrubDatabaseValues(db);
   await _applySchema(db);
   return db;
 }
@@ -666,6 +789,44 @@ export async function dbSetClockOffset(ms) {
   await db.run(`INSERT INTO sync_meta (key, value) VALUES ('clock_offset_ms', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, [String(_clockOffsetMs)]);
 }
 export function dbClockOffset() { return _clockOffsetMs; }
+// An edit time here, in ms on the server's clock: one stamped on it
+// (_editNow, "+00:00") as it is, one on this phone's clock ("Z") set right
+// by the offset last learned, as the server sets it right on the push.
+function _serverClockMs(ts) {
+  const ms = instantMs(ts);
+  if (!Number.isFinite(ms) || (typeof ts === 'string' && /\+00:00$/.test(ts.trim()))) return ms;
+  return ms + (_clockOffsetMs ?? 0);
+}
+
+// A row deleted elsewhere that this phone changed and hasn't sent yet (a
+// change made while a sync was out, between its push and its pull): the
+// change stays when it was made after the delete, and the next push brings
+// the row back on the server; one made before the delete, or in the same
+// second, goes with it (field-sync.js editRevives). The server rules on
+// that push the same way, and when it keeps the delete after all (the
+// change changed nothing) it sends the row back and this phone takes it
+// (dbApplyServerWinner). `record`: the server's row, with deleted_at and,
+// from a server that sends it, delete_time, when the delete was made (one
+// made offline on another phone is made before it arrives).
+function _changeOutlivesDelete(local, record) {
+  if (!local || local.sync_status !== 'pending' || local.deleted_at) return false;
+  const at = _serverClockMs(local.updated_at);
+  if (!Number.isFinite(at)) return false;
+  return editRevives({ at, deletedAt: record.deleted_at, times: { deleted_at: record.delete_time } });
+}
+// The rows `where` names, deleted for the server's `record`, except one
+// whose change here outlives it. A row with nothing waiting goes in one
+// statement, as before (Clear all data brings thousands); `unique`: `where`
+// names one row at most, so a row gone that way leaves none to judge.
+async function _applyServerDelete(db, table, where, args, record, unique = true) {
+  const waiting = `COALESCE(sync_status, '') = 'pending' AND deleted_at IS NULL`;
+  const r = await db.run(`DELETE FROM ${table} WHERE (${where}) AND NOT (${waiting})`, args);
+  if (unique && r?.changes?.changes > 0) return;
+  const rows = _rows(await db.query(`SELECT id, sync_status, updated_at, deleted_at FROM ${table} WHERE (${where}) AND ${waiting}`, args));
+  for (const row of rows) {
+    if (!_changeOutlivesDelete(row, record)) await db.run(`DELETE FROM ${table} WHERE id = ?`, [row.id]);
+  }
+}
 
 // ── Foods ─────────────────────────────────────────────────────────────────
 
@@ -702,11 +863,24 @@ function _serializeAltUnits(v) {
   return clean.length ? JSON.stringify(clean) : null;
 }
 
+// A food's categories as stored here: its first, and the list as JSON
+// (#332). From the app's form (a list), a server row (a list, or the first
+// alone from an older server) or an older form (`category`).
+function _foodCats(data) {
+  const list = storedCategories(data);
+  return [list[0] ?? null, list.length ? JSON.stringify(list) : null];
+}
+// A meal's categories as stored here: the list as JSON, or null.
+function _listJson(v) {
+  const list = storedCategories({ categories: v });
+  return list.length ? JSON.stringify(list) : null;
+}
+
 export async function dbCreateFood(data) {
   const db = await getDb();
   const r = await db.run(
-    `INSERT INTO foods (user_id, name, brand, nutrition, portion, unit, img_url, notes, category, barcode, nutrition_basis, alt_units, density_g_ml, updated_at, sync_status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+    `INSERT INTO foods (user_id, name, brand, nutrition, portion, unit, img_url, notes, category, categories, barcode, nutrition_basis, alt_units, density_g_ml, source_app, source_external_id, source_url, updated_at, sync_status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
     [
       LOCAL_USER_ID,
       data.name,
@@ -716,13 +890,17 @@ export async function dbCreateFood(data) {
       data.unit || 'g',
       data.img_url || data.imgUrl || null,
       data.notes || null,
-      data.category || null,
+      ..._foodCats(data),
       data.barcode || null,
       data.nutrition_basis || null,
       _serializeAltUnits(data.alt_units),
       data.density_g_ml != null && Number.isFinite(Number(data.density_g_ml))
         ? Number(data.density_g_ml)
         : null,
+      // Where it came from (a coach's food copied from a day plan).
+      data.source_app || null,
+      data.source_external_id || null,
+      data.source_url || null,
       _editNow(),
     ]
   );
@@ -731,8 +909,9 @@ export async function dbCreateFood(data) {
 
 export async function dbUpdateFood(id, data) {
   const db = await getDb();
+  const before = await _beforeEdit(db, 'foods', id);
   await db.run(
-    `UPDATE foods SET name=?, brand=?, nutrition=?, portion=?, unit=?, img_url=?, notes=?, category=?, barcode=?, nutrition_basis=?, alt_units=?, density_g_ml=?, updated_at=?, sync_status='pending'
+    `UPDATE foods SET name=?, brand=?, nutrition=?, portion=?, unit=?, img_url=?, notes=?, category=?, categories=?, barcode=?, nutrition_basis=?, alt_units=?, density_g_ml=?, updated_at=?, sync_status='pending'
      WHERE id=? AND user_id=?`,
     [
       data.name,
@@ -742,7 +921,7 @@ export async function dbUpdateFood(id, data) {
       data.unit || 'g',
       data.img_url || data.imgUrl || null,
       data.notes || null,
-      data.category || null,
+      ..._foodCats(data),
       data.barcode || null,
       data.nutrition_basis || null,
       _serializeAltUnits(data.alt_units),
@@ -754,7 +933,10 @@ export async function dbUpdateFood(id, data) {
       LOCAL_USER_ID,
     ]
   );
-  return dbGetFood(id);
+  // What this change changed, for a save sent straight to the server.
+  const changed = await _afterEdit(db, 'foods', id, before);
+  const row = await dbGetFood(id);
+  return row && changed ? { ...row, _changed: changed } : row;
 }
 
 export async function dbDeleteFood(id) {
@@ -795,7 +977,7 @@ function _parseFoodRow(row) {
     ...row,
     nutrition: _parseJson(row.nutrition, {}),
     imgUrl: row.img_url || '',
-    categories: row.category ? [row.category] : [],
+    categories: storedCategories(row),
     // Issues #69 + #70: parse alt_units JSON; basis + density pass through.
     // Defaults to [] so consumers can iterate without null-checking.
     alt_units: _parseJson(row.alt_units, []),
@@ -822,9 +1004,21 @@ export async function dbGetMeal(id) {
 
 export async function dbCreateMeal(data) {
   const db = await getDb();
+  // Imported again from the same source (a CookTrace recipe): that copy is
+  // updated and keeps its categories, as on the server (lib/meal-save.js).
+  if (data.source_app && data.source_external_id) {
+    const had = _row(await db.query(
+      `SELECT id FROM meals WHERE user_id = ? AND source_app = ? AND source_external_id = ? AND deleted_at IS NULL`,
+      [LOCAL_USER_ID, data.source_app, data.source_external_id]));
+    if (had) {
+      const { categories } = await dbGetMeal(had.id);
+      const { _changed, ...row } = await dbUpdateMeal(had.id, { ...data, categories });
+      return row;
+    }
+  }
   const r = await db.run(
-    `INSERT INTO meals (user_id, name, nutrition, items, img_url, notes, is_recipe, portion, unit, servings, updated_at, sync_status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+    `INSERT INTO meals (user_id, name, nutrition, items, img_url, notes, categories, is_recipe, portion, unit, servings, source_app, source_external_id, source_url, updated_at, sync_status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
     [
       LOCAL_USER_ID,
       data.name,
@@ -832,10 +1026,15 @@ export async function dbCreateMeal(data) {
       JSON.stringify(data.items || []),
       data.img_url || data.imgUrl || null,
       data.notes || null,
+      _listJson(data.categories),
       data.is_recipe ? 1 : 0,
       data.portion ?? 100,
       data.unit || 'g',
       data.servings != null ? Math.max(1, parseInt(data.servings) || 1) : null,
+      // Where it came from (a CookTrace recipe).
+      data.source_app || null,
+      data.source_external_id || null,
+      data.source_url || null,
       _editNow(),
     ]
   );
@@ -844,8 +1043,9 @@ export async function dbCreateMeal(data) {
 
 export async function dbUpdateMeal(id, data) {
   const db = await getDb();
+  const before = await _beforeEdit(db, 'meals', id);
   await db.run(
-    `UPDATE meals SET name=?, nutrition=?, items=?, img_url=?, notes=?, is_recipe=?, portion=?, unit=?, servings=?, updated_at=?, sync_status='pending'
+    `UPDATE meals SET name=?, nutrition=?, items=?, img_url=?, notes=?, categories=?, is_recipe=?, portion=?, unit=?, servings=?, updated_at=?, sync_status='pending'
      WHERE id=? AND user_id=?`,
     [
       data.name,
@@ -853,6 +1053,7 @@ export async function dbUpdateMeal(id, data) {
       JSON.stringify(data.items || []),
       data.img_url || data.imgUrl || null,
       data.notes || null,
+      _listJson(data.categories),
       data.is_recipe ? 1 : 0,
       data.portion ?? 100,
       data.unit || 'g',
@@ -862,7 +1063,9 @@ export async function dbUpdateMeal(id, data) {
       LOCAL_USER_ID,
     ]
   );
-  return dbGetMeal(id);
+  const changed = await _afterEdit(db, 'meals', id, before);
+  const row = await dbGetMeal(id);
+  return row && changed ? { ...row, _changed: changed } : row;
 }
 
 export async function dbDeleteMeal(id) {
@@ -887,7 +1090,8 @@ export async function dbBumpMealUsage(id, date) {
 export async function dbCopyMeal(id) {
   const original = await dbGetMeal(id);
   if (!original) throw new Error('Meal not found');
-  const { id: _id, created_at: _ca, ...rest } = original;
+  // A copy is its own recipe, not the source's.
+  const { id: _id, created_at: _ca, source_app: _sa, source_external_id: _se, source_url: _su, ...rest } = original;
   return dbCreateMeal({ ...rest, name: original.name + ' (copy)' });
 }
 
@@ -897,6 +1101,7 @@ function _parseMealRow(row) {
     nutrition: _parseJson(row.nutrition, {}),
     items:     _parseJson(row.items, []),
     imgUrl: row.img_url || '',
+    categories: storedCategories(row),
   };
 }
 
@@ -941,7 +1146,7 @@ async function _hydrateItems(items) {
     if (serverIds.size) { conds.push(`server_id IN (${Array.from(serverIds).map(() => '?').join(',')})`); params.push(...serverIds); }
     if (localIds.size) { conds.push(`id IN (${Array.from(localIds).map(() => '?').join(',')})`); params.push(...localIds); }
     const r = await db.query(
-      `SELECT id, server_id, name, nutrition_basis, alt_units, density_g_ml, category, barcode
+      `SELECT id, server_id, name, created_at, nutrition_basis, alt_units, density_g_ml, category, barcode
        FROM foods WHERE (${conds.join(' OR ')}) AND deleted_at IS NULL`,
       params
     );
@@ -954,7 +1159,10 @@ async function _hydrateItems(items) {
     const sourceOf = it => {
       const ref = _foodRef(it);
       if (!ref) return null;
-      if (ref.server != null) return byServer.get(ref.server) || null;
+      // By an id that may be out of date: only a food that is the item's
+      // (itemFoodMatches; the server does the same).
+      const match = row => (row && itemFoodMatches(row, it) ? row : null);
+      if (ref.server != null) return match(byServer.get(ref.server));
       // An unsent item's phone id only counts for a food still waiting to
       // go up: on this phone (food_device), or for untagged items, with the
       // same name, since ids renumber when the app is reinstalled.
@@ -964,7 +1172,7 @@ async function _hydrateItems(items) {
         if (!row || row.server_id != null) return null;
         return it.food_device || _norm(row.name) === _norm(it.name) ? row : null;
       }
-      return byLocal.get(ref.local) || null;
+      return match(byLocal.get(ref.local));
     };
     return Promise.all(items.map(async it => {
       if (!it || it.is_recipe) return await _hydrateSplitChildren(it);
@@ -1000,109 +1208,142 @@ async function _hydrateSplitChildren(item) {
 // everything else resolves against foods only. Within each pool, lookup
 // order is id+name → name+brand (foods only) → name only → ''.
 //
+// Which row an item came from, the same way _hydrateItems finds it
+// (_foodRef): food_server_id is the server's id and is matched against
+// server_id, an id the phone gave is matched against its own id, and the
+// two are kept apart, so neither can pick another row whose other id
+// happens to be the same number (#277). An item whose name no longer
+// matches its row falls to the name tiers, as on the server.
+//
 // Performance (2026-08-12): the fetch is scoped to only the foods and
-// meals that MATCH the day's items — by id, by (name+brand) for foods,
-// or by name alone. Prior implementation full-scanned the images-having
+// meals that MATCH the day's items, by server id, by the phone's own id,
+// or by name. Prior implementation full-scanned the images-having
 // foods + meals tables on every diary read, which through the Capacitor
 // SQLite bridge added multi-hundred-ms latency to every day-swipe. The
-// three-tier lookup semantic is preserved because we fetch every row
-// that ANY tier could match against.
+// lookup tiers are preserved because we fetch every row that ANY tier
+// could match against.
 const _norm = s => String(s || '').trim().toLowerCase();
+// What String.prototype.trim removes, for SQLite's TRIM(name, chars): the
+// name tiers compare trimmed names (_norm), on the server too, so a food
+// saved as "Slim Milk " has to come back for an item named "Slim Milk".
+const _TRIM_CHARS = ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
 async function _freshenItemImages(items) {
   if (!Array.isArray(items) || !items.length) return items;
   try {
-    // Split items by pool + collect the id/name/brand key sets we
-    // actually need to look up. Names/brands are matched case-insensitive
-    // downstream, but SQLite LIKE / lower() would defeat any index, so we
-    // send both cases the caller might store and normalise in JS.
-    const foodIds = new Set();
-    const foodNames = new Set();
-    const mealIds = new Set();
-    const mealNames = new Set();
+    // Split items by pool + collect the keys we actually need to look up.
+    // Names are matched trimmed and case-insensitively, in SQL (TRIM +
+    // COLLATE NOCASE) and again in JS (_norm), so only the matching rows
+    // cross the bridge.
+    const pool = () => ({ serverIds: new Set(), localIds: new Set(), names: new Set() });
+    const pools = { foods: pool(), meals: pool() };
+    let unsentTagged = false;
     for (const it of items) {
       if (!it) continue;
-      // Include BOTH id shapes: `it.id` (local autoincrement) AND
-      // `it.food_server_id` (server-assigned). Post-Android-reinstall or
-      // freshly-synced items may have one that matches the local
-      // foods.id and one that doesn't; querying both means the merge
-      // never misses a hit that the prior full-scan would have found.
-      // Set dedupes when they happen to be equal.
-      const nameKey = String(it.name || '').trim();
-      if (it.is_recipe) {
-        if (typeof it.id === 'number') mealIds.add(it.id);
-        if (typeof it.food_server_id === 'number') mealIds.add(it.food_server_id);
-        if (nameKey) mealNames.add(nameKey);
-      } else {
-        if (typeof it.id === 'number') foodIds.add(it.id);
-        if (typeof it.food_server_id === 'number') foodIds.add(it.food_server_id);
-        if (nameKey) foodNames.add(nameKey);
+      const p = it.is_recipe ? pools.meals : pools.foods;
+      const ref = _foodRef(it);
+      if (ref?.server != null) p.serverIds.add(ref.server);
+      else if (ref) {
+        p.localIds.add(ref.unsent ?? ref.local);
+        if (ref.unsent != null && it.food_device) unsentTagged = true;
       }
+      const nameKey = String(it.name || '').trim();
+      if (nameKey) p.names.add(nameKey);
     }
 
+    const empty = p => !p.serverIds.size && !p.localIds.size && !p.names.size;
     // Fast path: nothing to look up. Return items with empty imgUrl so
     // the downstream image-cache falls back to placeholder rendering.
-    if (!foodIds.size && !foodNames.size && !mealIds.size && !mealNames.size) {
+    if (empty(pools.foods) && empty(pools.meals)) {
       return items.map(it => ({ ...it, imgUrl: '' }));
     }
 
     const db = await getDb();
 
-    async function _lookupPool(table, ids, names, extraCols) {
-      if (!ids.size && !names.size) return [];
+    async function _lookupPool(table, p, extraCols) {
+      if (empty(p)) return [];
       const conds = [];
       const params = [];
-      if (ids.size) {
-        conds.push(`id IN (${Array.from(ids).map(() => '?').join(',')})`);
-        params.push(...ids);
+      const list = n => Array.from({ length: n }, () => '?').join(',');
+      if (p.serverIds.size) {
+        conds.push(`server_id IN (${list(p.serverIds.size)})`);
+        params.push(...p.serverIds);
       }
-      if (names.size) {
-        // Case-insensitive name match: SQLite's default LIKE/=  is
-        // case-sensitive for non-ASCII text and case-insensitive for
-        // ASCII only. Use COLLATE NOCASE = to get the same normalisation
-        // the JS-side _norm() applies (lowercased trim).
-        conds.push(`name COLLATE NOCASE IN (${Array.from(names).map(() => '?').join(',')})`);
-        params.push(...names);
+      if (p.localIds.size) {
+        conds.push(`id IN (${list(p.localIds.size)})`);
+        params.push(...p.localIds);
       }
-      const cols = ['id', 'name', ...extraCols, 'img_url'].join(', ');
+      if (p.names.size) {
+        // COLLATE NOCASE folds ASCII case only; _norm below decides.
+        conds.push(`TRIM(name, ?) COLLATE NOCASE IN (${list(p.names.size)})`);
+        params.push(_TRIM_CHARS, ...p.names);
+      }
+      const cols = ['id', 'server_id', 'name', ...extraCols, 'img_url'].join(', ');
       const r = await db.query(
         `SELECT ${cols} FROM ${table}
          WHERE deleted_at IS NULL
            AND img_url IS NOT NULL
            AND img_url != ''
            AND (${conds.join(' OR ')})
-         ORDER BY id ASC`,
+         ORDER BY server_id IS NULL DESC, server_id DESC, id DESC`,
         params
       );
       return _rows(r);
     }
 
-    const [foods, meals] = await Promise.all([
-      _lookupPool('foods', foodIds, foodNames, ['brand']),
-      _lookupPool('meals', mealIds, mealNames, []),
+    const [foods, meals, mine] = await Promise.all([
+      _lookupPool('foods', pools.foods, ['brand']),
+      _lookupPool('meals', pools.meals, []),
+      unsentTagged ? dbOwnInstallIds() : null,
     ]);
-    const foodByIdName = new Map();
+    // Id tier, per pool: server ids and the phone's own ids in separate
+    // maps, each keyed by id + name.
+    const idMaps = rows => {
+      const byServer = new Map(), byLocal = new Map();
+      for (const r of rows) {
+        if (r.server_id != null) byServer.set(`${r.server_id}|${_norm(r.name)}`, r.img_url);
+        byLocal.set(`${r.id}|${_norm(r.name)}`, r);
+      }
+      return { byServer, byLocal };
+    };
+    const foodIds = idMaps(foods), mealIds = idMaps(meals);
+    const byId = (it, name, { byServer, byLocal }) => {
+      const ref = _foodRef(it);
+      if (!ref) return '';
+      if (ref.server != null) return byServer.get(`${ref.server}|${name}`) || '';
+      const row = byLocal.get(`${ref.unsent ?? ref.local}|${name}`);
+      if (!row) return '';
+      // An item logged before its row reached the server: only a row
+      // still waiting to go up, made on this phone (or untagged), is it.
+      if (ref.unsent != null) {
+        if (row.server_id != null) return '';
+        if (it.food_device && !mine?.has(it.food_device)) return '';
+      }
+      return row.img_url;
+    };
     const foodByNameBrand = new Map();
     const foodByName = new Map();
+    // Of several rows of one name, the newest wins, as on the server
+    // (#277): the rows come newest first, by server id, and one not on the
+    // server yet is newer still. The phone's own ids don't say: a reinstall
+    // or a pull numbers them in another order.
     for (const r of foods) {
-      foodByIdName.set(`${r.id}|${_norm(r.name)}`, r.img_url);
-      foodByNameBrand.set(`${_norm(r.name)}|${_norm(r.brand)}`, r.img_url);
+      const nb = `${_norm(r.name)}|${_norm(r.brand)}`;
+      if (!foodByNameBrand.has(nb)) foodByNameBrand.set(nb, r.img_url);
       if (!foodByName.has(_norm(r.name))) foodByName.set(_norm(r.name), r.img_url);
     }
-    const mealByIdName = new Map();
     const mealByName = new Map();
     for (const r of meals) {
-      mealByIdName.set(`${r.id}|${_norm(r.name)}`, r.img_url);
       if (!mealByName.has(_norm(r.name))) mealByName.set(_norm(r.name), r.img_url);
     }
     return items.map(it => {
+      if (!it) return it;
       const name = _norm(it.name);
       const brand = _norm(it.brand);
-      const idKey = `${it.id}|${name}`;
       let live;
       if (it.is_recipe) {
-        live = mealByIdName.get(idKey) || mealByName.get(name) || '';
+        live = byId(it, name, mealIds) || mealByName.get(name) || '';
       } else {
-        live = foodByIdName.get(idKey)
+        live = byId(it, name, foodIds)
           || foodByNameBrand.get(`${name}|${brand}`)
           || foodByName.get(name)
           || '';
@@ -1135,8 +1376,21 @@ export async function dbGetDiaryDate(date) {
 
 export async function dbSaveDiaryDate(date, data) {
   const db = await getDb();
+  const before = await _beforeDayEdit(db, date);
   const items      = JSON.stringify(data.items || []);
-  const body_stats = JSON.stringify(data.body_stats || {});
+  // A save that says which measurements it changed (the diary store) changes
+  // only those here too: the others stay as this phone has them, which may
+  // be newer than the copy the screen held (a pull since).
+  let stats = data.body_stats || {};
+  if (Array.isArray(data.body_stats_changed) && before) {
+    const had = _parseJson(before.body_stats, {}) || {};
+    stats = { ...had };
+    for (const k of data.body_stats_changed) {
+      if (data.body_stats && k in data.body_stats && data.body_stats[k] != null) stats[k] = data.body_stats[k];
+      else delete stats[k];
+    }
+  }
+  const body_stats = JSON.stringify(stats);
   const water      = JSON.stringify(data.water || []);
   const notes      = (typeof data.notes === 'string' && data.notes.trim()) ? data.notes : null;
   // #207: preserve completed_at and completed_meals if the caller
@@ -1157,9 +1411,10 @@ export async function dbSaveDiaryDate(date, data) {
   const incomingCompleted = (typeof data.completed_at === 'string' && data.completed_at) ? data.completed_at : null;
   const completedAt = incomingCompleted || (existing?.completed_at || null);
   const existingMeals = _parseSlotArrayLocal(existing?.completed_meals);
+  // A backup keeps the marks as stored here (JSON text), an export as a list.
   const incomingMeals = Array.isArray(data.completed_meals)
     ? data.completed_meals.filter(n => Number.isInteger(n) && n >= 0 && n <= 31)
-    : [];
+    : (typeof data.completed_meals === 'string' ? _parseSlotArrayLocal(data.completed_meals) : []);
   const mergedMeals = Array.from(new Set([...existingMeals, ...incomingMeals])).sort((a, b) => a - b);
   const completedMealsJson = mergedMeals.length ? JSON.stringify(mergedMeals) : null;
   await db.run(
@@ -1194,7 +1449,33 @@ export async function dbSaveDiaryDate(date, data) {
       }
     }
   }
-  return dbGetDiaryDate(date);
+  const changed = await _afterEdit(db, 'diary', before?.id, before);
+  const day = await dbGetDiaryDate(date);
+  return day && changed ? { ...day, _stats_changed: changed } : day;
+}
+
+/**
+ * The app with no server: tag days saved without a unit with the units the
+ * app shows them in (server/lib/body-stats-tag.js does the same on a
+ * server). Nothing is sent anywhere, so updated_at stays. Returns how many
+ * days changed.
+ */
+export async function dbTagUntaggedBodyStats(weightUnit, lengthUnit) {
+  if (!['kg', 'lb'].includes(weightUnit) || !['cm', 'in'].includes(lengthUnit)) return 0; // Local mode: both are this device's
+  const db = await getDb();
+  const r = await db.query(`SELECT id, body_stats FROM diary WHERE body_stats IS NOT NULL AND body_stats != '{}'`);
+  let changed = 0;
+  for (const row of r?.values || []) {
+    let stats;
+    try { stats = JSON.parse(row.body_stats); } catch { continue; }
+    const miss = missingTags(stats);
+    if (!miss.weight && !miss.lengths) continue;
+    if (miss.weight) stats.weight_unit = weightUnit;
+    if (miss.lengths) stats.lengths_unit = lengthUnit;
+    await db.run(`UPDATE diary SET body_stats = ? WHERE id = ?`, [JSON.stringify(stats), row.id]);
+    changed++;
+  }
+  return changed;
 }
 
 /**
@@ -1217,6 +1498,7 @@ export async function dbSetDiaryCompletion(date, completed) {
     const nextCompletedAt = completed
       ? (existing.completed_at || completedAt)
       : null;
+    await _beforeEdit(db, 'diary', existing.id);
     await db.run(
       `UPDATE diary SET completed_at = ?, updated_at = ?, sync_status = 'pending' WHERE id = ?`,
       [nextCompletedAt, nowTs, existing.id]
@@ -1251,6 +1533,7 @@ export async function dbSetMealCompletion(date, slot, completed) {
   const next = Array.from(set).sort((a, b) => a - b);
   const nextJson = next.length ? JSON.stringify(next) : null;
   if (existing) {
+    await _beforeEdit(db, 'diary', existing.id);
     await db.run(
       `UPDATE diary SET completed_meals = ?, updated_at = ?, sync_status = 'pending' WHERE id = ?`,
       [nextJson, nowTs, existing.id]
@@ -1397,12 +1680,17 @@ export async function dbUpsertWellness(date, source, metric_type, value, metadat
   // Connect (e.g. steps went 500 -> 1382 later in the day) would update the
   // local value but leave sync_status='synced' from the prior push, so
   // dbGetPendingChanges would skip the row and the server stays stale.
+  // Only a value that changed: Health Connect is read every sync, and
+  // marking the same steps pending each time made every 30s sync a push,
+  // a pull of the same rows back, and the pictures pass.
   await db.run(
     `INSERT INTO wellness_data (user_id, date, source, metric_type, value, metadata)
      VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(user_id, date, source, metric_type) DO UPDATE SET
        value=excluded.value, metadata=excluded.metadata,
-       synced_at=datetime('now'), sync_status='pending'`,
+       synced_at=datetime('now'), sync_status='pending'
+     WHERE wellness_data.value IS NOT excluded.value
+        OR wellness_data.metadata IS NOT excluded.metadata`,
     [LOCAL_USER_ID, date, source, metric_type, value, JSON.stringify(metadata)]
   );
 }
@@ -1476,6 +1764,108 @@ export async function dbMarkSynced(table, rows, live = () => true) {
       [r.id, r.updated_at]
     );
   }
+}
+
+/**
+ * Rows a push made on the server and that are done (marked synced) take the
+ * server's time for the push as their updated_at, which is what a pull would
+ * give them: the time they were made there. Their own time is from before
+ * (the phone's, when the row was made here), and the server counts an edit
+ * from before its row existed as made when it arrives, so a link filled in
+ * on such a row later would go up as a change made then (relink-stamp.js).
+ * A row changed meanwhile (pending) keeps its own time.
+ * `at`: ms on the server's clock.
+ */
+export async function dbStampMade(table, ids, at, live = () => true) {
+  if (!ids || !ids.length || !Number.isFinite(at)) return;
+  const db = await getDb();
+  const stamp = new Date(at).toISOString().replace(/Z$/, '+00:00');
+  for (const id of ids) {
+    if (!live()) return;
+    await db.run(`UPDATE ${table} SET updated_at = ? WHERE id = ? AND sync_status = 'synced'`, [stamp, id]);
+  }
+}
+
+/**
+ * The copy the server now has of rows a push sent ([{ id, base }]): what
+ * went up, whether or not the row was changed here again meanwhile (that
+ * change is still to go, and is now told apart from what went up). The
+ * server's answer, when it kept something else, comes after
+ * (dbApplyServerWinner) and replaces it.
+ */
+export async function dbSetServerBase(table, rows, live = () => true) {
+  if (!rows || !rows.length) return;
+  const db = await getDb();
+  for (const r of rows) {
+    if (!live()) return;
+    if (r?.id == null || r.base == null) continue;
+    // The edit times that went up (`sent`) are done; one changed again
+    // meanwhile stays for the next push.
+    let times = null;
+    if (r.sent && typeof r.sent === 'object') {
+      const cur = _row(await db.query(`SELECT edit_times FROM ${table} WHERE id = ?`, [r.id]));
+      const t = _parseJson(cur?.edit_times, {}) || {};
+      for (const [k, v] of Object.entries(r.sent)) if (t[k] === v) delete t[k];
+      times = Object.keys(t).length ? JSON.stringify(t) : null;
+      await db.run(`UPDATE ${table} SET server_base = ?, edit_times = ? WHERE id = ?`, [r.base, times, r.id]);
+    } else {
+      await db.run(`UPDATE ${table} SET server_base = ? WHERE id = ?`, [r.base, r.id]);
+    }
+  }
+}
+
+// A row about to be changed here (`before`, returned): kept as the server's
+// copy (server_base) if it has none yet and nothing changed it here since it
+// came from the server (a row from before the app kept one), so its next
+// push says what this change changed instead of going up whole.
+async function _beforeEdit(db, table, id) {
+  if (id == null) return null;
+  try {
+    const r = _row(await db.query(`SELECT * FROM ${table} WHERE id = ?`, [id]));
+    if (r && r.server_id != null && r.server_base == null && r.sync_status === 'synced' && !r.deleted_at) {
+      await db.run(`UPDATE ${table} SET server_base = ? WHERE id = ?`, [table === 'diary' ? statsBase(r.body_stats) : baseOf(table, r), id]);
+    }
+    return r;
+  } catch (e) { console.debug(`[db-native] ${table} ${id} before an edit:`, e?.message); return null; }
+}
+async function _beforeDayEdit(db, date) {
+  const r = _row(await db.query(`SELECT id FROM diary WHERE date = ? AND user_id = ?`, [date, LOCAL_USER_ID]));
+  return r ? _beforeEdit(db, 'diary', r.id) : null;
+}
+// The fields a change here changed, each with when (edit_times: the row's
+// updated_at as the change wrote it), for the push to send as that field's
+// own time. A day's measurements as body_stats.<key>. Rows the server
+// hasn't had yet go up whole. Returns what this change changed (a day: the
+// measurement keys), or null when it can't say.
+async function _afterEdit(db, table, id, before, stampOf = null) {
+  if (!before || before.server_id == null || id == null) return null;
+  try {
+    const after = _row(await db.query(`SELECT * FROM ${table} WHERE id = ?`, [id]));
+    if (!after || !after.updated_at) return null;
+    const changed = table === 'diary'
+      ? (statsChanges(after.body_stats, statsBase(before.body_stats)) || [])
+      : (changesOf(table, after, baseOf(table, before)) || []);
+    const t = _parseJson(after.edit_times, {}) || {};
+    // Changed here before the update and not sent yet (waiting, no copy of
+    // the server's kept): that change goes up whole, as before, but at its
+    // own time (_rest: every field this phone has no time of its own for),
+    // not this later change's.
+    const rest = before.sync_status === 'pending' && before.server_base == null && !t._rest && before.updated_at ? before.updated_at : null;
+    if (!changed.length && !rest) return changed;
+    if (rest) t._rest = rest;
+    // A recipe's first change since it was last as the server has it: the
+    // time it had then (_server). A link filled in later into ingredients
+    // not changed here since takes that time, not this change's
+    // (dbLinkDiaryItems), so it loses to an edit of them made elsewhere.
+    if (table === 'meals' && before.sync_status === 'synced' && typeof before.updated_at === 'string') t._server = before.updated_at;
+    // `stampOf(field, time it had)`: a change that isn't an edit made now (a link filled in) says its own time.
+    for (const f of changed) {
+      const k = table === 'diary' ? `body_stats.${f}` : f;
+      t[k] = stampOf ? stampOf(f, t[k]) : after.updated_at;
+    }
+    await db.run(`UPDATE ${table} SET edit_times = ? WHERE id = ?`, [JSON.stringify(t), id]);
+    return changed;
+  } catch (e) { console.debug(`[db-native] ${table} ${id} edit times:`, e?.message); return null; }
 }
 
 /**
@@ -1599,19 +1989,35 @@ export async function dbOwnInstallIds() {
 // from before the tag existed link only to a row created in this push
 // (`created`, from the push answer) with the same name.
 // Changed days go up on the next push. Returns how many days changed.
-export async function dbLinkDiaryItems(created = [], live = () => true) {
+// A link filled in is not a change anyone made, so it is never stamped as
+// one made now: the row keeps the time it had, a millisecond on
+// (relink-stamp.js), and a push of it can't bring back a row deleted
+// elsewhere, nor undo a newer edit made there. It does leave the row
+// pending, so the link goes up with the next push.
+// `skipMeals`: ids here of meals not to link (deleted on the server).
+// `serverAt`: ms, the server's clock at the push these `created` rows came
+// back from. A row made in that push is no older than that to the server.
+export async function dbLinkDiaryItems(created = [], live = () => true, skipMeals = null, serverAt = NaN) {
   const db = await getDb();
   const r = await db.query(
-    `SELECT id, items FROM diary WHERE user_id = ? AND deleted_at IS NULL AND items LIKE '%"food_server_id":null%'`,
+    `SELECT id, items, updated_at FROM diary WHERE user_id = ? AND deleted_at IS NULL AND items LIKE '%"food_server_id":null%'`,
     [LOCAL_USER_ID]
   );
   const rows = _rows(r);
-  if (!rows.length) return 0;
+  // Saved meals' and recipes' ingredients the same way (#277): an
+  // ingredient keeps the phone's id with server_id null until its food
+  // goes up.
+  const meals = _rows(await db.query(
+    `SELECT id, items, updated_at FROM meals WHERE user_id = ? AND deleted_at IS NULL AND (items LIKE '%"server_id":null%' OR items LIKE '%"food_server_id":null%')`,
+    [LOCAL_USER_ID]
+  ));
+  if (!rows.length && !meals.length) return 0;
   const mine = await dbOwnInstallIds();
-  const serverIdOf = { foods: new Map(), meals: new Map() };
+  const serverIdOf = { foods: new Map(), meals: new Map() }, nameOf = { foods: new Map(), meals: new Map() };
   for (const t of ['foods', 'meals']) {
-    for (const x of _rows(await db.query(`SELECT id, server_id FROM ${t} WHERE server_id IS NOT NULL AND user_id = ?`, [LOCAL_USER_ID]))) {
+    for (const x of _rows(await db.query(`SELECT id, server_id, name FROM ${t} WHERE server_id IS NOT NULL AND user_id = ?`, [LOCAL_USER_ID]))) {
       serverIdOf[t].set(x.id, x.server_id);
+      nameOf[t].set(x.id, x.name);
     }
   }
   const legacy = new Map();
@@ -1621,30 +2027,53 @@ export async function dbLinkDiaryItems(created = [], live = () => true) {
     const src = _row(await db.query(`SELECT name FROM ${t} WHERE id = ?`, [c.localId]));
     if (src) legacy.set(`${t}:${c.localId}`, { serverId: c.serverId, name: _norm(src.name) });
   }
-  const fix = items => {
+  const fix = (items, top = true) => {
     let hit = false;
     const out = items.map(it => {
       if (!it || typeof it !== 'object') return it;
       let next = it;
       if (it.food_server_id === null && typeof it.id === 'number') {
         const t = it.is_recipe ? 'meals' : 'foods';
-        let sid = null;
-        if (mine.has(it.food_device)) sid = serverIdOf[t].get(it.id) ?? null;
-        else if (!it.food_device) {
-          const l = legacy.get(`${t}:${it.id}`);
-          if (l && _norm(it.name) === l.name) sid = l.serverId;
-        }
+        const sid = linkedId(t, it);
         if (sid != null) {
           const { food_device: _d, ...rest } = it;
           next = { ...rest, food_server_id: sid };
+          // Renamed before it went up: the food's name (itemFoodMatches).
+          const fname = nameOf[t].get(it.id);
+          if (fname && _norm(fname) !== _norm(it.name)) next.food_name = fname;
           hit = true;
         }
       }
       if (Array.isArray(next._splitItems)) {
-        const kids = fix(next._splitItems);
+        const kids = fix(next._splitItems, false);
         if (kids.hit) { next = { ...next, _splitItems: kids.out }; hit = true; }
       }
+      // A change the server's merge keeps over an older copy (relinkedAt).
+      if (top && next !== it) next = { ...next, updatedAt: relinkedAt(it) };
       return next;
+    });
+    return { out, hit };
+  };
+  // The server id for the phone's own id of an ingredient's or item's row,
+  // by the same rules: this phone's tag, or an untagged one of the same
+  // name created in this push.
+  const linkedId = (t, it) => {
+    if (mine.has(it.food_device)) return serverIdOf[t].get(it.id) ?? null;
+    if (it.food_device) return null;
+    const l = legacy.get(`${t}:${it.id}`);
+    return l && _norm(it.name) === l.name ? l.serverId : null;
+  };
+  const fixIngredients = items => {
+    let hit = false;
+    const out = items.map(ing => {
+      if (!ing || typeof ing !== 'object' || typeof ing.id !== 'number') return ing;
+      const unsent = ('server_id' in ing && ing.server_id == null) || ing.food_server_id === null;
+      if (!unsent) return ing;
+      const sid = linkedId(ing.is_recipe ? 'meals' : 'foods', ing);
+      if (sid == null) return ing;
+      const { food_device: _d, ...rest } = ing;
+      hit = true;
+      return { ...rest, server_id: sid, ...('food_server_id' in ing ? { food_server_id: sid } : {}) };
     });
     return { out, hit };
   };
@@ -1655,8 +2084,74 @@ export async function dbLinkDiaryItems(created = [], live = () => true) {
     const { out, hit } = fix(items);
     if (!hit) continue;
     if (!live()) return changed;
+    const before = await _beforeEdit(db, 'diary', row.id);
     await db.run(`UPDATE diary SET items = ?, updated_at = ?, sync_status = 'pending' WHERE id = ?`,
-      [JSON.stringify(out), _now(), row.id]);
+      [JSON.stringify(out), relinkStamp(before?.updated_at ?? row.updated_at, { offsetMs: _clockOffsetMs ?? 0 }), row.id]);
+    changed++;
+  }
+  // Meals and recipes made in the push these `created` came back from.
+  const madeNow = new Set((created || []).filter(c => c?.table === 'meals' && c.localId != null).map(c => c.localId));
+  for (const meal of meals) {
+    if (skipMeals?.has(meal.id)) continue;
+    const items = _parseJson(meal.items, []);
+    if (!Array.isArray(items)) continue;
+    const { out, hit } = fixIngredients(items);
+    if (!hit) continue;
+    if (!live()) return changed;
+    const before = await _beforeEdit(db, 'meals', meal.id);
+    // The server counts an edit from before its row existed as made now, so
+    // a row made in that push is linked at the push's time at the earliest.
+    const opts = { offsetMs: _clockOffsetMs ?? 0, notBefore: madeNow.has(meal.id) ? serverAt : NaN };
+    const at = relinkStamp(before?.updated_at ?? meal.updated_at, opts);
+    await db.run(`UPDATE meals SET items = ?, updated_at = ?, sync_status = 'pending' WHERE id = ?`,
+      [JSON.stringify(out), at, meal.id]);
+    // The ingredients' edit time keeps the time the items last changed here,
+    // a millisecond on, when it has one (a later edit of another field, say
+    // the name, doesn't make the items newer).
+    // Items with no time of their own here (not changed since the server's
+    // copy, which a later rename doesn't change) take that copy's time.
+    const had = _parseJson(before?.edit_times, {})?._server;
+    await _afterEdit(db, 'meals', meal.id, before, (f, was) => {
+      if (f !== 'items' || Number.isFinite(opts.notBefore)) return at;
+      if (typeof was === 'string') return relinkStamp(was, opts);
+      return typeof had === 'string' ? relinkStamp(had, opts) : at;
+    });
+  }
+  return changed;
+}
+
+// #277: the phone's foods, meals and recipes are about to go up to a
+// server as new rows (Connect > Upload or Merge, Push all from this
+// device), and the server ids they have now stop naming them. Every diary
+// item that names one of them by that server id, or by this phone's own,
+// follows it (item-source.js relinkItems): to its new server id where
+// `newIds` has it ({ foods, meals }: [[id here, server id]]), else to its
+// id here until it has gone up (dbLinkDiaryItems). Run before the server
+// ids are cleared. Changed days go up with the next push. Returns how
+// many days changed.
+export async function dbRelinkDiaryForNewServer(newIds = {}) {
+  const db = await getDb();
+  const rows = {};
+  for (const t of ['foods', 'meals']) {
+    rows[t] = _rows(await db.query(`SELECT id, server_id, name FROM ${t} WHERE user_id = ? AND deleted_at IS NULL`, [LOCAL_USER_ID]));
+  }
+  const days = _rows(await db.query(`SELECT id, items FROM diary WHERE user_id = ? AND deleted_at IS NULL`, [LOCAL_USER_ID]));
+  const opts = { rows, newIds, install: await dbInstallId(), mine: await dbOwnInstallIds() };
+  let changed = 0;
+  // Saved meals' and recipes' ingredients follow too (relinkIngredients):
+  // logging the meal or splitting the recipe later names its foods by them.
+  for (const meal of _rows(await db.query(`SELECT id, items FROM meals WHERE user_id = ? AND deleted_at IS NULL`, [LOCAL_USER_ID]))) {
+    const r = relinkIngredients(_parseJson(meal.items, []), opts);
+    if (!r.changed) continue;
+    await db.run(`UPDATE meals SET items = ?, updated_at = ?, sync_status = 'pending' WHERE id = ?`,
+      [JSON.stringify(r.items), _now(), meal.id]);
+  }
+  for (const day of days) {
+    const items = _parseJson(day.items, []);
+    const r = relinkItems(items, opts);
+    if (!r.changed) continue;
+    await db.run(`UPDATE diary SET items = ?, updated_at = ?, sync_status = 'pending' WHERE id = ?`,
+      [JSON.stringify(r.items), _now(), day.id]);
     changed++;
   }
   return changed;
@@ -1704,11 +2199,66 @@ export async function dbApplyServerDeletions(deletions, live = () => true) {
 export async function dbApplyServerWinner(table, row) {
   if (!row || row.id == null) return;
   const db = await getDb();
-  const local = _row(await db.query(`SELECT sync_status FROM ${table} WHERE server_id = ? AND user_id = ?`, [row.id, LOCAL_USER_ID]));
+  const local = _row(await db.query(`SELECT sync_status${table === 'meals' ? ', items' : ''} FROM ${table} WHERE server_id = ? AND user_id = ?`, [row.id, LOCAL_USER_ID]));
   if (local?.sync_status === 'pending') return;
-  if (table === 'foods' || table === 'meals') return dbUpsertFromServer(table, row);
+  if (table === 'meals') {
+    // This phone's links to its ingredients' foods that the server's copy
+    // (a newer edit made elsewhere that its push lost to) doesn't have:
+    // kept on the copy it takes, and sent with the next push.
+    const links = _ingredientLinks(_parseJson(local?.items, []));
+    await dbUpsertFromServer(table, row);
+    if (links.size) await _keepIngredientLinks(db, row.id, links);
+    return;
+  }
+  if (table === 'foods') return dbUpsertFromServer(table, row);
   if (table === 'activity_log') return dbUpsertActivityFromServer(row);
   if (table === 'fasts') return dbUpsertFastFromServer(row);
+}
+
+// A recipe's ingredient made here before its food went up names the food by
+// this phone's id with a server id of null; once the food has gone up the
+// phone fills the server id in (dbLinkDiaryItems).
+const _unsentIngredient = ing => !!ing && typeof ing === 'object' && typeof ing.id === 'number'
+  && (('server_id' in ing && ing.server_id == null) || ing.food_server_id === null);
+const _ingredientKey = ing => `${ing.id}\u0000${_norm(ing.name)}`;
+// The links this phone has made among `items`: its id and name for the
+// server id of each.
+function _ingredientLinks(items) {
+  const out = new Map();
+  if (!Array.isArray(items)) return out;
+  for (const ing of items) {
+    if (!ing || typeof ing !== 'object' || typeof ing.id !== 'number') continue;
+    const sid = typeof ing.server_id === 'number' ? ing.server_id : (typeof ing.food_server_id === 'number' ? ing.food_server_id : null);
+    if (sid != null) out.set(_ingredientKey(ing), sid);
+  }
+  return out;
+}
+// The recipe the server sent back (by its server id) gets `links` filled in
+// wherever it still names the same ingredient by this phone's id alone. Not a
+// change made now (relink-stamp.js): it goes up as the time the copy had.
+async function _keepIngredientLinks(db, serverId, links) {
+  const row = _row(await db.query(`SELECT id, items FROM meals WHERE server_id = ? AND user_id = ?`, [serverId, LOCAL_USER_ID]));
+  if (!row) return;
+  const items = _parseJson(row.items, []);
+  if (!Array.isArray(items)) return;
+  const mine = await dbOwnInstallIds();
+  let hit = false;
+  const out = items.map(ing => {
+    if (!_unsentIngredient(ing)) return ing;
+    // Another phone's own id means nothing here (as in dbLinkDiaryItems).
+    if (ing.food_device && !mine.has(ing.food_device)) return ing;
+    const sid = links.get(_ingredientKey(ing));
+    if (sid == null) return ing;
+    hit = true;
+    const { food_device: _d, ...rest } = ing;
+    return { ...rest, server_id: sid, ...('food_server_id' in ing ? { food_server_id: sid } : {}) };
+  });
+  if (!hit) return;
+  const before = await _beforeEdit(db, 'meals', row.id);
+  const opts = { offsetMs: _clockOffsetMs ?? 0 };
+  const at = relinkStamp(before?.updated_at, opts);
+  await db.run(`UPDATE meals SET items = ?, updated_at = ?, sync_status = 'pending' WHERE id = ?`, [JSON.stringify(out), at, row.id]);
+  await _afterEdit(db, 'meals', row.id, before, (f, was) => (f === 'items' && typeof was === 'string' ? relinkStamp(was, opts) : at));
 }
 
 // This phone's id for a row it knows by its server id, or null.
@@ -1741,14 +2291,15 @@ export async function dbDeleteCompletionOp(id) {
 // ── Whose data this is (server mode) ──────────────────────────────────────
 // What the account that used this phone last made here and never sent:
 // foods, meals, recipes, diary days and deletions, activities, fasts,
-// completion marks, settings. The account signing in writes its own
-// settings here only once this check is done (stores/settings.js), so
-// they never count as the last account's. Not counted: Health Connect
+// completion marks, settings, goal history. The account signing in writes
+// its own settings here only once this check is done (stores/settings.js),
+// so they never count as the last account's. Not counted: Health Connect
 // values and workouts (read from Health Connect for whoever is signed in;
 // the background reader sends them with the current session).
 export async function dbCountUnsynced() {
   const db = await getDb();
   const n = async sql => Number(_row(await db.query(sql, []))?.n || 0);
+  const supportsGoalHistory = await _goalHistorySupported(db);
   return (await n(`SELECT COUNT(*) AS n FROM foods WHERE sync_status = 'pending'`))
     + (await n(`SELECT COUNT(*) AS n FROM meals WHERE sync_status = 'pending'`))
     + (await n(`SELECT COUNT(*) AS n FROM diary WHERE sync_status = 'pending'`))
@@ -1756,6 +2307,9 @@ export async function dbCountUnsynced() {
     + (await n(`SELECT COUNT(*) AS n FROM fasts WHERE sync_status = 'pending'`))
     + (await n(`SELECT COUNT(*) AS n FROM diary_tombstones WHERE sync_status = 'pending'`))
     + (await n(`SELECT COUNT(*) AS n FROM diary_completion_ops`))
+    + (await n(`SELECT COUNT(*) AS n FROM coach_messages WHERE sync_status IN ('pending', 'pending_delete')`))
+    + (await n(`SELECT COUNT(*) AS n FROM coach_recommendations WHERE sync_status = 'pending'`))
+    + (supportsGoalHistory ? await n(`SELECT COUNT(*) AS n FROM goal_history WHERE sync_status = 'pending'`) : 0)
     + (await n(`SELECT COUNT(*) AS n FROM user_settings WHERE sync_status = 'pending' AND user_id = ${LOCAL_USER_ID}`));
 }
 
@@ -1766,7 +2320,8 @@ export async function dbCountUnsynced() {
 // only, and Android runs just the first statement of each piece, so
 // several statements on one line silently did one (_runEach).
 const _CLEAR_TABLES = ['foods', 'meals', 'diary', 'diary_tombstones', 'diary_completion_ops',
-  'wellness_data', 'workouts', 'user_settings', 'activity_log', 'fasts', 'sync_log'];
+  'wellness_data', 'workouts', 'user_settings', 'goal_history', 'activity_log', 'fasts', 'sync_log',
+  'coach_messages', 'coach_recommendations'];
 async function _runEach(db, statements) {
   for (const sql of statements) await db.run(sql, []);
 }
@@ -1774,7 +2329,7 @@ export async function dbClearUserData() {
   const db = await getDb();
   await _runEach(db, [
     ..._CLEAR_TABLES.map(t => `DELETE FROM ${t}`),
-    `DELETE FROM sync_meta WHERE key = 'last_sync_at'`,
+    `DELETE FROM sync_meta WHERE key IN ('last_sync_at', 'goal_history_support')`,
   ]);
   // Nothing of the account before may be left (checked, not assumed).
   for (const t of _CLEAR_TABLES) {
@@ -1783,15 +2338,36 @@ export async function dbClearUserData() {
   }
 }
 
+// Settings > Clear All Data without a server: everything logged and saved
+// here, all of it or none. Settings and goals stay (user_settings is what
+// the reminders read), and so does what this install is (sync_meta).
+export async function dbClearLocalData() {
+  const db = await getDb();
+  await db.executeSet(['foods', 'meals', 'diary', 'diary_tombstones', 'diary_completion_ops', 'wellness_data', 'workouts', 'activity_log', 'fasts']
+    .map(t => ({ statement: `DELETE FROM ${t}`, values: [] })));
+}
+
+// Settings > Clear All Settings: the phone's own copy, which the reminders
+// read and the next sync would send again.
+export async function dbClearSettings() {
+  await (await getDb()).run(`DELETE FROM user_settings WHERE user_id = ?`, [LOCAL_USER_ID]);
+}
+
 // Connecting to a server after an upload from Settings (lib/migrate.js):
 // rows that went up whole are dropped here (the next pull brings them back
 // with the server's ids); everything else is kept and goes up with the
 // next sync, as new rows: any server id it has is another server's, or
 // one this account doesn't have. Nothing that didn't go up is dropped.
-// The pull starts over.
+// The pull starts over. Diary items kept here follow their food, meal or
+// recipe first (dbRelinkDiaryForNewServer), to the server id the upload
+// gave it (uploaded.serverIds, from lib/migrate.js) or, for one still
+// to go up, to its id here, before those server ids go.
 const _UPLOAD_TABLES = ['foods', 'meals', 'diary', 'activity_log', 'fasts', 'wellness_data', 'workouts'];
 export async function dbKeepForNewServer(uploaded = {}) {
   const db = await getDb();
+  // A day left unlinked is no reason to keep the rows as another server's.
+  try { await dbRelinkDiaryForNewServer(uploaded.serverIds || {}); }
+  catch (e) { console.warn('[db-native] diary items not relinked for the new server:', e?.message || e); }
   for (const t of _UPLOAD_TABLES) {
     const ids = (Array.isArray(uploaded[t]) ? uploaded[t] : []).map(Number).filter(Number.isFinite);
     for (let i = 0; i < ids.length; i += _DEL_CHUNK) {
@@ -1800,12 +2376,19 @@ export async function dbKeepForNewServer(uploaded = {}) {
     }
   }
   await _runEach(db, [
-    ...['foods', 'meals', 'diary', 'activity_log', 'fasts'].map(t => `UPDATE ${t} SET server_id = NULL, sync_status = 'pending' WHERE deleted_at IS NULL`),
+    ...['foods', 'meals', 'diary', 'activity_log', 'fasts'].map(t => `UPDATE ${t} SET server_id = NULL, server_base = NULL, edit_times = NULL, sync_status = 'pending' WHERE deleted_at IS NULL`),
     ...['foods', 'meals', 'diary', 'activity_log', 'fasts'].map(t => `DELETE FROM ${t} WHERE deleted_at IS NOT NULL`),
     `UPDATE wellness_data SET sync_status = 'pending'`,
     `UPDATE workouts SET server_id = NULL`,
-    `DELETE FROM sync_meta WHERE key = 'last_sync_at'`,
+    `DELETE FROM sync_meta WHERE key IN ('last_sync_at', 'goal_history_support')`,
   ]);
+}
+
+// Foods and meals the server has too, their picture a file on some phone
+// (lib/phone-pictures.js) and nothing waiting to go up.
+export async function dbPhoneFilePictures(table) {
+  const db = await getDb();
+  return (await db.query(`SELECT server_id, img_url FROM ${table} WHERE user_id = ? AND server_id IS NOT NULL AND deleted_at IS NULL AND sync_status = 'synced' AND img_url LIKE 'file:%'`, [LOCAL_USER_ID])).values || [];
 }
 
 // Hard-delete soft-deleted records that have been confirmed pushed to server
@@ -1820,8 +2403,8 @@ export async function dbUpsertFromServer(table, serverRecord) {
   const { id: serverId, deleted_at, ...data } = serverRecord;
 
   if (deleted_at) {
-    // Server soft-deleted — hard delete locally
-    await db.run(`DELETE FROM ${table} WHERE server_id = ?`, [serverId]);
+    // Server soft-deleted: gone here too, unless changed here since.
+    await _applyServerDelete(db, table, 'server_id = ?', [serverId], serverRecord);
     return;
   }
 
@@ -1841,9 +2424,9 @@ export async function dbUpsertFromServer(table, serverRecord) {
       // Federation source columns carry the CT-pantry provenance across
       // cross-device pulls, mirroring the meals path below.
       await db.run(
-        `UPDATE foods SET name=?, brand=?, nutrition=?, portion=?, unit=?, img_url=?, notes=?, category=?, barcode=?, favorite=?, usage_count=MAX(usage_count, ?), last_used_at=MAX(COALESCE(last_used_at, ''), COALESCE(?, '')), nutrition_basis=?, alt_units=?, density_g_ml=?, source_app=?, source_external_id=?, source_url=?, updated_at=?, sync_status='synced' WHERE server_id=?`,
+        `UPDATE foods SET name=?, brand=?, nutrition=?, portion=?, unit=?, img_url=?, notes=?, category=?, categories=?, barcode=?, favorite=?, usage_count=MAX(usage_count, ?), last_used_at=MAX(COALESCE(last_used_at, ''), COALESCE(?, '')), nutrition_basis=?, alt_units=?, density_g_ml=?, source_app=?, source_external_id=?, source_url=?, updated_at=?, server_base=?, edit_times=NULL, sync_status='synced' WHERE server_id=?`,
         [data.name, data.brand, typeof data.nutrition === 'string' ? data.nutrition : JSON.stringify(data.nutrition || {}),
-         data.portion ?? 100, data.unit || 'g', data.img_url, data.notes, data.category, data.barcode,
+         data.portion ?? 100, data.unit || 'g', data.img_url, data.notes, ..._foodCats(data), data.barcode,
          data.favorite ? 1 : 0, data.usage_count || 0, data.last_used_at || null,
          data.nutrition_basis || null,
          _serializeAltUnits(data.alt_units),
@@ -1851,7 +2434,7 @@ export async function dbUpsertFromServer(table, serverRecord) {
            ? Number(data.density_g_ml)
            : null,
          data.source_app || null, data.source_external_id || null, data.source_url || null,
-         data.updated_at, serverId]
+         data.updated_at, baseOf('foods', data), serverId]
       );
     } else if (table === 'meals') {
       // Federation source columns preserve the "From CookTrace" badge
@@ -1862,24 +2445,28 @@ export async function dbUpsertFromServer(table, serverRecord) {
         ? JSON.stringify(importWarnings)
         : (typeof importWarnings === 'string' && importWarnings ? importWarnings : null);
       await db.run(
-        `UPDATE meals SET name=?, nutrition=?, items=?, img_url=?, notes=?, is_recipe=?, portion=?, unit=?, servings=?, favorite=?, usage_count=MAX(usage_count, ?), last_used_at=MAX(COALESCE(last_used_at, ''), COALESCE(?, '')), source_app=?, source_external_id=?, source_url=?, import_warnings=?, updated_at=?, sync_status='synced' WHERE server_id=?`,
+        `UPDATE meals SET name=?, nutrition=?, items=?, img_url=?, notes=?, categories=?, is_recipe=?, portion=?, unit=?, servings=?, favorite=?, usage_count=MAX(usage_count, ?), last_used_at=MAX(COALESCE(last_used_at, ''), COALESCE(?, '')), source_app=?, source_external_id=?, source_url=?, import_warnings=?, updated_at=?, server_base=?, edit_times=NULL, sync_status='synced' WHERE server_id=?`,
         [data.name, typeof data.nutrition === 'string' ? data.nutrition : JSON.stringify(data.nutrition || {}),
          typeof data.items === 'string' ? data.items : JSON.stringify(data.items || []),
-         data.img_url, data.notes, data.is_recipe ? 1 : 0, data.portion ?? 100, data.unit || 'g',
+         data.img_url, data.notes, _listJson(data.categories), data.is_recipe ? 1 : 0, data.portion ?? 100, data.unit || 'g',
          data.servings != null ? Math.max(1, parseInt(data.servings) || 1) : null,
          data.favorite ? 1 : 0, data.usage_count || 0, data.last_used_at || null,
          data.source_app || null, data.source_external_id || null, data.source_url || null, importWarningsJson,
-         data.updated_at, serverId]
+         data.updated_at, baseOf('meals', data), serverId]
       );
     }
   } else {
     // New from server, insert locally.
     if (table === 'foods') {
       await db.run(
-        `INSERT INTO foods (server_id, user_id, name, brand, nutrition, portion, unit, img_url, notes, category, barcode, favorite, usage_count, last_used_at, nutrition_basis, alt_units, density_g_ml, source_app, source_external_id, source_url, updated_at, sync_status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')`,
+        // created_at: when the server made it, not when it came down, so
+        // an item logged before then still takes its units after a rename
+        // (item-source.js itemFoodMatches). Only on insert: a row's own
+        // created_at stays as it was (create keys use it).
+        `INSERT INTO foods (server_id, user_id, name, brand, nutrition, portion, unit, img_url, notes, category, categories, barcode, favorite, usage_count, last_used_at, nutrition_basis, alt_units, density_g_ml, source_app, source_external_id, source_url, updated_at, created_at, server_base, sync_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')), ?, 'synced')`,
         [serverId, LOCAL_USER_ID, data.name, data.brand, typeof data.nutrition === 'string' ? data.nutrition : JSON.stringify(data.nutrition || {}),
-         data.portion ?? 100, data.unit || 'g', data.img_url, data.notes, data.category, data.barcode,
+         data.portion ?? 100, data.unit || 'g', data.img_url, data.notes, ..._foodCats(data), data.barcode,
          data.favorite ? 1 : 0, data.usage_count || 0, data.last_used_at || null,
          data.nutrition_basis || null,
          _serializeAltUnits(data.alt_units),
@@ -1887,7 +2474,7 @@ export async function dbUpsertFromServer(table, serverRecord) {
            ? Number(data.density_g_ml)
            : null,
          data.source_app || null, data.source_external_id || null, data.source_url || null,
-         data.updated_at]
+         data.updated_at, data.created_at || null, baseOf('foods', data)]
       );
     } else if (table === 'meals') {
       const importWarnings = data.import_warnings;
@@ -1895,15 +2482,15 @@ export async function dbUpsertFromServer(table, serverRecord) {
         ? JSON.stringify(importWarnings)
         : (typeof importWarnings === 'string' && importWarnings ? importWarnings : null);
       await db.run(
-        `INSERT INTO meals (server_id, user_id, name, nutrition, items, img_url, notes, is_recipe, portion, unit, servings, favorite, usage_count, last_used_at, source_app, source_external_id, source_url, import_warnings, updated_at, sync_status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')`,
+        `INSERT INTO meals (server_id, user_id, name, nutrition, items, img_url, notes, categories, is_recipe, portion, unit, servings, favorite, usage_count, last_used_at, source_app, source_external_id, source_url, import_warnings, updated_at, server_base, sync_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')`,
         [serverId, LOCAL_USER_ID, data.name, typeof data.nutrition === 'string' ? data.nutrition : JSON.stringify(data.nutrition || {}),
          typeof data.items === 'string' ? data.items : JSON.stringify(data.items || []),
-         data.img_url, data.notes, data.is_recipe ? 1 : 0, data.portion ?? 100, data.unit || 'g',
+         data.img_url, data.notes, _listJson(data.categories), data.is_recipe ? 1 : 0, data.portion ?? 100, data.unit || 'g',
          data.servings != null ? Math.max(1, parseInt(data.servings) || 1) : null,
          data.favorite ? 1 : 0, data.usage_count || 0, data.last_used_at || null,
          data.source_app || null, data.source_external_id || null, data.source_url || null, importWarningsJson,
-         data.updated_at]
+         data.updated_at, baseOf('meals', data)]
       );
     }
   }
@@ -1918,7 +2505,7 @@ export async function dbUpsertDiaryFromServer(serverRecord) {
   } = serverRecord;
 
   if (deleted_at) {
-    await db.run(`DELETE FROM diary WHERE server_id = ? OR date = ?`, [serverId, date]);
+    await _applyServerDelete(db, 'diary', 'server_id = ? OR date = ?', [serverId, date], serverRecord, false);
     return;
   }
 
@@ -1935,27 +2522,44 @@ export async function dbUpsertDiaryFromServer(serverRecord) {
   }
 
   // #207: normalize completed_meals to JSON string on disk.
-  const completedMealsJson = Array.isArray(completed_meals)
+  let completedMealsJson = Array.isArray(completed_meals)
     ? (completed_meals.length ? JSON.stringify(completed_meals) : null)
     : (typeof completed_meals === 'string' && completed_meals ? completed_meals : null);
+  // Marks made here and still queued for the server (diary_completion_ops,
+  // an app tap or the bedtime notification's Close Today) stay on top of
+  // the server's copy until they are sent, oldest first.
+  let completedAt = completed_at || null;
+  const ops = _rows(await db.query(
+    `SELECT slot, completed, at FROM diary_completion_ops WHERE user_id = ? AND date = ? ORDER BY id`,
+    [LOCAL_USER_ID, date]));
+  if (ops.length) {
+    const mine = local ? _row(await db.query(`SELECT completed_at FROM diary WHERE id = ?`, [local.id]))?.completed_at : null;
+    const meals = new Set(_parseSlotArrayLocal(completedMealsJson));
+    for (const op of ops) {
+      if (op.slot == null) completedAt = op.completed ? (completedAt || mine || op.at || _now()) : null;
+      else if (op.completed) meals.add(Number(op.slot)); else meals.delete(Number(op.slot));
+    }
+    const next = [...meals].sort((a, b) => a - b);
+    completedMealsJson = next.length ? JSON.stringify(next) : null;
+  }
 
   await db.run(
-    `INSERT INTO diary (server_id, user_id, date, items, body_stats, water, notes, notes_updated_at, completed_at, completed_meals, updated_at, sync_status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')
+    `INSERT INTO diary (server_id, user_id, date, items, body_stats, water, notes, notes_updated_at, completed_at, completed_meals, updated_at, server_base, sync_status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')
      ON CONFLICT(date, user_id) DO UPDATE SET
        server_id=excluded.server_id, items=excluded.items, body_stats=excluded.body_stats,
        water=excluded.water, notes=excluded.notes, notes_updated_at=excluded.notes_updated_at, notes_dirty=0,
        completed_at=excluded.completed_at, completed_meals=excluded.completed_meals,
-       updated_at=excluded.updated_at, sync_status='synced'`,
+       updated_at=excluded.updated_at, server_base=excluded.server_base, edit_times=NULL, sync_status='synced'`,
     [serverId, LOCAL_USER_ID, date,
      typeof items === 'string' ? items : JSON.stringify(items || []),
      typeof body_stats === 'string' ? body_stats : JSON.stringify(body_stats || {}),
      typeof water === 'string' ? water : JSON.stringify(water || []),
      (typeof notes === 'string' && notes.trim()) ? notes : null,
      notes_updated_at || null,
-     completed_at || null,
+     completedAt,
      completedMealsJson,
-     updated_at]
+     updated_at, statsBase(body_stats)]
   );
 }
 
@@ -2163,9 +2767,11 @@ export async function dbMarkSettingsSynced(rows, live = () => true) {
  * successful server push, so the mark-synced step can detect mid-flight
  * re-edits (see the race description on dbMarkSettingsSynced).
  */
-export async function dbUpsertSetting(key, value) {
+export async function dbUpsertSetting(key, value, at) {
   const db = await getDb();
-  const updatedAt = _now();
+  // The edit's own moment when the caller captured one: the queued row and
+  // its push name the same time, not when the write reached SQLite.
+  const updatedAt = at || _now();
   await db.run(
     `INSERT INTO user_settings (user_id, key, value, updated_at, sync_status)
      VALUES (?, ?, ?, ?, 'pending')
@@ -2196,12 +2802,16 @@ export async function dbUpsertSettingFromServer(record) {
   const db = await getDb();
   const { key, value, updated_at, deleted_at } = record;
 
+  // Reset on the server (Clear All Settings). True when the phone had a
+  // copy, so the screen goes back to the default too (lib/sync.js); one set
+  // here before it ever synced is left as it is.
   if (deleted_at) {
+    const had = _row(await db.query(`SELECT 1 AS had FROM user_settings WHERE key = ? AND user_id = ?`, [key, LOCAL_USER_ID]));
     await db.run(
       `DELETE FROM user_settings WHERE key = ? AND user_id = ?`,
       [key, LOCAL_USER_ID]
     );
-    return;
+    return !!had;
   }
 
   // Don't overwrite pending local changes
@@ -2221,32 +2831,228 @@ export async function dbUpsertSettingFromServer(record) {
   );
 }
 
+// ── Goal history (the targets in effect on each day) ─────────────────
+//
+// The server keeps one complete snapshot of the goal settings per local
+// calendar day. This copy exists so a change made here with no connection
+// carries the day it was made (the settings push alone would date it by the
+// reconnect) and so a pull keeps the phone's copy whole. Nothing on screen
+// reads it.
+
+/**
+ * Save the goal settings as they stand now, effective from `effectiveDate`
+ * (this phone's local date, YYYY-MM-DD). Several changes in a day replace
+ * that day's snapshot, so a day ends up with its final complete
+ * configuration.
+ *
+ * `changedKeys` names the goal settings this edit actually changed: only
+ * those fields are claimed, each with `changedAt`. Passing them explicitly
+ * (from the setting write) is what keeps a pull that updated the local copy
+ * from looking like a change of ours: a field this phone only carries is
+ * left to the day's history on the server, not announced with the time we
+ * happened to edit something else. Without `changedKeys`, the whole
+ * configuration is claimed at `changedAt` (a caller that knows nothing more).
+ *
+ * The time is this phone's clock set right by the offset it learned
+ * (`_editNow`, "+00:00"), so a clock put right between the edit and its
+ * push doesn't move it.
+ */
+export async function dbCaptureGoalHistory(effectiveDate, { changedKeys = null, changedAt = null } = {}) {
+  const db = await getDb();
+  if (!isGoalHistoryDate(String(effectiveDate || ''))) {
+    throw new Error('effectiveDate must be YYYY-MM-DD');
+  }
+  const r = await db.query(
+    `SELECT key, value, deleted_at FROM user_settings
+      WHERE user_id = ? AND key IN (${GOAL_HISTORY_KEYS.map(() => '?').join(',')})`,
+    [LOCAL_USER_ID, ...GOAL_HISTORY_KEYS]
+  );
+  const rows = _rows(r);
+  const values = new Map();
+  for (const key of GOAL_HISTORY_KEYS) {
+    const row = rows.find(x => x.key === key && !x.deleted_at);
+    if (!row || row.value == null) continue;
+    try {
+      const parsed = JSON.parse(row.value);
+      if (parsed != null) values.set(key, parsed);
+    } catch { /* a broken value reads as its default */ }
+  }
+  const snapshot = goalSnapshot(values);
+
+  const at = changedAt || _editNow();
+  // The fields this change claims. The day's own claims from earlier still
+  // waiting to go up are kept: every change of the day must reach the
+  // server, not only the last one. Claims are never inherited from another
+  // day: a new day carries only what was changed for it.
+  const existing = _row(await db.query(
+    `SELECT field_times FROM goal_history WHERE user_id = ? AND effective_date = ?`,
+    [LOCAL_USER_ID, effectiveDate]
+  ));
+  const times = { ...(_parseJson(existing?.field_times, {}) || {}) };
+  const keys = changedKeys == null ? GOAL_HISTORY_KEYS : changedKeys;
+  let claimed = 0;
+  for (const key of keys) {
+    const field = GOAL_HISTORY_FIELD_OF_SETTING[key];
+    if (!field) continue;
+    times[field] = at;
+    claimed++;
+  }
+  if (!claimed && existing) return { effective_date: effectiveDate, unchanged: true };
+
+  const supported = await _goalHistorySupported(db);
+  await db.run(
+    `INSERT INTO goal_history
+       (user_id, effective_date, snapshot, field_times, changed_at, updated_at, source, sync_status)
+     VALUES (?, ?, ?, ?, ?, ?, 'native', ?)
+     ON CONFLICT(user_id, effective_date) DO UPDATE SET
+       snapshot=excluded.snapshot,
+       field_times=excluded.field_times,
+       changed_at=excluded.changed_at,
+       updated_at=excluded.updated_at,
+       source='native',
+       sync_status=?`,
+    [LOCAL_USER_ID, effectiveDate, JSON.stringify(snapshot), JSON.stringify(times), at, at, supported ? 'pending' : 'synced', supported ? 'pending' : 'synced']
+  );
+  return { effective_date: effectiveDate, changed_at: at, snapshot, field_times: times, queued: supported };
+}
+
+/**
+ * Every goal day this phone keeps. The rows carry the
+ * same shape the server keeps, plus the fields changed here and not sent yet.
+ */
+export async function dbGetGoalHistory() {
+  const db = await getDb();
+  const r = await db.query(
+    `SELECT effective_date, snapshot, field_times, changed_at, updated_at, source, sync_status
+       FROM goal_history WHERE user_id = ? ORDER BY effective_date`,
+    [LOCAL_USER_ID]
+  );
+  return _rows(r);
+}
+
+// A server before goal history answers a pull without the field. The phone
+// then keeps its days but stops queueing and counting them: they can never
+// be confirmed, and waiting ones would keep the "unsent changes" prompt up.
+const GOAL_HISTORY_SUPPORT = 'goal_history_support';
+async function _goalHistorySupported(db) {
+  try {
+    const row = _row(await db.query(`SELECT value FROM sync_meta WHERE key = ?`, [GOAL_HISTORY_SUPPORT]));
+    return row?.value !== '0';
+  } catch { return true; }
+}
+
+/** Record what the server said about goal history (a pull without the field
+ *  means a server that predates it). */
+export async function dbSetGoalHistorySupport(supported) {
+  const db = await getDb();
+  await db.run(
+    `INSERT INTO sync_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    [GOAL_HISTORY_SUPPORT, supported ? '1' : '0']
+  );
+}
+
+/** A server that has no goal history can't confirm any day: keep them, but
+ *  don't count them as waiting. */
+export async function dbMarkAllGoalHistorySynced() {
+  const db = await getDb();
+  await db.run(
+    `UPDATE goal_history SET sync_status = 'synced' WHERE user_id = ?`,
+    [LOCAL_USER_ID]
+  );
+}
+
+export async function dbGetPendingGoalHistory() {
+  const db = await getDb();
+  if (!(await _goalHistorySupported(db))) return [];
+  const r = await db.query(
+    `SELECT * FROM goal_history WHERE user_id = ? AND sync_status = 'pending' ORDER BY effective_date`,
+    [LOCAL_USER_ID]
+  );
+  return _rows(r);
+}
+
+/** Mark the rows a push covered as synced, unless they changed meanwhile. */
+export async function dbMarkGoalHistorySynced(rows, live = () => true) {
+  if (!rows || !rows.length) return;
+  const db = await getDb();
+  for (const r of rows) {
+    if (!live()) return;
+    await db.run(
+      `UPDATE goal_history SET sync_status = 'synced', field_times = NULL
+        WHERE user_id = ? AND effective_date = ? AND changed_at = ?`,
+      [LOCAL_USER_ID, r.effective_date, r.changed_at]
+    );
+  }
+}
+
+/**
+ * A server row into the phone's copy. A day changed here and not sent yet
+ * stays: it is newer for this phone, and goes up with the next push. The
+ * server's own time is kept for a row written from it, and its per-field
+ * times stay on the server (a change made here records its own).
+ */
+export async function dbUpsertGoalHistoryFromServer(record) {
+  if (!record || !isGoalHistoryDate(String(record.effective_date || ''))) return;
+  const db = await getDb();
+  const existing = _row(await db.query(
+    `SELECT changed_at, sync_status FROM goal_history WHERE user_id = ? AND effective_date = ?`,
+    [LOCAL_USER_ID, record.effective_date]
+  ));
+  if (existing?.sync_status === 'pending') return;
+  const snapshot = typeof record.snapshot === 'string'
+    ? record.snapshot
+    : JSON.stringify(record.snapshot || {});
+  await db.run(
+    `INSERT INTO goal_history
+       (user_id, effective_date, snapshot, field_times, changed_at, updated_at, source, sync_status)
+     VALUES (?, ?, ?, NULL, ?, ?, ?, 'synced')
+     ON CONFLICT(user_id, effective_date) DO UPDATE SET
+       snapshot=excluded.snapshot,
+       field_times=NULL,
+       changed_at=excluded.changed_at,
+       updated_at=excluded.updated_at,
+       source=excluded.source,
+       sync_status='synced'`,
+    [
+      LOCAL_USER_ID,
+      record.effective_date,
+      snapshot,
+      record.changed_at || _now(),
+      record.updated_at || record.changed_at || _now(),
+      record.source || 'server',
+    ]
+  );
+}
+
 // Apply a server-pushed activity_log row to the local mirror.
 export async function dbUpsertActivityFromServer(record) {
   const db = await getDb();
   const { id: serverId, deleted_at } = record;
   if (deleted_at) {
-    await db.run(`DELETE FROM activity_log WHERE server_id = ?`, [serverId]);
+    await _applyServerDelete(db, 'activity_log', 'server_id = ?', [serverId], record);
     return;
   }
   // Match by server_id; if absent (first-pull), insert new
-  const existing = await db.query(`SELECT id FROM activity_log WHERE server_id = ? AND user_id = ?`, [serverId, LOCAL_USER_ID]);
+  const existing = await db.query(`SELECT id, sync_status FROM activity_log WHERE server_id = ? AND user_id = ?`, [serverId, LOCAL_USER_ID]);
   const row = _row(existing);
+  // Changed here and not sent yet: that change stays, and goes up with the
+  // next push (as for foods and meals).
+  if (row?.sync_status === 'pending') return;
   if (row) {
     await db.run(
-      `UPDATE activity_log SET date=?, name=?, kcal=?, duration_min=?, distance=?, source=?, met=?, is_template=?, updated_at=?, sync_status='synced'
+      `UPDATE activity_log SET date=?, name=?, kcal=?, duration_min=?, distance=?, source=?, met=?, is_template=?, updated_at=?, server_base=?, edit_times=NULL, sync_status='synced'
         WHERE id=?`,
       [record.date, record.name, record.kcal, record.duration_min, record.distance, record.source,
-       record.met ?? null, record.is_template ? 1 : 0, record.updated_at, row.id]
+       record.met ?? null, record.is_template ? 1 : 0, record.updated_at, baseOf('activity_log', record), row.id]
     );
   } else {
     await db.run(
-      `INSERT INTO activity_log (server_id, user_id, date, name, kcal, duration_min, distance, source, met, is_template, created_at, updated_at, sync_status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')`,
+      `INSERT INTO activity_log (server_id, user_id, date, name, kcal, duration_min, distance, source, met, is_template, created_at, updated_at, server_base, sync_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')`,
       [serverId, LOCAL_USER_ID, record.date, record.name, record.kcal,
        record.duration_min, record.distance, record.source,
        record.met ?? null, record.is_template ? 1 : 0,
-       record.created_at || record.updated_at, record.updated_at]
+       record.created_at || record.updated_at, record.updated_at, baseOf('activity_log', record)]
     );
   }
 }
@@ -2325,6 +3131,7 @@ export async function dbCreateActivity(data) {
 
 export async function dbUpdateActivity(id, data) {
   const db = await getDb();
+  const before = await _beforeEdit(db, 'activity_log', id);
   const existing = await db.query(`SELECT * FROM activity_log WHERE id = ? AND user_id = ?`, [id, LOCAL_USER_ID]);
   const row = _row(existing);
   if (!row) return null;
@@ -2346,6 +3153,7 @@ export async function dbUpdateActivity(id, data) {
       id,
     ]
   );
+  await _afterEdit(db, 'activity_log', id, before);
   const r = await db.query(`SELECT * FROM activity_log WHERE id = ?`, [id]);
   return _row(r);
 }
@@ -2363,23 +3171,26 @@ export async function dbUpsertFastFromServer(record) {
   const db = await getDb();
   const { id: serverId, deleted_at } = record;
   if (deleted_at) {
-    await db.run(`DELETE FROM fasts WHERE server_id = ?`, [serverId]);
+    await _applyServerDelete(db, 'fasts', 'server_id = ?', [serverId], record);
     return;
   }
-  const existing = await db.query(`SELECT id FROM fasts WHERE server_id = ? AND user_id = ?`, [serverId, LOCAL_USER_ID]);
+  const existing = await db.query(`SELECT id, sync_status FROM fasts WHERE server_id = ? AND user_id = ?`, [serverId, LOCAL_USER_ID]);
   const row = _row(existing);
+  // Changed here and not sent yet: that change stays, and goes up with the
+  // next push (as for foods and meals).
+  if (row?.sync_status === 'pending') return;
   if (row) {
     await db.run(
-      `UPDATE fasts SET start_at=?, end_at=?, goal_hours=?, notes=?, updated_at=?, sync_status='synced' WHERE id=?`,
-      [record.start_at, record.end_at || null, record.goal_hours, record.notes || null, record.updated_at, row.id]
+      `UPDATE fasts SET start_at=?, end_at=?, goal_hours=?, notes=?, updated_at=?, server_base=?, edit_times=NULL, sync_status='synced' WHERE id=?`,
+      [record.start_at, record.end_at || null, record.goal_hours, record.notes || null, record.updated_at, baseOf('fasts', record), row.id]
     );
   } else {
     await db.run(
-      `INSERT INTO fasts (server_id, user_id, start_at, end_at, goal_hours, notes, created_at, updated_at, sync_status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'synced')`,
+      `INSERT INTO fasts (server_id, user_id, start_at, end_at, goal_hours, notes, created_at, updated_at, server_base, sync_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')`,
       [serverId, LOCAL_USER_ID, record.start_at, record.end_at || null,
        record.goal_hours, record.notes || null,
-       record.created_at || record.updated_at, record.updated_at]
+       record.created_at || record.updated_at, record.updated_at, baseOf('fasts', record)]
     );
   }
 }
@@ -2433,11 +3244,13 @@ export async function dbStartFast({ goal_hours = 16, start_at = null } = {}) {
 
 export async function dbEndFast(id) {
   const db = await getDb();
+  const before = await _beforeEdit(db, 'fasts', id);
   const now = new Date().toISOString();
   await db.run(
     `UPDATE fasts SET end_at = ?, updated_at = ?, sync_status = 'pending' WHERE id = ? AND user_id = ? AND end_at IS NULL`,
     [now, _editNow(), id, LOCAL_USER_ID]
   );
+  await _afterEdit(db, 'fasts', id, before);
   const r = await db.query(`SELECT * FROM fasts WHERE id = ?`, [id]);
   return _fastRow((r?.values || [])[0]);
 }
@@ -2457,7 +3270,9 @@ export async function dbUpdateFast(id, changes = {}) {
   fields.push(`updated_at = ?`); values.push(_editNow());
   fields.push(`sync_status = 'pending'`);
   values.push(id, LOCAL_USER_ID);
+  const before = await _beforeEdit(db, 'fasts', id);
   await db.run(`UPDATE fasts SET ${fields.join(', ')} WHERE id = ? AND user_id = ?`, values);
+  await _afterEdit(db, 'fasts', id, before);
   const r = await db.query(`SELECT * FROM fasts WHERE id = ?`, [id]);
   return _fastRow((r?.values || [])[0]);
 }
@@ -2480,3 +3295,151 @@ function _parseJson(val, fallback) {
 }
 
 export { LOCAL_USER_ID };
+
+// ── Coaching messages (server mode) ───────────────────────────────────────
+// The phone's copy of the conversations this account can read. Rows from
+// the server are keyed by uuid, the same id a message written here went up
+// with, so a message sent from here and pulled back is one row.
+
+const _MSG_COLS = ['server_id', 'uuid', 'pairing_id', 'sender_id', 'body', 'image', 'image_local', 'post_path',
+  'recommendation_id', 'read_at', 'created_at', 'updated_at', 'deleted_at', 'error', 'sync_status'];
+
+/** One conversation, oldest first. */
+export async function dbCoachMessages(pairingId) {
+  const db = await getDb();
+  return _rows(await db.query(`SELECT * FROM coach_messages WHERE pairing_id = ? ORDER BY created_at, id`, [Number(pairingId)]));
+}
+
+/** Messages from the server: the server's copy wins, unless this phone has a
+ *  delete of its own still waiting. */
+export async function dbUpsertCoachMessages(rows = []) {
+  const db = await getDb();
+  for (const m of rows) {
+    if (!m?.uuid) continue;
+    const local = _row(await db.query(`SELECT sync_status FROM coach_messages WHERE uuid = ?`, [m.uuid]));
+    if (local?.sync_status === 'pending_delete' && !m.deleted_at) continue;
+    await db.run(`DELETE FROM coach_messages WHERE uuid = ?`, [m.uuid]);
+    await db.run(
+      `INSERT INTO coach_messages (server_id, uuid, pairing_id, sender_id, body, image, recommendation_id, read_at, created_at, updated_at, deleted_at, sync_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')`,
+      [m.id ?? null, m.uuid, m.pairing_id, m.sender_id ?? null, m.body ?? null, m.image ?? null, m.recommendation_id ?? null,
+        m.read_at ?? null, m.created_at ?? null, m.updated_at ?? null, m.deleted_at ?? null]
+    );
+  }
+}
+
+/** A message written here: waits as 'pending' until it reaches the server. */
+export async function dbQueueCoachMessage(row) {
+  const db = await getDb();
+  const cols = _MSG_COLS.filter(c => row[c] !== undefined);
+  await db.run(`INSERT OR REPLACE INTO coach_messages (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, cols.map(c => row[c]));
+}
+
+export async function dbPendingCoachMessages() {
+  const db = await getDb();
+  return _rows(await db.query(`SELECT * FROM coach_messages WHERE sync_status IN ('pending', 'pending_delete') ORDER BY created_at, id`, []));
+}
+
+/** Gone from this phone (a delete the server never needed: it never had it). */
+export async function dbForgetCoachMessage(uuid) {
+  const db = await getDb();
+  await db.run(`DELETE FROM coach_messages WHERE uuid = ?`, [uuid]);
+}
+
+/** A message that could not go (the conversation closed): kept, marked. */
+export async function dbFailCoachMessage(uuid, error) {
+  const db = await getDb();
+  await db.run(`UPDATE coach_messages SET sync_status = 'failed', error = ? WHERE uuid = ?`, [String(error || ''), uuid]);
+}
+
+/** Your own message deleted here: gone at once if it never could go (failed),
+ *  else shown as deleted and the delete waits for the server. A message still
+ *  being sent is deleted there too, once it arrives. */
+export async function dbDeleteCoachMessage(uuid) {
+  const db = await getDb();
+  const r = _row(await db.query(`SELECT sync_status FROM coach_messages WHERE uuid = ?`, [uuid]));
+  if (!r) return;
+  if (r.sync_status === 'failed') {
+    await db.run(`DELETE FROM coach_messages WHERE uuid = ?`, [uuid]);
+    return;
+  }
+  await db.run(`UPDATE coach_messages SET body = NULL, image = NULL, image_local = NULL, deleted_at = ?, sync_status = 'pending_delete' WHERE uuid = ?`, [_now(), uuid]);
+}
+
+/** Conversations this account may no longer read (a coach whose client left)
+ *  are dropped. Returns the photos they held, so their copies go too. */
+export async function dbKeepCoachConversations(pairingIds = []) {
+  const db = await getDb();
+  const keep = (pairingIds || []).map(Number).filter(Number.isFinite);
+  const where = keep.length ? `pairing_id NOT IN (${keep.map(() => '?').join(',')})` : '1 = 1';
+  const photos = _rows(await db.query(`SELECT image FROM coach_messages WHERE ${where} AND image IS NOT NULL`, keep)).map(r => r.image);
+  await db.run(`DELETE FROM coach_messages WHERE ${where}`, keep);
+  return photos;
+}
+
+// ── Coaching recommendations (server mode) ────────────────────────────────
+// The phone's copy of what was recommended to this account, keyed by the
+// server's id. An answer made here (Accept works offline: the goals change
+// on the phone) waits as sync_status 'pending' with the answer in status
+// and response_note, and goes up with the next push.
+
+function _parseRec(r) {
+  if (!r) return null;
+  return { ...r, id: r.server_id, local_id: r.id, payload: _parseJson(r.payload, {}) };
+}
+
+export async function dbCoachRecommendations() {
+  const db = await getDb();
+  return _rows(await db.query(`SELECT * FROM coach_recommendations WHERE deleted_at IS NULL ORDER BY created_at DESC, server_id DESC`, [])).map(_parseRec);
+}
+
+/** Rows from the server. An answer still waiting here stays, unless the
+ *  server's row is no longer pending (replaced, withdrawn, answered). */
+export async function dbUpsertCoachRecommendations(rows = []) {
+  const db = await getDb();
+  for (const r of rows) {
+    if (r?.id == null) continue;
+    const local = _row(await db.query(`SELECT sync_status FROM coach_recommendations WHERE server_id = ?`, [r.id]));
+    if (local?.sync_status === 'pending' && r.status === 'pending') continue;
+    await db.run(`DELETE FROM coach_recommendations WHERE server_id = ?`, [r.id]);
+    await db.run(
+      `INSERT OR REPLACE INTO coach_recommendations (server_id, pairing_id, kind, date, payload, note, status, response_note, created_at, responded_at, updated_at, deleted_at, sync_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')`,
+      [r.id, r.pairing_id, r.kind, r.date ?? null, JSON.stringify(r.payload ?? {}), r.note ?? null, r.status, r.response_note ?? null,
+        r.created_at ?? null, r.responded_at ?? null, r.updated_at ?? null, r.deleted_at ?? null]
+    );
+  }
+}
+
+/** The server's row, taken as it is (an answer it refused, or one gone). */
+export async function dbSettleCoachRecommendation(r) {
+  if (r?.id == null) return;
+  const db = await getDb();
+  await db.run(`DELETE FROM coach_recommendations WHERE server_id = ?`, [r.id]);
+  await db.run(
+    `INSERT OR REPLACE INTO coach_recommendations (server_id, pairing_id, kind, date, payload, note, status, response_note, created_at, responded_at, updated_at, deleted_at, sync_status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')`,
+    [r.id, r.pairing_id, r.kind, r.date ?? null, JSON.stringify(r.payload ?? {}), r.note ?? null, r.status, r.response_note ?? null,
+      r.created_at ?? null, r.responded_at ?? null, r.updated_at ?? null, r.deleted_at ?? null]
+  );
+}
+
+/** Keep only these (the server's full list for this account). */
+export async function dbKeepCoachRecommendations(ids = []) {
+  const db = await getDb();
+  const keep = (ids || []).map(Number).filter(Number.isFinite);
+  const where = keep.length ? `server_id NOT IN (${keep.map(() => '?').join(',')})` : '1 = 1';
+  await db.run(`DELETE FROM coach_recommendations WHERE ${where} AND sync_status != 'pending'`, keep);
+}
+
+/** The answer, made here: waits for the server. */
+export async function dbAnswerCoachRecommendation(serverId, status, responseNote) {
+  const db = await getDb();
+  await db.run(`UPDATE coach_recommendations SET status = ?, response_note = ?, responded_at = ?, sync_status = 'pending' WHERE server_id = ?`,
+    [status, responseNote ?? null, _now(), serverId]);
+}
+
+export async function dbPendingCoachAnswers() {
+  const db = await getDb();
+  return _rows(await db.query(`SELECT server_id AS id, status, response_note FROM coach_recommendations WHERE sync_status = 'pending'`, []));
+}

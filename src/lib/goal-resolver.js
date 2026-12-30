@@ -123,3 +123,94 @@ export function macroGoalGrams(g, calGoal, density) {
   if (raw == null || !g.isPercent || !density) return raw;
   return percentGoalToGrams(raw, calGoal, density) ?? raw;
 }
+
+/**
+ * The day's calorie and macro targets as numbers (grams for macros), the
+ * way the Diary resolves them: per weekday when a goal varies by day, and a
+ * percent macro turned into grams at that day's calorie target. Goals saved
+ * as plain numbers (an older format) are read as they are. Used by the
+ * goal.achieved webhook and by a coach's view of a client.
+ *
+ * @returns {{ calories: number|null, proteins: number|null, carbohydrates: number|null, fat: number|null }}
+ */
+export function dayTargets(goals, dateStr, { calories: caloriesNow } = {}) {
+  const g = goals || {};
+  const plain = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  // `calories` overrides the stored goal: the day's effective goal with
+  // Dynamic or Adaptive (percent macros follow it, as in the Diary).
+  const calories = caloriesNow ?? plain(g.calories) ?? resolveGoalFor(g.calories, dateStr) ?? null;
+  const out = { calories };
+  for (const [key, density] of [['proteins', 4], ['carbohydrates', 4], ['fat', 9]]) {
+    const e = g[key];
+    if (plain(e) !== null) { out[key] = e; continue; }
+    const raw = e ? resolveGoalFor(e, dateStr) : null;
+    out[key] = raw == null ? null : (e.isPercent ? (calories != null ? percentGoalToGrams(raw, calories, density) : null) : raw);
+  }
+  return out;
+}
+
+/** The order of a goal's `days` list: index 0 is Sunday, whatever the First Day of Week setting shows. */
+export const WEEKDAY_ORDER = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+/**
+ * Goals spelled out for an AI or API reader (#285): `days` is a bare list
+ * of seven, which models read as Monday-first, and `max` is the week's
+ * peak, not a day's target. Adds each per-weekday goal by named day and the
+ * targets for `dateStr`, leaving the goals themselves untouched.
+ *
+ * `calories` states the day's effective calorie target when it isn't the
+ * stored goal (Dynamic or Adaptive mode, or a past day read from goal
+ * history); percent macros follow it, as they do in the Diary.
+ */
+export function describeGoals(goals, dateStr, { calories } = {}) {
+  const g = goals || {};
+  const byWeekday = {};
+  for (const [key, e] of Object.entries(g)) {
+    if (!e || typeof e !== 'object' || e.sharedGoal !== false || !Array.isArray(e.days) || e.days.length !== 7) continue;
+    byWeekday[key] = Object.fromEntries(WEEKDAY_ORDER.map((day, i) => [day, e.days[i] ?? null]));
+    if (e.isPercent) byWeekday[key].unit = 'percent_of_calories';
+  }
+  const d = dateStr ? new Date(`${dateStr}T00:00:00`) : null;
+  const weekday = d && !Number.isNaN(d.getTime()) ? WEEKDAY_ORDER[d.getDay()] : null;
+  return {
+    weekday_order: WEEKDAY_ORDER,
+    goals_by_weekday: byWeekday,
+    today: weekday ? { date: dateStr, weekday, targets: dayTargets(g, dateStr, { calories }) } : null,
+  };
+}
+
+/**
+ * A goal's lower and upper targets for one date, in the units the day's
+ * totals use (grams for macros, even when saved "As percent"). Per-weekday
+ * goals put that weekday's value in min (a minimum goal) or max, instead of
+ * the weekly peak cached there. Used by the goal-reached celebrations (#375).
+ *
+ * @param {object|null|undefined} g  Goal entry from the goals store.
+ * @param {string} dateStr           YYYY-MM-DD.
+ * @param {number} calGoal           Calorie goal percent goals convert against.
+ * @param {number|undefined} density kcal per gram (4 or 9), if the stat has one.
+ * @returns {{min: number|null, max: number|null}}
+ */
+export function goalBoundsFor(g, dateStr, calGoal, density) {
+  let min = g?.min ?? null, max = g?.max ?? null;
+  if (g && g.sharedGoal === false) {
+    const day = resolveGoalFor(g, dateStr);
+    if (day != null) [min, max] = g.isMin ? [day, null] : [null, day];
+  }
+  if (g?.isPercent && density) {
+    if (min != null) min = percentGoalToGrams(min, calGoal, density) ?? min;
+    if (max != null) max = percentGoalToGrams(max, calGoal, density) ?? max;
+  }
+  return { min, max };
+}
+
+/**
+ * The calorie goal in effect: with Dynamic (yesterday's burn) or Adaptive
+ * (TDEE) that figure times the factor, else (or with no figure) the fixed one.
+ */
+export function effectiveCalorieGoal(fixed, { mode, factor, caloriesOut, tdee }) {
+  const base = mode === 'dynamic' ? caloriesOut : mode === 'adaptive' ? tdee : null;
+  return base != null ? Math.round(base * factor) : fixed;
+}
+
+export const MACRO_DENSITY = { fat: 9, 'saturated-fat': 9, carbohydrates: 4, sugars: 4, proteins: 4 };

@@ -1,4 +1,7 @@
 <script>
+  import { pastedImage } from '../../lib/paste-image.js';
+  import { foldText } from '../../lib/search-text.js';
+  import { offBrandName } from '../../lib/off-brands.js';
   import AttachImageButton from './AttachImageButton.svelte';
   import { closeOnBack } from '../../lib/back-stack.js';
   import { offNutritionStatus, needsFullLookup } from '../../lib/off-nutrition.js';
@@ -11,14 +14,18 @@
   import { confirmDialog } from '../../stores/confirmDialog.js';
   import { DB, localDateStr } from '../../lib/db.js';
   import { Nutrition, NUTRIMENTS } from '../../lib/nutrition.js';
+  import { diaryContextText, waterContextText } from '../../lib/trace-context.js';
+  import { describeGoals, dayTargets } from '../../lib/goal-resolver.js';
   // Comma-joined list of every NT-tracked nutriment ID — inlined into the
   // system prompt so the AI knows the full key universe at a glance and
   // doesn't default to "just the four macros".
   const NUTRIMENT_ID_LIST = NUTRIMENTS.map(n => n.id).join(', ');
   import NutritionFactsBox from '../ui/NutritionFactsBox.svelte';
   import { readBodyStat, LENGTH_KEYS } from '../../lib/body-stats-unit.js';
-  import { callAI, callAIProxy, TOOLS, setToolHandler } from '../../lib/aiChat.js';
-  import { aiEnabled, aiEffectivelyEnabled, envLocks, aiKeyVerified, aiAssistantName, aiApiKey, aiProvider, aiModel, aiBaseUrl, goals, mealNames, energyUnit, dateFormat, timeFormat, tempUnit, quickLogEnabled, aiGoalInsights, healthConnectEnabled, smartLogVoiceLang } from '../../stores/settings.js';
+  import { callAI, callAIProxy, TOOLS, setToolHandler, setToolResultHook, historicalGoalsResult } from '../../lib/aiChat.js';
+  import { splitPrintedCalls, stepFrom, toolWords, traceMarkdown } from '../../lib/trace-turn.js';
+  import { nutritionForPortion } from '../../lib/units.js';
+  import { aiEnabled, aiEffectivelyEnabled, envLocks, aiKeyVerified, aiAssistantName, aiApiKey, aiProvider, aiModel, aiBaseUrl, goals, mealNames, energyUnit, dateFormat, timeFormat, tempUnit, quickLogEnabled, aiGoalInsights, healthConnectEnabled, smartLogVoiceLang, regionalSetting } from '../../stores/settings.js';
 
   // Resolve the configured voice-input language. Shared with SmartLogModal:
   // 'auto' (default) means use device locale; explicit BCP-47 tags override.
@@ -31,9 +38,14 @@
   import { currentUser } from '../../stores/auth.js';
   import SmartLogModal from '../diary/SmartLogModal.svelte';
   import { showError } from '../../stores/toast.js';
+  import { createToolsNotice, forModel } from '../../lib/tool-support.js';
   import { isNative, getServerUrl, getAuthToken, apiUrl } from '../../lib/platform.js';
   import { acquireScreenWakeLock } from '../../lib/wake-lock.js';
-  import { foldText } from '../../lib/search-text.js';
+  import { diaryRange, mealsPage } from '../../lib/trace-pages.js';
+  import { coachingTools, coachingPrompt, runCoachingTool } from '../../lib/coach-trace.js';
+  import { traceToolsForTurn, cardKey, repeatedCard, repeatedCardResult, cardContext } from '../../lib/trace-cards.js';
+  import { formatDay } from '../../lib/coaching-view.js';
+  import { coachTab, clientsTab, coachDraft } from '../../stores/coaching.js';
 
 
   // ── State ──────────────────────────────────────────────────────────────────
@@ -45,6 +57,8 @@
   let hasUnread  = false;
   let attachedImage = null; // { base64, mimeType, preview }
   let _toolStatus = ''; // shown while AI is calling tools
+  // Says once per conversation that the model can't use tools (#259).
+  const toolsNotice = createToolsNotice();
 
   // Photo-log review card state. When the AI calls propose_quick_calories,
   // its sanitized payload lands here and the chat renders an FDA-style
@@ -62,6 +76,74 @@
   //   _commitFoodCatalogOnly  — create food row, no diary write
   //   _commitFoodAndLog       — create food row AND log it to diary
   let _pendingFoodProposal = null; // { name, brand, portion, unit, nutrition, notes }
+  // The last card the user answered ({ key, name, action: added | saved |
+  // discarded }). The model is told about it, and it doesn't come back by
+  // itself until another card is shown (trace-cards.js).
+  let _answeredCard = null;
+  // The card still waiting on the user, if any.
+  function _pendingCardKey() {
+    if (_pendingProposal && !_proposalCommitted) return cardKey('quick', _pendingProposal);
+    if (_pendingFoodProposal && !_foodProposalCommitted) return cardKey('food', _pendingFoodProposal);
+    return '';
+  }
+  // A new card replaces the one waiting; its result says which, so the model
+  // doesn't tell the user to tap a card that is gone.
+  function _replacedCard() {
+    const p = (_pendingProposal && !_proposalCommitted) ? _pendingProposal
+      : (_pendingFoodProposal && !_foodProposalCommitted) ? _pendingFoodProposal : null;
+    return p ? { replaced: p.name } : {};
+  }
+  // Puts a card on screen as the one waiting on the user, replacing any other.
+  function _showCard(kind, payload) {
+    _answeredCard = null;
+    _cardOffer = null;
+    _turnCardOffer = null;
+    if (kind === 'quick') {
+      _pendingProposal = payload;
+      _proposalCommitted = false;
+      _proposalCommittedKcal = 0;
+      // Clear any in-flight food proposal: two cards stacked in one
+      // turn would be confusing.
+      _pendingFoodProposal = null;
+    } else {
+      _pendingFoodProposal = payload;
+      _foodProposalCommitted = false;
+      _foodProposalCommittedKind = '';
+      _foodProposalCommittedMealIdx = null;
+      _pendingProposal = null;
+    }
+  }
+  // #309: a proposal that repeats a card the user already answered isn't
+  // shown by itself (#292), but they may well want it back. That reply gets
+  // a Show Card Again button: { kind, payload, msg }, msg being the reply on
+  // screen. One at a time, the newest repeat's; it goes when it's used, when
+  // any other card is shown, on Clear, and when the transcript is loaded
+  // again (nothing about it is saved, so a reload never shows one).
+  let _cardOffer = null;
+  let _turnCardOffer = null; // this turn's repeat, until its reply is on screen
+  function _attachCardOffer(reply) {
+    if (_turnCardOffer) _cardOffer = { ..._turnCardOffer, msg: reply };
+    _turnCardOffer = null;
+  }
+  function _showCardAgain() {
+    const o = _cardOffer;
+    if (!o) return;
+    _showCard(o.kind, { ...o.payload });
+    tick().then(() => _scrollBottom());
+  }
+  // A draft Trace prepared for a coach (draft_targets / draft_day_plan):
+  // only shown here; the coach opens it in the app, reviews it and sends it.
+  let _coachDraftCard = null;
+  // Coaching tools, for people in coaching only (a coach with clients, a client with a coach).
+  $: _coaching = { coach: !!$clientsTab, client: !!$coachTab };
+  function openCoachDraft() {
+    const d = _coachDraftCard;
+    if (!d) return;
+    coachDraft.set({ kind: d.kind, clientId: d.clientId, date: d.date, payload: d.payload, note: d.note, at: Date.now() });
+    _coachDraftCard = null;
+    panelOpen = false;
+    import('svelte-spa-router').then(({ push }) => push(`/goals/clients/${d.clientId}`));
+  }
   let _foodProposalCommitted = false;
   let _foodProposalCommittedKind = '';   // 'catalog' | 'logged'
   // null = Don't Log. The card starts there: saving a food must never
@@ -82,7 +164,7 @@
   $: if (panelOpen) {
     hasUnread     = false;
     // Mark current message count as seen so remounts don't show false unread dot
-    try { localStorage.setItem('nt:chatSeenCount', String(messages.length)); } catch {}
+    try { localStorage.setItem('nt:chatSeenCount', String(forModel(messages).length)); } catch {}
     assistantName = $aiAssistantName;
     apiKey        = $aiApiKey;
     tick().then(() => _scrollBottom(true));
@@ -125,9 +207,9 @@
 
     // Unit conversion for tool results — convert before AI sees the data
     function _convertWellnessUnits(data) {
-      const distUnit = DB.getSetting('distUnit', 'km');
-      const weightUnit = DB.getSetting('weightUnit', 'lb');
-      const tempUnit = DB.getSetting('tempUnit', 'F');
+      const distUnit = regionalSetting('distUnit', 'mi');
+      const weightUnit = regionalSetting('weightUnit', 'lb');
+      const tempUnit = regionalSetting('tempUnit', 'F');
       const converted = {};
       for (const [date, metrics] of Object.entries(data)) {
         const m = { ...metrics };
@@ -197,12 +279,12 @@
             return _convertWellnessUnits(data);
           } catch { return {}; }
         }
-        case 'get_diary': {
+        case 'get_diary': return diaryRange(args, async (date) => {
           try {
-            const entry = await NtApi.getDiaryDate(args.date);
+            const entry = await NtApi.getDiaryDate(date);
             // Manual activity is its own table — fetch alongside the diary
             // row so the AI sees the full picture for the day, not just food.
-            const activities = await NtApi.getActivity(args.date).catch(() => []);
+            const activities = await NtApi.getActivity(date).catch(() => []);
             const hasItems = entry?.items?.length > 0;
             const notes = (entry?.notes || '').trim();
             const totals = hasItems ? Nutrition.sum(entry.items.map(i => Nutrition.calculate(i))) : {};
@@ -224,8 +306,8 @@
             // Body-stats values are stored tagged with the unit at write
             // time. Convert into the user's current display unit + add the
             // unit hint so the AI doesn't misread "180" as kg/cm.
-            const wu = DB.getSetting('weightUnit', 'lb');
-            const lu = DB.getSetting('lengthUnit', 'in');
+            const wu = regionalSetting('weightUnit', 'lb');
+            const lu = regionalSetting('lengthUnit', 'in');
             const rawBs = entry?.body_stats || entry?.bodyStats || {};
             const bodyStats = {};
             if (rawBs.weight != null && rawBs.weight !== '') {
@@ -239,7 +321,7 @@
             }
             if (LENGTH_KEYS.some(k => k in bodyStats)) bodyStats.length_unit = lu;
             const result = {
-              date: args.date, meals,
+              date, meals,
               totals: hasItems ? { calories: Math.round(totals.calories || 0), protein: Math.round(totals.proteins || 0), carbs: Math.round(totals.carbohydrates || 0), fat: Math.round(totals.fat || 0) } : null,
               body_stats: bodyStats,
               water_ml: (entry?.water || []).reduce((s, l) => s + (l.amount || 0), 0),
@@ -255,7 +337,56 @@
               }));
             }
             return result;
-          } catch { return { date: args.date, error: 'Could not load diary' }; }
+          } catch { return { date, error: 'Could not load diary' }; }
+        });
+        case 'get_foods': {
+          // #114 (from cooktrace): the Foods library with ids, so foods can
+          // be renamed or tidied with update_foods.
+          try {
+            const all = await NtApi.getFoods();
+            const q = foldText(String(args?.query || '')).trim();
+            const hits = q ? all.filter(f => foldText(`${f.name || ''} ${f.brand || ''}`).includes(q)) : all;
+            const start = Math.max(0, parseInt(args?.offset, 10) || 0);
+            const page = hits.slice(start, start + 100).map(f => ({
+              id: f.id, name: f.name, brand: f.brand || null,
+              categories: Array.isArray(f.categories) ? f.categories : [], notes: f.notes || null,
+            }));
+            return { count: hits.length, offset: start, next_offset: start + page.length < hits.length ? start + page.length : null, foods: page };
+          } catch (e) { return { error: e.message || 'Failed' }; }
+        }
+        case 'update_foods': {
+          // Each food is read whole and saved whole with only the asked-for
+          // fields changed (changed_fields), as the food editor saves: a
+          // partial save would read its missing photo and categories as
+          // "clear them". One that fails is named; the rest still go.
+          const list = Array.isArray(args?.items) ? args.items.slice(0, 100) : [];
+          if (!list.length) return { error: 'items required: [{ food_id, name?, brand?, notes?, categories? }]' };
+          const changed = [], failed = [];
+          for (const it of list) {
+            const id = parseInt(it?.food_id, 10);
+            if (!Number.isFinite(id)) { failed.push({ food_id: it?.food_id ?? null, error: 'food_id required' }); continue; }
+            const patch = {};
+            if (typeof it.name === 'string') {
+              const name = it.name.trim();
+              if (!name) { failed.push({ food_id: id, error: 'name can\'t be empty' }); continue; }
+              patch.name = name;
+            }
+            if (typeof it.brand === 'string') patch.brand = it.brand.trim();
+            if (typeof it.notes === 'string') patch.notes = it.notes.trim();
+            if (Array.isArray(it.categories)) patch.categories = it.categories.map(c => String(c).trim()).filter(Boolean);
+            const fields = Object.keys(patch);
+            if (!fields.length) { failed.push({ food_id: id, error: 'nothing to change' }); continue; }
+            try {
+              const food = await NtApi.getFood(id);
+              if (!food || food.id == null) { failed.push({ food_id: id, error: 'not found in your foods' }); continue; }
+              const saved = await NtApi.updateFood(id, {
+                ...food, ...patch,
+                changed_fields: fields.includes('categories') ? [...fields.filter(f => f !== 'categories'), 'category', 'categories'] : fields,
+              });
+              changed.push({ id, was: food.name, name: saved?.name ?? patch.name ?? food.name });
+            } catch (e) { failed.push({ food_id: id, error: e.message || 'Failed' }); }
+          }
+          return { ok: failed.length === 0, changed, failed };
         }
         case 'get_meals': {
           try {
@@ -283,13 +414,10 @@
               if (typeof m.notes === 'string' && m.notes.trim()) out.notes = m.notes.trim();
               return out;
             };
-            const q = foldText(args.query).trim();
-            let list = [
+            return mealsPage([
               ...rawMeals.map(m => shape(m, 'meal')),
               ...rawRecipes.map(m => shape(m, 'recipe')),
-            ];
-            if (q) list = list.filter(m => foldText(m.name).includes(q));
-            return { count: list.length, meals: list.slice(0, 50) };
+            ], args);
           } catch { return { error: 'Could not load meals library' }; }
         }
         case 'get_workouts': {
@@ -305,7 +433,7 @@
             catch { workouts = []; }
           }
           // Convert distance to user's preferred unit
-          const distUnit = DB.getSetting('distUnit', 'km');
+          const distUnit = regionalSetting('distUnit', 'mi');
           if (distUnit === 'mi') {
             for (const w of workouts) {
               if (w.distance_km != null) {
@@ -317,8 +445,36 @@
           return workouts;
         }
         case 'get_goals': {
-          const g = goals.get();
-          return g || {};
+          const hasHistoricalQuery = !!(args?.date || args?.start || args?.end);
+          if (!hasHistoricalQuery) {
+            // #285: the stored goals plus weekday goals by name and today's targets.
+            const g = goals.get() || {};
+            return { goals: g, ...describeGoals(g, localDateStr()) };
+          }
+          // A past comparison needs the targets in effect then; the server's
+          // goal history resolves them (weekday splits, percent macros,
+          // Dynamic/Adaptive, activity) so Trace and MCP cannot disagree.
+          if (args?.date && (args?.start || args?.end)) {
+            return { error: 'Use either date or start/end for get_goals, not both.' };
+          }
+          if ((args?.start && !args?.end) || (!args?.start && args?.end)) {
+            return { error: 'Both start and end are required for a historical goal range.' };
+          }
+          const day = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+          if (!day(args.date) && !(day(args.start) && day(args.end))) {
+            return { error: 'Historical goals need YYYY-MM-DD dates.' };
+          }
+          try {
+            const qs = new URLSearchParams();
+            if (args.date) qs.set('date', args.date);
+            if (args.start) qs.set('start', args.start);
+            if (args.end) qs.set('end', args.end);
+            return historicalGoalsResult(await NtApi.get(`/api/goals/effective?${qs.toString()}`));
+          } catch (e) {
+            // Unknown history (single-user, local mode, a server without the
+            // data) is not a refusal: Trace says the targets may have differed.
+            return historicalGoalsResult(null, e);
+          }
         }
         case 'get_diary_averages': {
           try {
@@ -333,8 +489,10 @@
             // Build the date window: the previous numDays days, excluding today.
             const dates = new Set();
             for (let i = numDays; i >= 1; i--) {
+              // Local days, as the diary keys them: the UTC date moved the
+              // window a day forward in the evening west of UTC.
               const d = new Date(); d.setDate(d.getDate() - i);
-              dates.add(d.toISOString().slice(0, 10));
+              dates.add(localDateStr(d));
             }
             // Single bulk fetch instead of N per-date round trips. The server
             // returns every diary row for this user; we filter client-side.
@@ -376,7 +534,7 @@
               },
             };
             if (firstWeight && lastWeight && firstWeight.date !== lastWeight.date) {
-              const _wu = DB.getSetting('weightUnit', 'lb');
+              const _wu = regionalSetting('weightUnit', 'lb');
               const diff = lastWeight.value - firstWeight.value;
               result.weight_change = {
                 from_date: firstWeight.date,
@@ -541,6 +699,9 @@
           }
         }
         case 'log_food': {
+          // A unit this food can't be converted to (no size saved for it):
+          // ask for a weight instead of guessing (#310).
+          const unitError = (f, u) => `"${f.name}" is stored per ${f.portion || 100} ${f.unit || 'g'} and has no size for "${u}", so that amount can't be worked out. Estimate the weight and pass portion in ${f.unit || 'g'}, or omit portion and unit and use quantity for servings of ${f.portion || 100} ${f.unit || 'g'}.`;
           // Issue #79: AI Assistant adds Quick Calories to wrong meal instead
           // of creating a real food entry. Before this tool, the AI's only
           // direct-write option was log_quick_calories (kcal-only) — so
@@ -574,11 +735,20 @@
           // fuzzy matcher uses edit distance but we want stricter behavior
           // for AI-driven logging — fewer false positives matter more than
           // typo tolerance, because the AI restates the user's word verbatim.
-          const _norm = s => String(s || '').toLowerCase().trim();
+          // Accents folded too: Trace may write "champinon" for "Champiñón".
+          const _norm = s => foldText(s).trim();
           const qNorm = _norm(foodQuery);
           let localFoods = [];
           try { localFoods = await NtApi.getFoods(); } catch {}
-          const exactLocal = (localFoods || []).filter(f => _norm(f.name) === qNorm);
+          // The exact spelling first, so "Café" still picks "Café" when the
+          // catalog also has a "Cafe"; ignoring accents only when nothing is.
+          const _plain = s => String(s || '').toLowerCase().trim();
+          const qPlain = _plain(foodQuery);
+          let exactLocal = (localFoods || []).filter(f => _plain(f.name) === qPlain);
+          if (!exactLocal.length) exactLocal = (localFoods || []).filter(f => _norm(f.name) === qNorm);
+          // Asked for by brand and name, as the candidates below are offered: the
+          // food saved last time, not a second copy of it.
+          if (!exactLocal.length) exactLocal = (localFoods || []).filter(f => f.brand && _norm(`${offBrandName(f.brand)} ${f.name}`) === qNorm);
           if (exactLocal.length === 1) {
             // Single exact local hit — use it.
             const food = exactLocal[0];
@@ -589,9 +759,11 @@
                 unit:    unitOverride    ?? food.unit    ?? 'g',
                 quantity,
               };
+              item.nutrition = nutritionForPortion(food, item.portion, item.unit);
+              if (item.nutrition === null && food.nutrition) return { error: unitError(food, item.unit) };
               const { addDiaryItem } = await import('../../stores/diary.js');
               await addDiaryItem(item, mealIdx, date);
-              const kcal = Math.round(((food.nutrition?.calories || 0) * (item.portion / (food.portion || 100))) * quantity);
+              const kcal = Math.round((item.nutrition?.calories || 0) * quantity);
               return { ok: true, date, meal: mealIdx, meal_name: mealName, food_name: food.name, portion: item.portion, unit: item.unit, quantity, kcal, source: 'local' };
             } catch (e) {
               return { error: 'Failed to log food: ' + (e?.message || String(e)) };
@@ -626,9 +798,11 @@
                 unit:    unitOverride    ?? food.unit    ?? 'g',
                 quantity,
               };
+              item.nutrition = nutritionForPortion(food, item.portion, item.unit);
+              if (item.nutrition === null && food.nutrition) return { error: unitError(food, item.unit) };
               const { addDiaryItem } = await import('../../stores/diary.js');
               await addDiaryItem(item, mealIdx, date);
-              const kcal = Math.round(((food.nutrition?.calories || 0) * (item.portion / (food.portion || 100))) * quantity);
+              const kcal = Math.round((item.nutrition?.calories || 0) * quantity);
               return { ok: true, date, meal: mealIdx, meal_name: mealName, food_name: food.name, portion: item.portion, unit: item.unit, quantity, kcal, source: 'local' };
             } catch (e) {
               return { error: 'Failed to log food: ' + (e?.message || String(e)) };
@@ -658,7 +832,10 @@
           } catch {}
           if (Array.isArray(offHits) && offHits.length > 0) {
             // Exact name match in OFF results — auto-pick and create in catalog.
-            const exactOff = offHits.find(h => _norm(h.name) === qNorm);
+            // Or by brand and name, as the candidates below are asked for:
+            // several brands can share the bare name.
+            const exactOff = offHits.find(h => _norm(h.name) === qNorm)
+              || offHits.find(h => h.brand && _norm(`${h.brand} ${h.name}`) === qNorm);
             const pickedOff = exactOff || (offHits.length === 1 ? offHits[0] : null);
             if (pickedOff) {
               // #241: an OFF product with no "as sold" values used to be logged
@@ -698,9 +875,11 @@
                   unit:    unitOverride    ?? saved.unit    ?? 'g',
                   quantity,
                 };
+                item.nutrition = nutritionForPortion(saved, item.portion, item.unit);
+                if (item.nutrition === null && saved.nutrition) return { error: unitError(saved, item.unit) };
                 const { addDiaryItem } = await import('../../stores/diary.js');
                 await addDiaryItem(item, mealIdx, date);
-                const kcal = Math.round(((saved.nutrition?.calories || 0) * (item.portion / (saved.portion || 100))) * quantity);
+                const kcal = Math.round((item.nutrition?.calories || 0) * quantity);
                 return { ok: true, date, meal: mealIdx, meal_name: mealName, food_name: saved.name, portion: item.portion, unit: item.unit, quantity, kcal, source: 'off' };
               } catch (e) {
                 return { error: 'Failed to log food after OFF lookup: ' + (e?.message || String(e)) };
@@ -716,13 +895,13 @@
                 unit: h.unit || 'g',
                 source: 'off',
               })),
-              hint: `Found ${offHits.length} Open Food Facts matches for "${foodQuery}". None is an exact name match — ask the user which one fits, then call log_food again with that exact name.`,
+              hint: `Found ${offHits.length} Open Food Facts matches for "${foodQuery}". None is an exact name match — ask the user which one fits, then call log_food again with its brand followed by its exact name (just the name when it has no brand).`,
             };
           }
           // Tier 3: nothing matched. Tell the user how to add it.
           return {
             no_match: true,
-            suggestion: `No local food and no Open Food Facts match for "${foodQuery}". The user should add it via the Foods tab — either scan a barcode or tap "+" to enter it manually — then ask again.`,
+            suggestion: `No local food and no Open Food Facts match for "${foodQuery}". Tell the user, and offer to estimate it on a review card (propose_food) or to add it via the Foods tab (scan a barcode or tap "+" to enter it manually).`,
           };
         }
         case 'log_quick_calories': {
@@ -793,13 +972,18 @@
             serving_size:  servingSize,
             nutrition: clean,
           };
-          _pendingProposal = payload;
-          _proposalCommitted = false;
-          _proposalCommittedKcal = 0;
-          // Clear any in-flight food proposal — two cards stacked in one
-          // turn would be confusing.
-          _pendingFoodProposal = null;
-          return { ok: true, kind: 'quick_calories_proposal', ...payload };
+          // The same card again (the one on screen, or the one the user just
+          // added or discarded) is left alone; anything else replaces the
+          // pending card.
+          const repeat = repeatedCard(cardKey('quick', payload), { pendingKey: _pendingCardKey(), answered: _answeredCard });
+          if (repeat) {
+            // An answered card gets Show Card Again under the reply (#309).
+            if (repeat !== 'pending') _turnCardOffer = { kind: 'quick', payload };
+            return repeatedCardResult(repeat, 'quick');
+          }
+          const replaced = _replacedCard();
+          _showCard('quick', payload);
+          return { ok: true, kind: 'quick_calories_proposal', ...payload, ...replaced };
         }
         case 'propose_food': {
           // Does NOT create a food, does NOT log to diary. Surfaces a
@@ -825,15 +1009,25 @@
             if (Number.isFinite(n) && n >= 0) clean[k] = Math.round(n * 10) / 10;
           }
           const payload = { name, brand, portion, unit, nutrition: clean, notes };
-          _pendingFoodProposal = payload;
-          _foodProposalCommitted = false;
-          _foodProposalCommittedKind = '';
-          _foodProposalCommittedMealIdx = null;
-          _pendingProposal = null;
-          return { ok: true, kind: 'food_proposal', ...payload };
+          const repeat = repeatedCard(cardKey('food', payload), { pendingKey: _pendingCardKey(), answered: _answeredCard });
+          if (repeat) {
+            if (repeat !== 'pending') _turnCardOffer = { kind: 'food', payload };
+            return repeatedCardResult(repeat, 'food');
+          }
+          const replaced = _replacedCard();
+          _showCard('food', payload);
+          return { ok: true, kind: 'food_proposal', ...payload, ...replaced };
         }
-        default:
+        default: {
+          // Coaching: a client's summary and catalog, drafts for a coach,
+          // and a client's recommendations (never the conversation).
+          const c = await runCoachingTool(name, args, _coaching);
+          if (c) {
+            if (c.draft) _coachDraftCard = c.draft;
+            return c.result;
+          }
           return { error: `Unknown tool: ${name}` };
+        }
       }
     });
 
@@ -893,20 +1087,29 @@
     tick().then(() => _scrollBottom(true));
   }
 
-  async function _refetchChatHistory() {
+  // The safety net, after a sync that changed nothing: every few minutes,
+  // not every 30s (each is a request for the whole history).
+  let _lastQuietRefetch = 0;
+  async function _refetchChatHistory(e) {
+    if (e?.detail?.changed === false) {
+      if (Date.now() - _lastQuietRefetch < 5 * 60 * 1000) return;
+      _lastQuietRefetch = Date.now();
+    }
     try {
       const rows = await NtApi.get('/api/ai/history');
       if (!Array.isArray(rows)) return;
       const next = rows.map(r => ({ role: r.role, content: r.content, time: _fmtCreatedAt(r.created_at) }));
       // Only update if the list actually changed (length or last message differs)
-      const changed = next.length !== messages.length
-        || (next.length && messages.length && next[next.length - 1].content !== messages[messages.length - 1].content);
+      const shown = forModel(messages);
+      const changed = next.length !== shown.length
+        || (next.length && shown.length && next[next.length - 1].content !== shown[shown.length - 1].content);
       if (!changed) return;
       // Compare against persisted seen count — not in-memory messages.length
       // (which resets to 0 on component remount, causing false unread dots)
       const seenCount = parseInt(localStorage.getItem('nt:chatSeenCount') || '0');
       const hasNew = next.length > seenCount;
       messages = next;
+      _cardOffer = null;
       if (hasNew && !panelOpen) hasUnread = true;
       tick().then(() => _scrollBottom(true));
     } catch {}
@@ -1036,6 +1239,7 @@
   let showSmartLog = false;
   let smartLogPreParsed = null;     // [{ item, candidates, best, source }, ...]
   let smartLogMeal = null;
+  let smartLogDate = null;          // the day it logs to, fixed when it was heard
   let smartLogText = '';
 
   async function _hapticBuzz(style = 'medium') {
@@ -1215,7 +1419,10 @@
         showError(`Couldn't find any food in "${text}"`);
         return;
       }
-      const matches = await matchItems(parsed.items);
+      // The Smart Log below logs to today, so "same as yesterday" is the
+      // day before today (#280: counted from the day being logged to).
+      smartLogDate = localDateStr();
+      const matches = await matchItems(parsed.items, { date: smartLogDate });
       smartLogPreParsed = matches;
       smartLogMeal = parsed.meal;
       showSmartLog = true;
@@ -1349,8 +1556,8 @@
     const _wKg = Number(DB.getSetting('weight_kg',     null)) || null;
     const _tKg = Number(DB.getSetting('target_weight', null)) || null;
     const _act = DB.getSetting('activity', '') || '';
-    const _wu = DB.getSetting('weightUnit', 'lb');
-    const _hu = DB.getSetting('heightUnit', 'ft');
+    const _wu = regionalSetting('weightUnit', 'lb');
+    const _hu = regionalSetting('heightUnit', 'ft');
     const _fmtW = (kg) => kg == null ? null : (_wu === 'lb' ? `${(kg*2.20462).toFixed(1)} lb` : `${kg.toFixed(1)} kg`);
     const _fmtH = (cm) => {
       if (cm == null) return null;
@@ -1372,42 +1579,25 @@
     if (_act)               profileBits.push(`activity level: ${_act}`);
     const profileText = profileBits.join(', ');
 
-    let diaryText = 'No food logged today yet.';
-    if (entry && entry.items?.length) {
-      const tot  = Nutrition.sum(entry.items.map(i => Nutrition.calculate(i)));
-      diaryText  = `Totals: ${Math.round(tot.calories||0)} ${eUnit}, `
-                 + `${Math.round(tot.proteins||0)}g protein, `
-                 + `${Math.round(tot.carbohydrates||0)}g carbs, `
-                 + `${Math.round(tot.fat||0)}g fat.\n`;
-      const byMeal = {};
-      for (const it of entry.items) {
-        const m = it.meal ?? 0;
-        (byMeal[m] = byMeal[m] || []).push(it);
-      }
-      for (const [mIdx, items] of Object.entries(byMeal)) {
-        const mName = mNames[Number(mIdx)] || `Meal ${Number(mIdx)+1}`;
-        diaryText += `${mName}: ${items.map(i => `${i.name} (${i.portion||100}${i.unit||'g'})`).join(', ')}\n`;
-      }
-    }
+    const diaryText = diaryContextText(entry, { mealNames: mNames, energyUnit: eUnit });
 
-    const calGoal  = g.calories?.max        ?? g.calories?.min;
-    const proGoal  = g.proteins?.max        ?? g.proteins?.min;
-    const carbGoal = g.carbohydrates?.max   ?? g.carbohydrates?.min;
-    const fatGoal  = g.fat?.max             ?? g.fat?.min;
+    // Today's targets, not the week's highest (#285); percent macros in grams.
+    const { calories: calGoal, proteins: proGoal, carbohydrates: carbGoal, fat: fatGoal } = dayTargets(g, today);
+    const calGoalE = Nutrition.displayEnergy(calGoal, eUnit); // stored in kcal
     let goalsText  = 'No goals set.';
     if (calGoal || proGoal || carbGoal || fatGoal) {
       goalsText = [
-        calGoal  && `Calories: ${calGoal} ${eUnit}`,
-        proGoal  && `Protein: ${proGoal}g`,
-        carbGoal && `Carbs: ${carbGoal}g`,
-        fatGoal  && `Fat: ${fatGoal}g`,
+        calGoal  && `Calories: ${calGoalE.value} ${calGoalE.unit}`,
+        proGoal  && `Protein: ${Math.round(proGoal)}g`,
+        carbGoal && `Carbs: ${Math.round(carbGoal)}g`,
+        fatGoal  && `Fat: ${Math.round(fatGoal)}g`,
       ].filter(Boolean).join(', ');
     }
 
     let statsText = '';
     const bs = entry?.bodyStats || entry?.body_stats || {};
-    const _wuStat = DB.getSetting('weightUnit', 'lb');
-    const _luStat = DB.getSetting('lengthUnit', 'in');
+    const _wuStat = regionalSetting('weightUnit', 'lb');
+    const _luStat = regionalSetting('lengthUnit', 'in');
     const bsParts = [];
     const _w = readBodyStat(bs, 'weight', _wuStat, _luStat);
     if (_w != null) bsParts.push(`Weight: ${_w} ${_wuStat}`);
@@ -1415,8 +1605,7 @@
     if (bsParts.length) statsText = bsParts.join(', ');
 
     // Water intake
-    const waterMl   = (entry?.water || []).reduce((s, l) => s + (l.amount || 0), 0);
-    const waterText  = waterMl > 0 ? `${(waterMl / 1000).toFixed(2)} L (${Math.round(waterMl)} ml)` : 'None logged';
+    const waterText = waterContextText(entry);
 
     // Wellness data — Fitbit + Garmin + Withings, best-effort, silent on failure
     let wellnessText = '';
@@ -1431,7 +1620,7 @@
         if (fd.calories_out != null)          parts.push(`Calories burned: ${Math.round(fd.calories_out)}`);
         if (fd.floors != null)                parts.push(`Floors: ${Math.round(fd.floors)}`);
         if (fd.distance_km != null) {
-          const _du = DB.getSetting('distUnit', 'km');
+          const _du = regionalSetting('distUnit', 'mi');
           parts.push(`Distance: ${_du === 'mi' ? (fd.distance_km * 0.621371).toFixed(2) + ' mi' : fd.distance_km.toFixed(2) + ' km'}`);
         }
         if (fd.sleep_duration_min != null)    { const h = Math.floor(fd.sleep_duration_min/60); parts.push(`Sleep: ${h}h ${Math.round(fd.sleep_duration_min%60)}m`); }
@@ -1465,7 +1654,7 @@
           const details = [];
           if (w.duration_ms) details.push(`${Math.round(w.duration_ms/60000)} min`);
           if (w.distance_km) {
-            const _du = DB.getSetting('distUnit', 'km');
+            const _du = regionalSetting('distUnit', 'mi');
             details.push(`${_du === 'mi' ? (w.distance_km * 0.621371).toFixed(2) + ' mi' : w.distance_km.toFixed(2) + ' km'}`);
           }
           if (w.calories) {
@@ -1491,7 +1680,7 @@
         if (gd.active_minutes != null)        parts.push(`Active minutes: ${Math.round(gd.active_minutes)}`);
         if (gd.calories_out != null)          parts.push(`Calories burned: ${Math.round(gd.calories_out)}`);
         if (gd.distance_km != null) {
-          const _du = DB.getSetting('distUnit', 'km');
+          const _du = regionalSetting('distUnit', 'mi');
           parts.push(`Distance: ${_du === 'mi' ? (gd.distance_km * 0.621371).toFixed(2) + ' mi' : gd.distance_km.toFixed(2) + ' km'}`);
         }
         if (gd.sleep_duration_min != null)    { const h = Math.floor(gd.sleep_duration_min/60); parts.push(`Sleep: ${h}h ${Math.round(gd.sleep_duration_min%60)}m`); }
@@ -1516,7 +1705,7 @@
       const wd = withingsRes[today];
       if (wd) {
         const parts = [];
-        const _wu = DB.getSetting('weightUnit', 'lb');
+        const _wu = regionalSetting('weightUnit', 'lb');
         const _wFmt = (kg) => _wu === 'lb' ? (kg * 2.20462).toFixed(1) + ' lbs' : kg.toFixed(1) + ' kg';
         if (wd.weight_kg?.value != null)      parts.push(`Weight: ${_wFmt(wd.weight_kg.value)}`);
         if (wd.body_fat_pct?.value != null)    parts.push(`Body fat: ${wd.body_fat_pct.value.toFixed(1)}%`);
@@ -1547,7 +1736,7 @@
         const hcData = await dbGetWellnessByDate(today, 'health_connect').catch(() => null);
         if (hcData && Object.keys(hcData).length) {
           const parts = [];
-          const _du = DB.getSetting('distUnit', 'km');
+          const _du = regionalSetting('distUnit', 'mi');
           if (hcData.steps != null)          parts.push(`Steps: ${Math.round(hcData.steps).toLocaleString()}`);
           if (hcData.calories_out != null)   parts.push(`Calories burned: ${Math.round(hcData.calories_out)}`);
           if (hcData.active_calories != null) parts.push(`Active calories: ${Math.round(hcData.active_calories)}`);
@@ -1557,7 +1746,7 @@
           if (hcData.avg_heart_rate != null) parts.push(`Avg HR: ${Math.round(hcData.avg_heart_rate)} bpm`);
           if (hcData.hrv_rmssd != null)      parts.push(`HRV: ${hcData.hrv_rmssd.toFixed(1)} ms`);
           if (hcData.weight_kg != null) {
-            const _wu = DB.getSetting('weightUnit', 'lb');
+            const _wu = regionalSetting('weightUnit', 'lb');
             parts.push(`Weight: ${_wu === 'lb' ? (hcData.weight_kg * 2.20462).toFixed(1) + ' lbs' : hcData.weight_kg.toFixed(1) + ' kg'}`);
           }
           if (parts.length) wellnessText += (wellnessText ? '\n' : '') + `Health Connect: ${parts.join(', ')}`;
@@ -1607,16 +1796,21 @@
       .join('\n');
 
     return { today, userName, profileText, diaryText, goalsText, statsText, wellnessText, waterText, streakText, mealNamesText,
-      weightUnit: DB.getSetting('weightUnit', 'lb'),
-      distUnit: DB.getSetting('distUnit', 'km'),
-      heightUnit: DB.getSetting('heightUnit', 'ft'),
-      tempUnit: DB.getSetting('tempUnit', 'F'),
-      energyUnit: DB.getSetting('energyUnit', 'kcal'),
+      weightUnit: regionalSetting('weightUnit', 'lb'),
+      distUnit: regionalSetting('distUnit', 'mi'),
+      heightUnit: regionalSetting('heightUnit', 'ft'),
+      tempUnit: regionalSetting('tempUnit', 'F'),
+      energyUnit: regionalSetting('energyUnit', 'kcal'),
     };
   }
 
   function buildSystemPrompt(ctx) {
     const name = $aiAssistantName;
+    const cardLine = cardContext(_pendingProposal && !_proposalCommitted
+      ? { pending: _pendingProposal, pendingKind: 'quick' }
+      : _pendingFoodProposal && !_foodProposalCommitted
+        ? { pending: _pendingFoodProposal, pendingKind: 'food' }
+        : { answered: _answeredCard });
     return `You are ${name}, a friendly and knowledgeable AI nutrition and fitness coach built into NutriTrace.
 
 You have FULL ACCESS to the user's complete health data through tools. ALWAYS use tools to look up data — NEVER guess or make up numbers. Available data:
@@ -1627,9 +1821,13 @@ You have FULL ACCESS to the user's complete health data through tools. ALWAYS us
 - **Wellness metrics**: steps, calories burned, distance, active minutes, sleep (duration, stages, score, efficiency), heart rate (resting HR, HRV, SpO2), respiratory rate, readiness score, stress score, skin temp, VO2 max — from Fitbit, Garmin, Health Connect (any date range) — use get_wellness_data
 - **Body composition**: weight, body fat %, muscle mass, bone mass, body water, lean/fat mass, visceral fat, vascular age, metabolic age, BMR, nerve health, ECG — from Withings (any date range) — use get_body_composition
 - **Workouts**: recorded exercises with duration, distance, calories, heart rate, steps, GPS (any date range) — use get_workouts
-- **Nutrition goals**: calorie and macro targets — use get_goals
+- **Nutrition goals**: calorie and macro targets; use get_goals. With no arguments it means CURRENT goals only; for a historical question pass date, or start+end covering the period being analyzed.
 
 When the user asks about their data (steps, sleep, weight, food log, etc.) for ANY date or date range, USE THE APPROPRIATE TOOL to fetch the real data. Do not estimate or hallucinate numbers.
+
+HISTORICAL GOAL SAFETY: Never compare past intake against the Goals line in TODAY'S SUMMARY or against a no-argument get_goals result. Those are current/today-only context. For a past day call get_goals with date. For a past period call get_goals with the matching start and end. If the targets are unknown (known=false, history unavailable, single-user or local mode), say the targets may have differed from today's, treat today's goals as only an approximation, and still answer the question; do not refuse it.
+
+To go through many days of the diary ("what did I eat last week", "which days did I have pizza"), read them with get_diary's to (31 days a call) and go on from next_from until complete is true. get_meals comes a page at a time the same way (offset). Say whether you covered everything.
 
 LOGGING STREAK — When the user asks about their food-logging streak in any phrasing ("how long have I been logging", "what's my streak", "when did I start logging", "first day I logged", "days in a row", "consecutive days"), you MUST call get_logging_streak FIRST and report the exact streak_days + streak_start values from its response. NEVER guess streak length or first-logged dates from context or memory. NEVER use get_diary_averages as a substitute. If the user pushes back ("that's wrong", "actually it's longer"), call get_logging_streak again and quote the streak_start + streak_days verbatim — do not adjust the number based on the user's claim, because the tool walks the actual diary table.
 
@@ -1649,18 +1847,19 @@ LOGGING A REAL FOOD — When the user wants to add a NAMED food to their diary (
 - Pass the meal index per YOUR MEALS above.
 - For "1 apple", "a banana" — just pass food + meal; portion defaults to the food's stored serving size.
 - For "200g of X" — pass portion=200, unit="g". For "two apples" — pass quantity=2 (and leave portion/unit as defaults).
-- If the tool returns \`candidates\`, present the names back to the user and ask which one; then call log_food again with the chosen name as the \`food\` field.
-- If the tool returns \`no_match\`, tell the user to add it via the Foods tab (barcode scan or manual entry) and then try again.
+- If the tool returns \`candidates\`, present the names back to the user and ask which one; then call log_food again with its brand followed by its name (just the name when it has no brand) as the \`food\` field.
+- If the tool returns \`no_match\`, nothing was found. Say so in one sentence and offer to estimate it on a review card, or to add it via the Foods tab (barcode scan or manual entry). If they want your estimate, call propose_food.
 - If the tool returns \`no_nutrition\`, Open Food Facts has the product but no "as sold" values, so nothing was logged. Relay its message. Do not use log_quick_calories or any other tool to force the food in.
-- DO NOT use log_quick_calories when the user names a food. Quick Calories is ONLY for kcal-number asks.
+- DO NOT use log_quick_calories when the user names a food. log_quick_calories is ONLY for kcal-number asks.
 - When the tool returns ok:true, confirm using the \`meal_name\` and \`food_name\` from the tool result — do not assume the meal name from the index you passed. This is how you avoid telling the user "I added X to snacks" when it actually went to a different meal.
-- MANUAL ESTIMATE PATH: if the user EXPLICITLY asks you to estimate ("don't search, just estimate it", "skip the database, estimate it yourself", "you estimate it and log it"), skip log_food and use propose_food instead. Pass a full nutrition estimate you're confident about. The user gets a review card and picks the meal and Save & Add to Diary. This is the ONLY sanctioned bypass — do not use it when the user hasn't explicitly opted out of the search.
+- MANUAL ESTIMATE PATH: if the user EXPLICITLY asks you to estimate ("don't search, just estimate it", "skip the database, estimate it yourself", "you estimate it and log it"), skip log_food and use propose_food instead. Pass a full nutrition estimate you're confident about. The user gets a review card and picks the meal and Save & Add to Diary, and the full nutrition is kept. Use propose_quick_calories only when they ask for quick calories. This is the ONLY sanctioned bypass — do not use it when the user hasn't explicitly opted out of the search.
 
 LOGGING QUICK CALORIES — When the user gives a kcal number WITH NO FOOD NAME ("log 200 calories for lunch", "punch in 1200 kJ for dinner", "add 350 quick calories"), use log_quick_calories. This is the Fitbit-style quick-add path; no food row is created. Rules:
 - If the user gave kJ, convert to kcal yourself: kcal = kj / 4.184. Pass the kcal number.
 - Pass the meal index per YOUR MEALS above.
 - Optional name field: if the user said "for office snack" or similar, pass that as name (max 60 chars).
 - If the user named a food ("apple", "banana", "chicken breast"), use log_food NOT log_quick_calories.
+- The kcal (and any macros) must be numbers the user gave you. Never pass a number you estimated or looked up: an estimate goes on a review card (REVIEW CARDS below), so the user confirms it.
 - Tool refuses kcal=0 and refuses if the user has disabled Quick Calories in Settings — relay any error message verbatim.
 
 CREATING A FOOD WITHOUT LOGGING IT (no photo): when the user asks you to add a food to their FOODS LIBRARY rather than to their diary ("create a food called X", "add X to my foods", "save X as a food but don't log it", "make a food entry for my protein shake"), call propose_food. Rules:
@@ -1669,15 +1868,25 @@ CREATING A FOOD WITHOUT LOGGING IT (no photo): when the user asks you to add a f
 - Pass the user's own numbers when they give them. If they describe the food instead, estimate it under the honesty rules below and say the numbers are an estimate they can correct on the card.
 - Ask for the serving size when the user has not said one and you cannot infer it. A food row saved against the wrong portion basis is worse than one more question.
 
-PHOTO MEAL HANDLING — When the user attaches a MEAL PHOTO, never write to the diary directly. The user's intent decides which of these four paths you take:
+REVIEW CARDS (text or photo): numbers you estimate reach the diary only through a review card the user confirms, never through log_quick_calories or another write tool. Show a card when:
+- the user attaches a meal photo and wants it logged or saved;
+- the user asks you to estimate a food, or to skip the search (MANUAL ESTIMATE PATH above);
+- log_food found nothing and the user wants your estimate.
+A named food the user just wants logged, without asking you to estimate, goes to log_food first. A kcal number the user gave you goes to log_quick_calories.
 
-1. INFO ONLY ("what is this?", "how many calories in this?", "is this healthy?", "tell me about this"): do NOT call any propose_* or log_* tool. Just describe what you see and give a brief nutrition estimate in plain text. The user is asking a question, not logging anything.
+Which card depends on what the user wants:
 
-2. QUICK CALORIES PROPOSAL ("log this", "add this as quick calories", "throw this in for lunch", "just kcal it"): call propose_quick_calories. This surfaces an editable card. The food does NOT get saved as a reusable food row, just a kcal+macros diary entry for that day.
+1. INFO ONLY ("what is this?", "how many calories in this?", "how much protein is in a bagel?", "is this healthy?"): do NOT call any propose_* or log_* tool. Answer in plain text with a brief estimate. The user is asking a question, not logging anything; if they then want it logged, show the card.
 
-3. FOOD CATALOG PROPOSAL ("save this as a food", "add to my foods", "remember this for later", "create a food entry"): call propose_food. The card has a "Save to Foods" button. No diary write unless the user picks "Save & Add to Diary" on the same card.
+2. QUICK CALORIES (with a photo: "log this", "throw this in for lunch"; with or without one: "add this as quick calories", "just kcal it"): call propose_quick_calories. The card has the meal and Add to Diary. No food row is saved, and only kcal, protein, carbs and fat are kept.
 
-4. FOOD + DIARY ("add this as a food entry to lunch", "save this and log it", "log this as a real food, not quick calories"): also call propose_food. The user picks the meal on the card and taps "Save & Add to Diary".
+3. SAVE AS A FOOD ("save this as a food", "add to my foods", "remember this for later", "create a food entry"): call propose_food. The card has a "Save to Foods" button. No diary write unless the user picks "Save & Add to Diary" on the same card.
+
+4. FOOD + DIARY ("add this as a food entry to lunch", "save this and log it", "log this as a real food, not quick calories"), and any estimate in text the user wants logged without asking for quick calories (MANUAL ESTIMATE PATH, or log_food found nothing): call propose_food. The user picks the meal on the card and taps "Save & Add to Diary"; the full nutrition is kept.
+
+If propose_quick_calories says Quick Calories is turned off, use propose_food instead.
+
+One card shows at a time: a new card replaces the one on screen (the tool result names the card it replaced). When the user wants several foods logged in one message, put them on one card with a combined name and totals. A card stays on screen until the user answers it (REVIEW CARD at the end, when there is one). Do not propose the same card again; changed numbers, serving or date get a new card.
 
 CRITICAL RULES for propose_quick_calories and propose_food:
 - These tools DO NOT WRITE anything. They only surface a review card.
@@ -1687,7 +1896,7 @@ CRITICAL RULES for propose_quick_calories and propose_food:
 NUTRITION HONESTY RULES (applies to BOTH propose tools):
 - The nutrition numbers you pass MUST be internally consistent with the serving you claim. If you say "350 kcal per 250 g of Chicken Pot Pie", those 350 kcal must actually correspond to ~250 g of that specific food based on real nutrition data — NOT a plausible-sounding number you invented to fill the schema.
 - If you genuinely don't have a reliable basis (the food is unrecognizable, lighting is bad, the portion is impossible to gauge), DO NOT GUESS. Say so explicitly: "I can't reliably estimate this from the photo — what is it, and roughly how much (in grams or a familiar measure)?" The user prefers an honest "I don't know" over a fabricated 400 kcal that's actually 700.
-- Always estimate serving_grams (for quick) or portion+unit (for food) from the photo whenever possible. "Per serving" is meaningless without a weight; without it the user has nothing to sanity-check against.
+- Always estimate serving_grams (for quick) or portion+unit (for food) from the photo or the description whenever possible. "Per serving" is meaningless without a weight; without it the user has nothing to sanity-check against.
 
 NUTRITION COVERAGE — populate the full profile:
 - The nutrition object is keyed by NutriTrace nutriment IDs. The complete list of supported keys is: ${NUTRIMENT_ID_LIST}.
@@ -1697,7 +1906,7 @@ NUTRITION COVERAGE — populate the full profile:
          + ($aiGoalInsights ? `
 
 GOAL INSIGHTS MODE IS ENABLED. You have permission to proactively analyze the user's actual intake vs their goals and offer evidence-based suggestions. When relevant:
-- Use get_diary_averages (28 days is a good default) + get_goals to compare actual vs target
+- Use get_diary_averages (28 days is a good default) + get_goals to compare actual vs target. For a historical period, call get_goals with start/end covering that same period; never compare historical averages to current goals.
 - If intake consistently differs from goals by >10% for 2+ weeks, mention it and offer to suggest an adjustment
 - Consider weight trends from get_body_composition or diary body stats when making calorie goal suggestions
 - Be specific: "You've averaged 1,840 kcal over 28 days vs your 2,100 goal — that's a 260 kcal gap. Want me to suggest a revised goal?"
@@ -1713,7 +1922,9 @@ IMPORTANT — User's preferred units (ALWAYS use these when presenting data):
 - Energy: ${ctx.energyUnit === 'kJ' ? 'kilojoules (kJ)' : 'kilocalories (kcal)'}
 Convert all values to these units before presenting. ONLY show the preferred unit — do NOT show both or include the original metric/imperial value.
 
-RESPONSE FORMAT — the chat renders as PLAIN TEXT. Do not use markdown: no **bold**, no ##headings, no \`- \` bullet lists, no code fences. Asterisks and hashes will show as literal characters. Use plain sentences and, if you must list, use short lines separated by newlines.
+RESPONSE FORMAT: the chat renders light markdown: **bold** and short `- ` lists are fine; no headings, tables or code fences.
+
+TOOLS: to act, call the tool. Never write a tool call or tool syntax into your reply as text: nothing runs that way. If something can't be done with your tools, say so plainly.
 
 RESPONSE LENGTH — default to 2-4 short sentences. Go longer only when the user explicitly asks for detail, or when presenting multi-day / multi-metric data that genuinely needs the space. Prefer a single concrete answer over a walkthrough. When you complete a tool call, one sentence confirming the result is enough — do not restate the numbers the card / tool already surfaces.
 
@@ -1726,12 +1937,13 @@ ${ctx.profileText || '(no profile data set yet — politely tell the user to fil
 ${ctx.userName ? `\nGreet them by name occasionally and reference it when celebrating progress — but don't overdo it (every other sentence is too much).\n` : ''}
 TODAY'S SUMMARY (for quick reference — use tools for detailed or historical data):
 ${ctx.diaryText}
-Goals: ${ctx.goalsText}
+Goals (TODAY ONLY; never use as a historical target): ${ctx.goalsText}
 Water: ${ctx.waterText}
 Diary logging streak: ${ctx.streakText || '(unknown)'}`
          + (ctx.statsText    ? `\nBody stats: ${ctx.statsText}` : '')
          + (ctx.wellnessText ? `\nWellness: ${ctx.wellnessText}` : '')
-         + `\n\nFor any "what's my streak / how long have I been logging / when did I start logging" question, the answer is in the "Diary logging streak" line above — quote it directly, do not call any tool, do not estimate or guess.`;
+         + `\n\nFor any "what's my streak / how long have I been logging / when did I start logging" question, the answer is in the "Diary logging streak" line above — quote it directly, do not call any tool, do not estimate or guess.`
+         + (cardLine ? `\n\nREVIEW CARD: ${cardLine}` : '');
   }
 
   function fmtTime() {
@@ -1760,6 +1972,7 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
     input    = '';
     attachedImage = null;
     loading  = true;
+    _turnCardOffer = null;
     // #158: hold a screen wake lock while the request is in-flight so
     // the user doesn't have to keep tapping the screen when a slow
     // self-hosted model is thinking. Released in the finally block.
@@ -1769,9 +1982,9 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
     // a new message. The "Logged X kcal to Lunch" / "Saved to Foods"
     // indicators were sticking around past the turn that committed them,
     // so subsequent messages still rendered them under the card slot
-    // and read as "the card keeps coming back" to the user. Leaving the
-    // pending-but-uncommitted state alone so a user who's mid-review
-    // can't lose their unconfirmed card by sending an aside.
+    // and read as "the card keeps coming back" to the user. A card still
+    // waiting stays, so an aside doesn't lose it; only a new card the
+    // model proposes replaces it.
     if (_proposalCommitted)     { _pendingProposal = null;     _proposalCommitted = false; _proposalCommittedKcal = 0; }
     if (_foodProposalCommitted) { _pendingFoodProposal = null; _foodProposalCommitted = false; _foodProposalCommittedKind = ''; }
     await tick();
@@ -1780,11 +1993,13 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
     // Persist user message to server (best-effort)
     NtApi.post('/api/ai/history', { role: 'user', content: content || '(image attached)' }).catch(() => {});
 
+    // Each tool this turn ran, shown under the reply (from cooktrace#115).
+    const steps = [];
     try {
       const ctx          = await buildContext();
-      const systemPrompt = buildSystemPrompt(ctx);
+      const systemPrompt = buildSystemPrompt(ctx) + coachingPrompt(_coaching);
       // Build API messages — include image in the last user message if present
-      const apiMessages  = messages
+      const apiMessages  = forModel(messages)
         .map(m => ({ role: m.role, content: m.content }))
         .slice(-20);
       // If image attached, modify the last user message to include it.
@@ -1801,41 +2016,47 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
         apiMessages[lastIdx] = _buildImageMessage(imgProvider, content || 'What is this?', image);
       }
       const onToolCall = (toolName) => { _toolStatus = `Fetching ${toolName.replace(/_/g, ' ')}…`; };
-      // Photo turn: REMOVE the silent-write tool (log_quick_calories) so
-      // the photo path is forced through propose_quick_calories /
-      // propose_food, which both surface a review card. Mini-class
-      // models (gpt-4o-mini and friends) cannot be trusted to honor
-      // "use propose_X instead of log_X" prose in the system prompt
-      // when the user's verb matches a write tool's purpose.
-      //
-      // Text-only turn: propose_quick_calories is the photo estimate
-      // path, and log_quick_calories covers "log 200 kcal" in text, so
-      // it stays out. propose_food must stay IN. Stripping it left no
-      // tool that can create a food without writing to the diary, so
-      // "save this as a food, don't log it" fell through to log_food and
-      // the user got a diary entry they had explicitly refused.
-      //
-      // It comes out only while an uncommitted card is still on screen.
-      // That is the case the blanket strip was for: a mini model that saw
-      // a propose_* call in chat history re-called it on the next text
-      // question, and the card appeared to keep coming back. Stripping the
-      // tool from the schema is bulletproof, because the model physically
-      // cannot call a tool that isn't there this round, but it has to be
-      // aimed at that case alone.
-      const _cardAwaitingUser = !!_pendingProposal || !!_pendingFoodProposal;
-      const toolsForRound = image
-        ? TOOLS.filter(t => t.name !== 'log_quick_calories')
-        : TOOLS.filter(t => t.name !== 'propose_quick_calories'
-                         && !(t.name === 'propose_food' && _cardAwaitingUser));
-      const reply = aiEnvLocked
-        ? await callAIProxy({ messages: apiMessages, systemPrompt, tools: toolsForRound, onToolCall })
-        : await callAI({ provider, apiKey: key, model, baseUrl, messages: apiMessages, systemPrompt, tools: toolsForRound, onToolCall });
-      messages = [...messages, { role: 'assistant', content: reply, time: fmtTime() }];
+      // Both review-card tools are offered on every turn, text or photo:
+      // they never write, the user taps Add to Diary or Save to Foods. A
+      // photo turn also leaves out log_quick_calories, so an estimate from
+      // a photo reaches the diary only through a card. A card the model
+      // proposes again while it is still on screen (or after the user
+      // discarded it) is caught in the propose handlers, not by taking the
+      // tools away: that blocked every new card until the user tapped one.
+      const toolsForRound = [...traceToolsForTurn(TOOLS, { image: !!image }), ...coachingTools(_coaching)];
+      // The model can't use tools and answered without them: a note in the
+      // conversation says so, once (#259). routed: the gateway picked a
+      // model for this request that can't, another pick may well.
+      let toolsNote = null;
+      const onToolsUnsupported = ({ routed } = {}) => {
+        toolsNote = routed ? 'trace.tools_unsupported_routed'
+          : aiEnvLocked ? 'trace.tools_unsupported_server' : 'trace.tools_unsupported';
+      };
+      setToolResultHook((name, result) => { steps.push(stepFrom(name, result)); });
+      let reply;
+      try {
+        reply = aiEnvLocked
+          ? await callAIProxy({ messages: apiMessages, systemPrompt, tools: toolsForRound, onToolCall, onToolsUnsupported })
+          : await callAI({ provider, apiKey: key, model, baseUrl, messages: apiMessages, systemPrompt, tools: toolsForRound, onToolCall, onToolsUnsupported });
+      } finally { setToolResultHook(null); }
+      // No words: said as an error, never shown or saved as a blank answer (#286).
+      if (!String(reply ?? '').trim()) throw new Error($_('trace_reply.stopped_empty'));
+      // A tool call the model wrote out as text ran nothing: taken out, and
+      // a reply that was only that says so.
+      const { text: said, printed } = splitPrintedCalls(String(reply), toolsForRound.map(t => t.name));
+      const answer = said || $_('trace_turn.printed_only');
+      const replyMsg = { role: 'assistant', content: answer, time: fmtTime(), steps, printed: printed.length ? printed : null, printedOnly: !said };
+      messages = [...messages, replyMsg];
+      _attachCardOffer(replyMsg);
+      if (toolsNote) messages = toolsNotice.add(messages, $_(toolsNote));
       // Persist assistant reply to server (best-effort)
-      NtApi.post('/api/ai/history', { role: 'assistant', content: reply }).catch(() => {});
+      NtApi.post('/api/ai/history', { role: 'assistant', content: answer }).catch(() => {});
       if (!panelOpen) hasUnread = true;
     } catch (e) {
       showError(e.message || 'AI request failed');
+      // Steps it took before failing (writes included) stay in the chat; a
+      // note, so the model is never sent it.
+      if (steps.length) messages = [...messages, { role: 'note', content: e.message || 'AI request failed', steps }];
     } finally {
       loading = false;
       _toolStatus = '';
@@ -1844,6 +2065,19 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
       _scrollBottom();
     }
   }
+
+  // markdown-it loads lazily the first time there's a reply to show (from
+  // cooktrace#115, as LiftTrace does): html off, so a reply can't add
+  // markup; breaks keep single newlines. Until then, plain text.
+  let md = null;
+  let mdLoading = null;
+  function loadMd() {
+    if (mdLoading) return;
+    mdLoading = import('markdown-it').then(mod => {
+      md = traceMarkdown(mod.default);
+    }).catch(() => { mdLoading = null; });
+  }
+  $: if (messages.some(m => m.role === 'assistant')) loadMd();
 
   function _buildImageMessage(provider, text, image) {
     if (provider === 'claude') {
@@ -1863,7 +2097,15 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
     return { role: 'user', content: text };
   }
 
-  // From the shared attach button: an array of image Files. Trace takes one.
+  function _onPaste(e) {
+    if (loading) return;
+    const file = pastedImage(e.clipboardData);
+    if (!file) return;
+    e.preventDefault();
+    _useImageFiles([file]);
+  }
+
+  // From the shared attach button or clipboard: an array of image Files. Trace takes one.
   function _useImageFiles(files) {
     const file = files?.[0];
     if (!file) return;
@@ -1894,6 +2136,7 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
       dangerous: true,
     })) return;
     messages = [];
+    toolsNotice.reset();
     localStorage.removeItem('wl:aiChatHistory');
     NtApi.del('/api/ai/history').catch(() => {});
     // Clear ANY pending review card so a cleared chat doesn't strand a
@@ -1908,6 +2151,9 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
     _foodProposalCommitted = false;
     _foodProposalCommittedKind = '';
     _foodProposalCommittedMealIdx = null;
+    _answeredCard = null;
+    _cardOffer = null;
+    _coachDraftCard = null;
   }
 
   function quickAsk(q) { input = q; send(); }
@@ -1915,6 +2161,9 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
   /** User reviewed the AI's photo-log estimate and tapped Discard. Clears
    *  the card from the chat without writing to the diary. */
   function _discardProposal() {
+    if (_pendingProposal && !_proposalCommitted) {
+      _answeredCard = { key: cardKey('quick', _pendingProposal), name: _pendingProposal.name, action: 'discarded' };
+    }
     _pendingProposal = null;
     _proposalCommitted = false;
     _proposalCommittedKcal = 0;
@@ -1949,8 +2198,12 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
         carbohydrates: optMacro(p.nutrition?.carbohydrates),
         fat:           optMacro(p.nutrition?.fat),
       });
-      _proposalCommittedKcal = kcal;
-      _proposalCommitted = true;
+      _answeredCard = { key: cardKey('quick', p), name: p.name, action: 'added' };
+      // A card that arrived while this saved is not the one that was logged.
+      if (_pendingProposal === p) {
+        _proposalCommittedKcal = kcal;
+        _proposalCommitted = true;
+      }
     } catch (e) {
       showError($_('common.errors.save_failed') + ': ' + (e?.message || String(e)));
     }
@@ -1964,6 +2217,9 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
   //                              meal the user picked on the card
 
   function _discardFoodProposal() {
+    if (_pendingFoodProposal && !_foodProposalCommitted) {
+      _answeredCard = { key: cardKey('food', _pendingFoodProposal), name: _pendingFoodProposal.name, action: 'discarded' };
+    }
     _pendingFoodProposal = null;
     _foodProposalCommitted = false;
     _foodProposalCommittedKind = '';
@@ -1972,10 +2228,14 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
   /** Save the proposed food to /api/foods only. No diary write. */
   async function _commitFoodCatalogOnly() {
     if (!_pendingFoodProposal) return;
+    const p = _pendingFoodProposal;
     try {
-      await _saveProposedFood();
-      _foodProposalCommittedKind = 'catalog';
-      _foodProposalCommitted = true;
+      await _saveProposedFood(p);
+      _answeredCard = { key: cardKey('food', p), name: p.name, action: 'saved' };
+      if (_pendingFoodProposal === p) {
+        _foodProposalCommittedKind = 'catalog';
+        _foodProposalCommitted = true;
+      }
     } catch (e) {
       showError($_('common.errors.save_failed') + ': ' + (e?.message || String(e)));
     }
@@ -1988,9 +2248,10 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
     // No meal chosen means Don't Log; the button is disabled then, and this
     // guard keeps a stray call from logging to a meal nobody picked.
     if (!_pendingFoodProposal || _foodProposalCommittedMealIdx == null) return;
+    const p = _pendingFoodProposal;
+    const mealIdx = _foodProposalCommittedMealIdx;
     try {
-      const food = await _saveProposedFood();
-      const p    = _pendingFoodProposal;
+      const food = await _saveProposedFood(p);
       const { addDiaryItem } = await import('../../stores/diary.js');
       // Log one full portion (the nutrition values are per-portion as
       // saved on the food row, so portion=1 here means "one serving").
@@ -1998,9 +2259,12 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
         ...food,
         portion: p.portion,
         unit:    p.unit,
-      }, _foodProposalCommittedMealIdx, localDateStr());
-      _foodProposalCommittedKind = 'logged';
-      _foodProposalCommitted = true;
+      }, mealIdx, localDateStr());
+      _answeredCard = { key: cardKey('food', p), name: p.name, action: 'added' };
+      if (_pendingFoodProposal === p) {
+        _foodProposalCommittedKind = 'logged';
+        _foodProposalCommitted = true;
+      }
     } catch (e) {
       showError($_('common.errors.save_failed') + ': ' + (e?.message || String(e)));
     }
@@ -2010,8 +2274,7 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
    *  server's response so the caller can chain a diary write off it.
    *  notes goes into the food's notes column; gets surfaced in the
    *  diary when "Show item notes" is enabled. */
-  async function _saveProposedFood() {
-    const p = _pendingFoodProposal;
+  async function _saveProposedFood(p) {
     return NtApi.createFood({
       name:      p.name,
       brand:     p.brand || null,
@@ -2127,7 +2390,7 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
 
       <!-- Messages -->
       <div class="ai-messages" bind:this={messagesEl}>
-        {#if !apiKey && !aiEnvLocked}
+        {#if !apiKey && !aiEnvLocked && !($aiProvider === 'oai-compat' && $aiBaseUrl?.trim())}
           <!-- Setup needed. Skipped when env-locked: the server proxy handles
                auth so no per-user API key is required. This was the rc.33
                #36 follow-up I missed — the chat send path correctly routed
@@ -2178,6 +2441,22 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
                is safe here because chat is strictly append-only — no reorders
                or interior insertions to worry about. -->
           {#each messages as msg, i (i + ':' + msg.role + ':' + msg.time)}
+            {#if msg.role === 'note'}
+              <div class="ai-note" role="status">
+                <span class="material-symbols-rounded">info</span>
+                <span>{msg.content}</span>
+              </div>
+              {#if msg.steps?.length}
+                <ul class="turn-steps note-steps">
+                  {#each msg.steps as st}
+                    <li class="turn-step" class:failed={!st.ok} title={st.error || ''}>
+                      <span class="material-symbols-rounded" aria-hidden="true">{st.ok ? 'check_circle' : 'error'}</span>
+                      <span>{$_(`trace_steps.${st.name}`, { default: toolWords(st.name) })}{#if st.ok && st.count != null && st.count > 0}{' · '}{$_('trace_turn.count', { values: { count: st.count } })}{/if}{#if st.failed}{' · '}{$_('trace_turn.some_failed', { values: { count: st.failed } })}{/if}{#if !st.ok}{' · '}{$_('trace_turn.failed')}{/if}</span>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            {:else}
             <div class="ai-msg" class:user={msg.role === 'user'}>
               {#if msg.role === 'assistant'}
                 <div class="ai-msg-avatar">
@@ -2188,12 +2467,38 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
                 {#if msg.image}
                   <img src={msg.image} alt="Attached" class="ai-msg-image" />
                 {/if}
-                <div class="ai-bubble">{msg.content}</div>
+                {#if md && !msg.printedOnly}
+                  <!-- Light markdown (from cooktrace#115); html off, so a reply can't add markup. -->
+                  <div class="ai-bubble md-bubble">{@html md.render(String(msg.content || ''))}</div>
+                {:else}
+                  <div class="ai-bubble">{msg.content}</div>
+                {/if}
+                {#if msg.steps?.length || (msg.printed && !msg.printedOnly)}
+                  <!-- The steps this reply took, each with how it went. -->
+                  <ul class="turn-steps">
+                    {#each msg.steps || [] as st}
+                      <li class="turn-step" class:failed={!st.ok} title={st.error || ''}>
+                        <span class="material-symbols-rounded" aria-hidden="true">{st.ok ? 'check_circle' : 'error'}</span>
+                        <span>{$_(`trace_steps.${st.name}`, { default: toolWords(st.name) })}{#if st.ok && st.count != null && st.count > 0}{' · '}{$_('trace_turn.count', { values: { count: st.count } })}{/if}{#if st.failed}{' · '}{$_('trace_turn.some_failed', { values: { count: st.failed } })}{/if}{#if !st.ok}{' · '}{$_('trace_turn.failed')}{/if}</span>
+                      </li>
+                    {/each}
+                    {#if msg.printed && !msg.printedOnly}
+                      <li class="turn-step printed"><span class="material-symbols-rounded" aria-hidden="true">info</span><span>{$_('trace_turn.printed_some')}</span></li>
+                    {/if}
+                  </ul>
+                {/if}
+                {#if _cardOffer && _cardOffer.msg === msg}
+                  <button class="ai-chip ai-card-again" on:click={_showCardAgain}>
+                    <span class="material-symbols-rounded" aria-hidden="true">replay</span>
+                    {$_('trace.show_card_again')}
+                  </button>
+                {/if}
                 {#if msg.time}
                   <div class="ai-time">{msg.time}</div>
                 {/if}
               </div>
             </div>
+            {/if}
           {/each}
 
           <!-- Photo-log review card. Renders below the most recent
@@ -2225,6 +2530,8 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
                   <NutritionFactsBox
                     nutrition={_pendingProposal.nutrition}
                     servingDescription={_pendingProposal.serving_grams ? `${_pendingProposal.serving_grams} g${_pendingProposal.serving_size ? ' (' + _pendingProposal.serving_size + ')' : ''}` : (_pendingProposal.serving_size || 'per serving')}
+                    portion={_pendingProposal.serving_grams}
+                    unit="g"
                     forceShowAll={true} />
                   <div class="proposal-meal-picker">
                     <label>
@@ -2255,6 +2562,22 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
             </div>
           {/if}
 
+          <!-- A coaching draft (targets or a day plan) for a coach to open
+               and review in the app; nothing is sent from here. -->
+          {#if _coachDraftCard}
+            <div class="ai-msg">
+              <div class="ai-msg-avatar"><TraceFace size={24} /></div>
+              <div class="ai-msg-body coach-draft" style="width:100%">
+                <div class="proposal-name">{$_(_coachDraftCard.kind === 'targets' ? 'coaching.trace.draft_targets' : 'coaching.trace.draft_plan', { values: { name: _coachDraftCard.clientName, date: _coachDraftCard.date ? formatDay(_coachDraftCard.date, $dateFormat) : '' } })}</div>
+                <p class="coach-draft-sub">{$_('coaching.trace.draft_sub')}</p>
+                <div class="proposal-actions">
+                  <button class="btn btn-secondary" on:click={() => _coachDraftCard = null}>{$_('coaching.trace.discard')}</button>
+                  <button class="btn btn-primary" on:click={openCoachDraft}>{$_(_coachDraftCard.kind === 'targets' ? 'coaching.trace.open_targets' : 'coaching.trace.open_plan')}</button>
+                </div>
+              </div>
+            </div>
+          {/if}
+
           <!-- propose_food review card. Two commit paths (Save to
                Catalog vs Save & Log to Diary); meal picker is only
                relevant for the log path. -->
@@ -2276,6 +2599,9 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
                   <NutritionFactsBox
                     nutrition={_pendingFoodProposal.nutrition}
                     servingDescription={`${_pendingFoodProposal.portion} ${_pendingFoodProposal.unit}`}
+                    portion={_pendingFoodProposal.portion}
+                    unit={_pendingFoodProposal.unit}
+                    food={_pendingFoodProposal}
                     forceShowAll={true} />
                   <div class="proposal-meal-picker">
                     <label>
@@ -2356,6 +2682,7 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
           bind:value={input}
           placeholder={$_('trace.ask_placeholder')}
           on:keydown={onKey}
+          on:paste={_onPaste}
           rows="1"
           disabled={loading}
         ></textarea>
@@ -2369,7 +2696,7 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
   <!-- ── Smart Log modal — global mount, opens after a hold-to-record gesture ── -->
   {#if showSmartLog && smartLogPreParsed}
     <SmartLogModal
-      date={localDateStr()}
+      date={smartLogDate || localDateStr()}
       defaultMealSlot={0}
       openMode="preParsed"
       preParsedMatches={smartLogPreParsed}
@@ -2786,6 +3113,15 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
     border-bottom-right-radius: 6px;
   }
 
+  /* Show Card Again under a reply (#309): the welcome chips' look. */
+  .ai-card-again {
+    align-self: flex-start;
+    display: inline-flex; align-items: center; gap: 4px;
+    margin-top: 3px;
+    min-height: 36px;
+  }
+  .ai-card-again .material-symbols-rounded { font-size: 16px; }
+
   .ai-time {
     font-size: 10px;
     color: var(--text-3);
@@ -2913,6 +3249,7 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
   }
   /* propose_food has three buttons — let them wrap on narrow viewports. */
   .proposal-actions-wide { flex-wrap: wrap; }
+  .coach-draft-sub { margin: 4px 0 8px; font-size: 13px; color: var(--text-2); }
   .proposal-actions .btn {
     display: inline-flex; align-items: center; gap: 4px;
   }
@@ -2936,6 +3273,18 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
     padding: 4px 8px;
     font-size: 13px;
   }
+  /* A note from the app in the conversation, such as a model that can't
+     use tools (#259). Styled like the proposal confirmation row. */
+  .ai-note {
+    display: flex; align-items: flex-start; gap: 6px;
+    margin-left: 40px;
+    padding: 10px 14px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    font-size: 13px; line-height: 1.4; color: var(--text-2);
+  }
+  .ai-note .material-symbols-rounded { font-size: 18px; color: var(--accent); flex-shrink: 0; }
   .proposal-committed {
     display: inline-flex; align-items: center; gap: 6px;
     padding: 10px 14px;
@@ -2944,4 +3293,20 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
     border-radius: var(--radius-md);
     font-size: 13px; color: var(--text-2);
   }
+  /* The steps a reply took (from cooktrace#115). */
+  .turn-steps { list-style: none; margin: 4px 0 2px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  .turn-step { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-3); }
+  .turn-step .material-symbols-rounded { font-size: 14px; color: var(--accent); }
+  .turn-step.failed .material-symbols-rounded { color: var(--danger, #d33); }
+  .turn-step.printed .material-symbols-rounded { color: var(--text-3); }
+  .note-steps { margin: 0 0 8px 12px; }
+  /* The rendered HTML carries its own blocks: the bubble's pre-wrap would show its newlines. */
+  .md-bubble { white-space: normal; }
+  .md-bubble :global(p) { margin: 0 0 6px; }
+  .md-bubble :global(p:last-child) { margin-bottom: 0; }
+  .md-bubble :global(ul), .md-bubble :global(ol) { margin: 2px 0 6px; padding-left: 18px; }
+  .md-bubble :global(li) { margin: 1px 0; }
+  .md-bubble :global(code) { font-size: 12px; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
+  .md-bubble :global(pre) { white-space: pre-wrap; background: var(--surface-2); padding: 6px 8px; border-radius: 6px; margin: 4px 0; }
+  .md-bubble :global(h1), .md-bubble :global(h2), .md-bubble :global(h3) { font-size: 14px; margin: 4px 0; }
 </style>

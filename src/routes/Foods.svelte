@@ -1,8 +1,9 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte';
-  import { push, location } from 'svelte-spa-router';
-  import { _ } from 'svelte-i18n';
+  import { push, replace, location } from 'svelte-spa-router';
+  import { _, locale } from 'svelte-i18n';
   import { closeOnBack } from '../lib/back-stack.js';
+  import { fuzzyMatchFood as _fuzzyMatch } from '../lib/food-search-match.js';
   import { fade, fly, slide } from 'svelte/transition';
 
   import Tabs        from '../components/ui/Tabs.svelte';
@@ -11,29 +12,40 @@
   import Dialog      from '../components/ui/Dialog.svelte';
   import Sheet       from '../components/ui/Sheet.svelte';
   import FoodDetailSheet from '../components/ui/FoodDetailSheet.svelte';
+  import DayPicker   from '../components/ui/DayPicker.svelte';
+  import { deleteCatalogItem, catalogKindForTab, markCatalogItemUsed, countsUseHere } from '../lib/catalog-kind.js';
   import UnitPicker  from '../components/ui/UnitPicker.svelte';
   import { portal } from '../lib/portal.js';
   import { decimalInput, parseDecimal } from '../lib/decimal-input.js';
-  import { scaleFactor as _unitScaleFactor, unitSystem as _unitSystem, amountAndUnit } from '../lib/units.js';
-  import { diaryPromptQuantity, warnUnitMismatch, showUnitMetadata, forceMobileLayout } from '../stores/settings.js';
+  import { scaleFactor as _unitScaleFactor, canScale as _canScale, unitSystem as _unitSystem, amountAndUnit } from '../lib/units.js';
+  import { diaryPromptQuantity, warnUnitMismatch, showUnitMetadata, forceMobileLayout, language } from '../stores/settings.js';
   import { showSuccess, showError, showToast } from '../stores/toast.js';
   import { staleIngredientNames } from '../lib/stale-ingredients.js';
   import { editorState, clearFoodEditorState } from '../stores/editorState.js';
+  import { noteSharingStatus } from '../stores/sharing.js';
   import { DB, localDateStr } from '../lib/db.js';
-  import { loadEntry } from '../stores/diary.js';
+  import { loadEntry, currentDate as diaryDate } from '../stores/diary.js';
+  import { dayValues } from '../lib/day-label.js';
   import { API, USDA, NtApi } from '../lib/api.js';
   import { Nutrition } from '../lib/nutrition.js';
   import { Mealie } from '../lib/mealieApi.js';
   import { CookTrace } from '../lib/cooktraceApi.js';
+  import { importedRecipeToSave } from '../lib/recipe-rollup.js';
   import { offlineState } from '../lib/offline-api.js';
   import { offNutritionStatus, needsFullLookup } from '../lib/off-nutrition.js';
+  import { usdaFdcId } from '../lib/usda-map.js';
   import { resolveAssetUrl, isNative } from '../lib/platform.js';
-  import { itemSourceRef } from '../lib/item-source.js';
+  import { catalogImgFor } from '../lib/item-source.js';
+  import { dayBefore, dayName } from '../lib/prev-day.js';
+  import { formatDay } from '../lib/coaching-view.js';
   import { offCountryTagToFlag, offCountryTagToName } from '../lib/off-country-flag.js';
-  import { foodsShowThumbnails, foodsShowCategories, foodsShowLabels, foodsShowNotes, foodsSort, mealsSort, recipesSort, foodCategories, foodsShowYesterdayMeals, foodsYesterdayCollapsed, foodsSavedCollapsed, mealNames, usdaEnabled, usdaApiKey, offEnabled, offSearchCountry, offSearchLanguage, foodsDefaultSource, diaryDefaultField, catName as _catName, catDisplay as _catDisplay, pageBanners, bannerStyle, energyUnit } from '../stores/settings.js';
+  import { dateFormat, foodsShowThumbnails, foodsShowCategories, foodsShowLabels, foodsShowNotes, foodsSort, mealsSort, recipesSort, foodCategories, foodsShowYesterdayMeals, foodsYesterdayCollapsed, foodsSavedCollapsed, mealNames, usdaEnabled, usdaApiKey, offEnabled, offSearchCountry, offSearchLanguage, foodsDefaultSource, diaryDefaultField, catName as _catName, catDisplay as _catDisplay, pageBanners, bannerStyle, energyUnit } from '../stores/settings.js';
   import { mealIcon } from '../lib/mealIcon.js';
+  import { cloneOf } from '../lib/clone-item.js';
   import { focusDefaultField } from '../lib/default-field.js';
+  import { rememberFoodsTab, lastFoodsTab } from '../lib/app-shortcut.js';
   import { pageScrollTop, restorePageScroll } from '../lib/scroll-anchor.js';
+  import { onSynced } from '../lib/sync-refresh.js';
 
   // Query string params
   function qs() {
@@ -47,8 +59,16 @@
   $: pickMode  = params.pick === '1';
   $: pickMeal  = params.meal;
   $: pickDate  = params.date;
+  // Opened by the Scan Barcode or Log Food shortcut (#278, lib/app-shortcut.js):
+  // the same add screen, naming where the food goes, with the meal and day
+  // open to change. The Diary's + (no via) is unchanged.
+  $: viaShortcut = pickMode && params.via === 'shortcut';
 
-  const TABS = [
+  $: TABS = $locale ? [
+    { label: $_('foods.tabs.foods'),   value: 'foodList' },
+    { label: $_('foods.tabs.meals'),   value: 'meals' },
+    { label: $_('foods.tabs.recipes'), value: 'recipes' },
+  ] : [
     { label: 'Foods',   value: 'foodList' },
     { label: 'Meals',   value: 'meals' },
     { label: 'Recipes', value: 'recipes' },
@@ -72,7 +92,9 @@
   // Reset scroll so the new tab starts from the top.
   // Click handler runs BEFORE bind propagation, so first reset happens before
   // reactive blocks/DOM updates fire. rAF pass catches any restore after layout.
-  function onTabChange() {
+  function onTabChange(e) {
+    // The tab used last, for the Log Food shortcut (#278).
+    rememberFoodsTab(TABS.findIndex(t => t.value === e?.detail?.value));
     const reset = () => {
       const sc = document.querySelector('.page-transition') || document.scrollingElement || document.documentElement;
       if (sc) sc.scrollTop = 0;
@@ -82,7 +104,8 @@
     requestAnimationFrame(reset);
   }
   $: _tabIcon = activeTab === 0 ? 'restaurant' : activeTab === 1 ? 'dinner_dining' : 'menu_book';
-  $: { if (pickMode) loadYesterdayMeals(); }
+  // #280: the day before the one being added to, again when that changes.
+  $: { if (pickMode) loadYesterdayMeals(pickDate); }
   // Saved-meals collapse only kicks in when the SAVED MEALS header is actually rendered
   // (Meals tab + pick mode + yesterday section visible + not searching). Otherwise the
   // header isn't shown and the user has no way to toggle it back, so the list must render.
@@ -347,6 +370,7 @@
   $: _tabHasShared = activeTab === 0 ? sharedCounts.foods > 0 : activeTab === 1 ? sharedCounts.meals > 0 : sharedCounts.recipes > 0;
   function refreshSharingStatus() {
     NtApi.getSharingStatus().then(s => {
+      noteSharingStatus(s);
       sharingEnabled = s.sharing_enabled === true;
       sharedCounts = { foods: s.foods || 0, meals: s.meals || 0, recipes: s.recipes || 0 };
     }).catch(() => {});
@@ -498,6 +522,9 @@
     if (!_addingToDiary) confirmQtyPrompt();
   }
   let promptFood = null;
+  // What promptFood is ('food' | 'meal' | 'recipe'), when known, so its own
+  // row's usage is counted (#282). null: addDiaryItem's own rule.
+  let promptKind = null;
   let promptServings = 1;
   let promptPortion = 100;
   // Phase 2 of the NutritionFactsBox rollout: tap a food on the Foods tab
@@ -511,6 +538,9 @@
   // populates this pane instead of opening the modal FoodDetailSheet.
   // The pane is sticky-positioned in the third column of .foods-body.
   let _paneFood = null;
+  // What the pane shows, set with _paneFood so Delete reaches the right
+  // table (#282).
+  let _paneKind = 'food';
   let _foodsViewportPane = false;
   $: _foodsPaneMode = _foodsViewportPane && !$forceMobileLayout;
   // Phase D — keyboard shortcut plumbing. bind:this from the search
@@ -630,11 +660,18 @@
   // (not just in dedicated OFF/USDA single-source mode) — filtering
   // happens at the item level so multi-source results still honour the
   // user's tier picks within each source.
+  // Recipes imported before, by source: an external result that has a copy
+  // here is that copy, so All lists it once (the source's own chip still
+  // shows every result).
+  $: _importedKeys = new Set(localRecipes
+    .filter(r => r.source_app && r.source_external_id)
+    .map(r => `${r.source_app}:${r.source_external_id}`));
+
   $: _allModeItems = searchSource !== 'all' ? [] : [
     ...(_isSourceActive('local')  ? (_ownList || []).filter(f => search.trim() ? _fuzzyMatch(f, search) : false).map(item => ({ source: 'local',  item })) : []),
     ...(_isSourceActive('shared') && _tabHasShared ? (_groupList || []).filter(f => search.trim() ? _fuzzyMatch(f, search) : false).map(item => ({ source: 'shared', item })) : []),
     ...(_isSourceActive('mealie') ? (mealieResults || []).map(item => ({ source: 'mealie', item })) : []),
-    ...(_isSourceActive('cooktrace') ? (cooktraceResults || []).map(item => ({ source: 'cooktrace', item })) : []),
+    ...(_isSourceActive('cooktrace') ? (cooktraceResults || []).filter(item => !_importedKeys.has(`cooktrace:recipe:${item.id}`)).map(item => ({ source: 'cooktrace', item })) : []),
     ...(_isSourceActive('ctpantry') ? (ctPantryResults || []).map(item => ({ source: 'ctpantry', item })) : []),
     ...(_isSourceActive('off')    ? (offResults    || []).filter(f => !offTiersFiltered  || offTiersActive.has(_bucketOff(f.completeness))).map(item => ({ source: 'off',    item })) : []),
     ...(_isSourceActive('usda')   ? (usdaResults   || []).filter(f => !usdaTiersFiltered || usdaTiersActive.has(f.dataType || 'unknown')).map(item => ({ source: 'usda',   item })) : []),
@@ -660,9 +697,13 @@
     apiLoadingMore = true;
     const nextPage = apiPage + 1;
     try {
+      const seq = _searchSeq;
       const r = searchSource === 'off'
         ? await API.searchByNameWithMeta(search, nextPage)
         : await USDA.searchByNameWithMeta(search, nextPage, usdaApiKey.get());
+      if (seq !== _searchSeq) return;
+      // A later page found without the Search Country says so too (#355).
+      if (r.countryDropped) _offCountryDropped = true;
       // De-dup on stable id (avoids double-inserts if the API returns
       // overlap between pages, which USDA occasionally does for common terms).
       const seen = new Set(apiResults.map(x => x.id ?? x.barcode ?? x.name));
@@ -697,8 +738,10 @@
   // the search term). #96.
   async function loadMoreAll() {
     if (_allLoadingMore || !search.trim() || searchSource !== 'all') return;
-    if (!_allOffHasMore && !_allUsdaHasMore && !_allMealieHasMore && !_allCooktraceHasMore) return;
+    // The pantry's pages count too: with only them left, nothing loaded more.
+    if (!_allOffHasMore && !_allUsdaHasMore && !_allMealieHasMore && !_allCooktraceHasMore && !_allCtPantryHasMore) return;
     _allLoadingMore = true;
+    const seq = _searchSeq;
     const jobs = [];
     const dedupAppend = (existing, incoming, keyOf) => {
       const seen = new Set(existing.map(keyOf));
@@ -707,7 +750,9 @@
     if (_allOffHasMore) {
       jobs.push(API.searchByNameWithMeta(search, _allOffPage + 1, ALL_MODE_PAGE_SIZE)
         .then(r => {
+          if (seq !== _searchSeq) return;
           offResults = dedupAppend(offResults, r.items || [], x => x.id ?? x.barcode ?? x.name);
+          if (r.countryDropped) _offCountryDropped = true;
           _allOffPage = r.page; _allOffHasMore = r.hasMore; _allOffTotal = r.totalHits;
         })
         .catch(() => {}));
@@ -716,6 +761,7 @@
       const key = usdaApiKey.get();
       jobs.push(USDA.searchByNameWithMeta(search, _allUsdaPage + 1, key, ALL_MODE_PAGE_SIZE)
         .then(r => {
+          if (seq !== _searchSeq) return;
           usdaResults = dedupAppend(usdaResults, r.items || [], x => x.id ?? x.barcode ?? x.name);
           _allUsdaPage = r.page; _allUsdaHasMore = r.hasMore; _allUsdaTotal = r.totalHits;
         })
@@ -724,6 +770,7 @@
     if (_allMealieHasMore) {
       jobs.push(Mealie.searchWithMeta(search, _allMealiePage + 1, ALL_MODE_PAGE_SIZE)
         .then(r => {
+          if (seq !== _searchSeq) return;
           mealieResults = dedupAppend(mealieResults, r.items || [], x => x.id ?? x.slug ?? x.name);
           _allMealiePage = r.page; _allMealieHasMore = r.hasMore; _allMealieTotal = r.totalHits;
         })
@@ -732,6 +779,7 @@
     if (_allCooktraceHasMore) {
       jobs.push(CookTrace.searchWithMeta(search, _allCooktracePage + 1, ALL_MODE_PAGE_SIZE)
         .then(r => {
+          if (seq !== _searchSeq) return;
           cooktraceResults = dedupAppend(cooktraceResults, r.items || [], x => x.id ?? x.name);
           _allCooktracePage = r.page; _allCooktraceHasMore = r.hasMore; _allCooktraceTotal = r.totalHits;
         })
@@ -740,6 +788,7 @@
     if (_allCtPantryHasMore) {
       jobs.push(CookTrace.searchPantryWithMeta(search, _allCtPantryPage + 1, ALL_MODE_PAGE_SIZE)
         .then(r => {
+          if (seq !== _searchSeq) return;
           ctPantryResults = dedupAppend(ctPantryResults, r.items || [], x => x.source_external_id ?? x.name);
           _allCtPantryPage = r.page; _allCtPantryHasMore = r.hasMore; _allCtPantryTotal = r.totalHits;
         })
@@ -752,35 +801,6 @@
   // Aggregate hasMore across ALL-mode external sources — sentinel + footer
   // only render while at least one source still has pages left.
   $: _allHasMoreAny = _allOffHasMore || _allUsdaHasMore || _allMealieHasMore || _allCooktraceHasMore || _allCtPantryHasMore;
-  function _editDist(a, b) {
-    if (Math.abs(a.length - b.length) > 2) return 99;
-    const m = a.length, n = b.length;
-    const dp = Array.from({ length: m + 1 }, (_, i) => [i, ...Array(n).fill(0)]);
-    for (let j = 0; j <= n; j++) dp[0][j] = j;
-    for (let i = 1; i <= m; i++)
-      for (let j = 1; j <= n; j++)
-        dp[i][j] = a[i-1] === b[j-1] ? dp[i-1][j-1] : 1 + Math.min(dp[i-1][j], dp[i][j-1], dp[i-1][j-1]);
-    return dp[m][n];
-  }
-
-  function _fuzzyMatch(food, q) {
-    const name  = (food.name  || '').toLowerCase();
-    const brand = (food.brand || '').toLowerCase();
-    const combined = name + (brand ? ' ' + brand : '');
-    const qLow = q.toLowerCase().trim();
-    if (!qLow) return true;
-    // 1. Exact substring (current behavior)
-    if (combined.includes(qLow)) return true;
-    // 2. All query words appear somewhere
-    const qWords = qLow.split(/\s+/);
-    if (qWords.length > 1 && qWords.every(w => combined.includes(w))) return true;
-    // 3. Fuzzy per-word: each query word matches a target word within edit distance 1
-    const tWords = combined.split(/\s+/);
-    return qWords.every(qw =>
-      qw.length >= 4 && tWords.some(tw => tw.length >= 3 && _editDist(qw, tw) <= 1)
-    );
-  }
-
   $: filteredBySearch = search
     ? displayList.filter(f => _fuzzyMatch(f, search))
     : displayList;
@@ -819,27 +839,54 @@
     return sorted;
   }
 
-  async function load() {
-    loadError = false;
+  // The newest read wins: a sync reloads the lists (quiet) while an earlier
+  // read may still be on its way. A quiet read that fails leaves the lists
+  // as they are rather than replacing them with the error.
+  let _loadSeq = 0, _loadedOnce = false;
+  async function load({ quiet = false } = {}) {
+    const seq = ++_loadSeq;
+    if (!quiet) loadError = false;
     try {
       const [foods, meals, recipes] = await Promise.all([
         NtApi.getFoods(),
         NtApi.getMeals(),
         NtApi.getRecipes(),
       ]);
+      if (seq !== _loadSeq) return;
       localFoods   = _applySort(foods,   foodsSort.get());
       localMeals   = _applySort(meals,   mealsSort.get());
       localRecipes = _applySort(recipes, recipesSort.get());
+      _loadedOnce = true;
     } catch(e) {
       console.error('[foods] load error:', e);
-      loadError = true;
+      if (seq === _loadSeq && (!quiet || !_loadedOnce)) loadError = true;
     } finally {
-      _initialLoading = false;
+      if (seq === _loadSeq) _initialLoading = false;
     }
   }
 
+  // #355: a source whose search got no answer, by source ('off', 'usda',
+  // 'mealie', 'cooktrace', 'ctpantry'), said on screen rather than shown as
+  // no results; and whether Open Food Facts answered without the Search
+  // Country because it refused the filter.
+  let _failedSources = {};
+  let _offCountryDropped = false;
+  const _FAILED_LABEL = { off: 'Open Food Facts', usda: 'USDA', mealie: 'Mealie', cooktrace: 'CookTrace', ctpantry: 'CookTrace' };
+  // Only sources this view searches for the user: in All with sources
+  // pinned, the others are fetched but not shown, so not named either.
+  $: _failedNames = [...new Set(Object.keys(_failedSources)
+    .filter(k => _failedSources[k] && (searchSource !== 'all' || (pinnedSources, _isSourceActive(k))))
+    .map(k => _FAILED_LABEL[k]))];
+  $: _offCountryNote = _offCountryDropped && (searchSource !== 'all' || (pinnedSources, _isSourceActive('off')));
+  // The search the screen shows: an older one that answers late (a retry
+  // without the country takes two requests) leaves it alone.
+  let _searchSeq = 0;
+
   async function onSearch() {
     clearTimeout(searchTimeout);
+    const seq = ++_searchSeq;
+    _failedSources = {};
+    _offCountryDropped = false;
     apiResults = [];
     offResults = [];
     usdaResults = [];
@@ -856,6 +903,7 @@
     if (!search.trim() || searchSource === 'local' || searchSource === 'shared') return;
     const src = searchSource;
     searchTimeout = setTimeout(async () => {
+      if (seq !== _searchSeq) return;
       if (activeTab !== 0 && src !== 'cooktrace' && src !== 'all') return;
       if (_sourcesOffline) {
         // Offline: your own foods still answer, the rest are left empty and
@@ -869,43 +917,56 @@
         try {
           loading = true;
           const r = await API.searchByNameWithMeta(search, 1);
+          if (seq !== _searchSeq) return;
           apiResults = r.items;
           apiTotalHits = r.totalHits;
           apiHasMore = r.hasMore;
           apiPage = r.page;
-        } catch { apiResults = []; apiTotalHits = 0; apiHasMore = false; }
-        finally { loading = false; }
+          _failedSources = { off: !!r.failed };
+          _offCountryDropped = !!r.countryDropped;
+        } catch { if (seq !== _searchSeq) return; apiResults = []; apiTotalHits = 0; apiHasMore = false; _failedSources = { off: true }; }
+        finally { if (seq === _searchSeq) loading = false; }
       } else if (src === 'usda') {
         try {
           loading = true;
           const key = usdaApiKey.get();
           const r = await USDA.searchByNameWithMeta(search, 1, key);
+          if (seq !== _searchSeq) return;
           apiResults = r.items;
           apiTotalHits = r.totalHits;
           apiHasMore = r.hasMore;
           apiPage = r.page;
-        } catch { apiResults = []; apiTotalHits = 0; apiHasMore = false; }
-        finally { loading = false; }
+          _failedSources = { usda: r.failed || false };
+        } catch { if (seq !== _searchSeq) return; apiResults = []; apiTotalHits = 0; apiHasMore = false; _failedSources = { usda: true }; }
+        finally { if (seq === _searchSeq) loading = false; }
       } else if (src === 'mealie') {
         try {
           mealieLoading = true;
-          mealieResults = await Mealie.search(search) || [];
-        } catch { mealieResults = []; }
-        finally { mealieLoading = false; }
+          const r = await Mealie.searchWithMeta(search, 1, 10);
+          if (seq !== _searchSeq) return;
+          mealieResults = r.items || [];
+          _failedSources = { mealie: !!r.failed };
+        } catch { if (seq !== _searchSeq) return; mealieResults = []; _failedSources = { mealie: true }; }
+        finally { if (seq === _searchSeq) mealieLoading = false; }
       } else if (src === 'cooktrace') {
         try {
           cooktraceLoading = true;
-          cooktraceResults = await CookTrace.search(search) || [];
-        } catch { cooktraceResults = []; }
-        finally { cooktraceLoading = false; }
+          const r = await CookTrace.searchWithMeta(search, 1, 25);
+          if (seq !== _searchSeq) return;
+          cooktraceResults = r.items || [];
+          _failedSources = { cooktrace: !!r.failed };
+        } catch { if (seq !== _searchSeq) return; cooktraceResults = []; _failedSources = { cooktrace: true }; }
+        finally { if (seq === _searchSeq) cooktraceLoading = false; }
       } else if (src === 'ctpantry') {
         try {
           ctPantryLoading = true;
           const r = await CookTrace.searchPantryWithMeta(search, 1, 50);
+          if (seq !== _searchSeq) return;
           ctPantryResults = r.items || [];
           _allCtPantryTotal = r.totalHits; _allCtPantryHasMore = r.hasMore; _allCtPantryPage = r.page;
-        } catch { ctPantryResults = []; }
-        finally { ctPantryLoading = false; }
+          _failedSources = { ctpantry: !!r.failed };
+        } catch { if (seq !== _searchSeq) return; ctPantryResults = []; _failedSources = { ctpantry: true }; }
+        finally { if (seq === _searchSeq) ctPantryLoading = false; }
       } else if (src === 'all') {
         // Parallel fan-out to every enabled external source. Each promise
         // catches its own error so one failing API doesn't nuke the others
@@ -930,46 +991,57 @@
         if ($offEnabled && activeTab === 0) {
           jobs.push(API.searchByNameWithMeta(search, 1, ALL_MODE_PAGE_SIZE)
             .then(r => {
+              if (seq !== _searchSeq) return;
               offResults = r.items || [];
               _allOffTotal = r.totalHits; _allOffHasMore = r.hasMore; _allOffPage = r.page;
+              _failedSources = { ..._failedSources, off: !!r.failed };
+              _offCountryDropped = !!r.countryDropped;
             })
-            .catch(() => { offResults = []; }));
+            .catch(() => { if (seq !== _searchSeq) return; offResults = []; _failedSources = { ..._failedSources, off: true }; }));
         }
         if ($usdaEnabled && activeTab === 0) {
           const key = usdaApiKey.get();
           jobs.push(USDA.searchByNameWithMeta(search, 1, key, ALL_MODE_PAGE_SIZE)
             .then(r => {
+              if (seq !== _searchSeq) return;
               usdaResults = r.items || [];
               _allUsdaTotal = r.totalHits; _allUsdaHasMore = r.hasMore; _allUsdaPage = r.page;
+              _failedSources = { ..._failedSources, usda: r.failed || false };
             })
-            .catch(() => { usdaResults = []; }));
+            .catch(() => { if (seq !== _searchSeq) return; usdaResults = []; _failedSources = { ..._failedSources, usda: true }; }));
         }
         if (_mealieEnabled && activeTab === 0) {
           jobs.push(Mealie.searchWithMeta(search, 1, ALL_MODE_PAGE_SIZE)
             .then(r => {
+              if (seq !== _searchSeq) return;
               mealieResults = r.items || [];
               _allMealieTotal = r.totalHits; _allMealieHasMore = r.hasMore; _allMealiePage = r.page;
+              _failedSources = { ..._failedSources, mealie: !!r.failed };
             })
-            .catch(() => { mealieResults = []; }));
+            .catch(() => { if (seq !== _searchSeq) return; mealieResults = []; _failedSources = { ..._failedSources, mealie: true }; }));
         }
         if (_cooktraceEnabled && activeTab === 2) {
           jobs.push(CookTrace.searchWithMeta(search, 1, ALL_MODE_PAGE_SIZE)
             .then(r => {
+              if (seq !== _searchSeq) return;
               cooktraceResults = r.items || [];
               _allCooktraceTotal = r.totalHits; _allCooktraceHasMore = r.hasMore; _allCooktracePage = r.page;
+              _failedSources = { ..._failedSources, cooktrace: !!r.failed };
             })
-            .catch(() => { cooktraceResults = []; }));
+            .catch(() => { if (seq !== _searchSeq) return; cooktraceResults = []; _failedSources = { ..._failedSources, cooktrace: true }; }));
         }
         if (_cooktraceEnabled && activeTab === 0) {
           jobs.push(CookTrace.searchPantryWithMeta(search, 1, ALL_MODE_PAGE_SIZE)
             .then(r => {
+              if (seq !== _searchSeq) return;
               ctPantryResults = r.items || [];
               _allCtPantryTotal = r.totalHits; _allCtPantryHasMore = r.hasMore; _allCtPantryPage = r.page;
+              _failedSources = { ..._failedSources, ctpantry: !!r.failed };
             })
-            .catch(() => { ctPantryResults = []; }));
+            .catch(() => { if (seq !== _searchSeq) return; ctPantryResults = []; _failedSources = { ..._failedSources, ctpantry: true }; }));
         }
         try { await Promise.all(jobs); }
-        finally { loading = false; mealieLoading = false; cooktraceLoading = false; ctPantryLoading = false; }
+        finally { if (seq === _searchSeq) { loading = false; mealieLoading = false; cooktraceLoading = false; ctPantryLoading = false; } }
       }
     }, 400);
   }
@@ -995,11 +1067,30 @@
     try {
       const full = await CookTrace.getRecipe(summary.id);
       if (!full) { showError('Could not load recipe from CookTrace'); return; }
-      const mapped = CookTrace.mapRecipe(full);
-      openMealEditor(mapped, true);
+      await _pickExternalRecipe(CookTrace.mapRecipe(full));
     } catch (e) {
       showError(_sourcesOffline ? $_('foods.offline.import') : 'Failed to import from CookTrace');
     }
+  }
+
+  // A recipe from another app (a source's mapRecipe), picked. Adding to the
+  // diary adds it, as a saved recipe is added: the copy imported before, or
+  // a new copy saved as the editor saves an untouched import
+  // (lib/recipe-rollup.js), then pickFood logs it (one serving, or the
+  // quantity prompt). Anywhere else, picking one is importing it: the
+  // editor opens, and its Save makes or updates the copy.
+  async function _pickExternalRecipe(mapped) {
+    if (!pickMode) return openMealEditor(mapped, true);
+    const copyIn = list => list.find(r => r.source_app === mapped.source_app
+      && r.source_external_id === mapped.source_external_id);
+    // Not in the list on screen: read it again before making a copy, since
+    // saving over one made meanwhile would undo changes made to it.
+    let mine = copyIn(localRecipes) || copyIn(await NtApi.getRecipes());
+    if (!mine) {
+      mine = await NtApi.createMeal(importedRecipeToSave(mapped));
+      localRecipes = [mine, ...localRecipes];
+    }
+    return pickFood(mine);
   }
 
   // Pull a single CookTrace pantry row into NT's foods catalog. The
@@ -1030,7 +1121,9 @@
     _saveScrollState();
     editorState.foodPrefill = item ? { ...item } : null;
     editorState.foodStore   = store || currentStore;
-    if (pickMode) editorState.foodDiaryCtx = { date: pickDate, meal: pickMeal };
+    // Set or cleared on every open: one left from an add-to-diary edit backed
+    // out of would make a later Foods edit log to that day (#348).
+    editorState.foodDiaryCtx = pickMode ? { date: pickDate, meal: pickMeal } : null;
     push('/foods/edit');
   }
 
@@ -1059,10 +1152,24 @@
     // is on still works the same way — the picked meal rides into the
     // existing pickMeal slot so confirmQtyPrompt uses it.
     const chosenMeal = Number(e.detail.meal) || 0;
+    const kind = e.detail.kind || 'food';
+    // #267: the day picked on the sheet (it starts on the Diary's day). The
+    // add sheet, a saved meal and the no-prompt add all log to that day; the
+    // quantity sheet and a saved meal used to take today, and the no-prompt
+    // add the Diary's day.
+    const day = e.detail.date || $diaryDate || localDateStr();
     pickMeal = String(chosenMeal);
-    pickDate = localDateStr();
+    pickDate = day;
+    // A saved meal logs its ingredients at their saved portions, with no
+    // quantity prompt, as it does when added from the Diary (pick mode).
+    // A recipe logs as one row, as it does there too (#282).
+    if (kind === 'meal' && food.items && food.items.length > 0) {
+      await _expandMealToDiary(food, { stay: true, shared: food._shared_by != null });
+      return;
+    }
     if ($diaryPromptQuantity) {
       promptFood = food;
+      promptKind = kind;
       promptServings = 1;
       promptPortion = food.portion || 100;
       promptUnit = food.unit || 'g';
@@ -1074,9 +1181,11 @@
     // visible confirmation.
     const { addDiaryItem } = await import('../stores/diary.js');
     let savedFood = food;
+    let savedKind = kind;
     if (!food.id || typeof food.id !== 'number') {
       const { id: _drop, ...rest } = food;
       savedFood = await NtApi.createFood({ ...rest, created_at: food.dateTime || new Date().toISOString() });
+      savedKind = 'food';
     }
     const item = {
       ...savedFood,
@@ -1085,10 +1194,46 @@
       quantity: 1,
       nutrition: savedFood.nutrition,
     };
-    await addDiaryItem(item, chosenMeal);
+    await addDiaryItem(item, chosenMeal, day, { kind: savedKind });
     editorState.lastMealAdded = chosenMeal;
+    showSuccess(_addedToMsg('foods.detail.added_to_day'));
+  }
+
+  // "Added to yesterday's Dinner" / "Adding to Dinner on Thu, Oct 29": the
+  // meal and day the food's own sheet chose (pickMeal, pickDate).
+  function _addedToMsg(key) {
     const names = mealNames.get() || ['Breakfast', 'Lunch', 'Dinner', 'Snacks'];
-    showSuccess($_('foods.detail.added_to', { values: { meal: names[chosenMeal] || 'meal' } }));
+    const meal = names[Number(pickMeal) || 0] || 'meal';
+    return $_(key, { values: { meal, ...dayValues(pickDate || localDateStr(), { lang: $language }) } });
+  }
+
+  // Shortcut mode (#278): change where the food goes. The meal sheet with the
+  // day picker, as Add to Diary on a food's sheet has; the address follows,
+  // so the editor and a reload keep the choice, and so does the Diary's day,
+  // which is where adding comes back to.
+  // Named from its parts, so it follows a change (a call alone wouldn't).
+  $: _destText = viaShortcut ? $_('foods.detail.adding_to_day', { values: {
+    meal: ($mealNames || ['Breakfast', 'Lunch', 'Dinner', 'Snacks'])[Number(pickMeal) || 0] || 'meal',
+    ...dayValues(pickDate || localDateStr(), { lang: $language }),
+  } }) : '';
+  let _scanOnOpen = false;
+  let _destOpen = false;
+  let _destDay = '';
+  $: _destActions = ($mealNames || ['Breakfast', 'Lunch', 'Dinner', 'Snacks']).map((label, value) => ({
+    label, value, icon: value === (Number(pickMeal) || 0) ? 'check' : mealIcon(label),
+  }));
+  function openDestination() {
+    _destDay = pickDate || localDateStr();
+    _destOpen = true;
+  }
+  function onDestinationPicked(e) {
+    pickMeal = String(Number(e.detail?.value) || 0);
+    pickDate = _destDay || pickDate || localDateStr();
+    _syncShortcutUrl();
+    if ($diaryDate !== pickDate) loadEntry(pickDate);
+  }
+  function _syncShortcutUrl() {
+    replace('/foods?' + new URLSearchParams({ pick: '1', meal: String(Number(pickMeal) || 0), date: pickDate || localDateStr(), via: 'shortcut' }).toString());
   }
 
   function openMealEditor(item, isRecipe) {
@@ -1126,6 +1271,17 @@
         if (hydrated) food = { ...food, ...hydrated };
       } catch { /* fall through with the un-hydrated hit */ }
     }
+    // #289: SR Legacy and Foundation search hits have no household portions;
+    // fetch them from the food's detail record so "1 large" / "1 cup" show
+    // up as alt_units. Survey hits bring theirs, and Branded details have
+    // none. Saved foods (numeric id) already have whatever units they were
+    // given, and Refresh from USDA adds the rest.
+    if (food && food._source === 'usda' && typeof food.id !== 'number' && !food.alt_units
+        && (food.dataType === 'SR Legacy' || food.dataType === 'Foundation')
+        && usdaFdcId(food.barcode)) {
+      const altUnits = await USDA.fetchAltUnits(usdaFdcId(food.barcode), usdaApiKey.get());
+      if (altUnits) food = { ...food, alt_units: altUnits };
+    }
     // #241: in pick mode a tap adds straight to the meal, and an OFF product
     // with no "as sold" values would go in as 0 kcal. The editor says why,
     // offers the "as prepared" values if OFF has them, and adds the food to
@@ -1146,17 +1302,18 @@
       // on mobile, drop straight into the MealEditor since there's
       // no pane to preview into.
       if (activeTab === 1) {
-        if (_foodsPaneMode) { _paneFood = food; return; }
+        if (_foodsPaneMode) { _paneKind = 'meal'; _paneFood = food; return; }
         return openMealEditor(food, false);
       }
       if (activeTab === 2) {
-        if (_foodsPaneMode) { _paneFood = food; return; }
+        if (_foodsPaneMode) { _paneKind = 'recipe'; _paneFood = food; return; }
         return openMealEditor(food, true);
       }
       detailSheetFood = food;
       if (_foodsPaneMode) {
         // Desktop wide: populate the right-pane preview instead of
         // opening the modal sheet.
+        _paneKind = 'food';
         _paneFood = food;
       } else {
         detailSheetOpen = true;
@@ -1179,15 +1336,17 @@
       return;
     }
     // Foods & Recipes: prompt for quantity if setting enabled
+    const pickedKind = catalogKindForTab(currentStore);
     if ($diaryPromptQuantity) {
       promptFood = food;
+      promptKind = pickedKind;
       promptServings = 1;
       promptPortion = food.portion || 100;
       promptUnit = food.unit || 'g';
       showQtyPrompt = true;
       return;
     }
-    await _addFoodToDiary(food, 1);
+    await _addFoodToDiary(food, 1, pickedKind);
   }
 
   // Ingredients of a saved meal whose source food is no longer in the
@@ -1203,7 +1362,10 @@
     return staleIngredientNames(meal?.items, [localFoods, localMeals, localRecipes]);
   }
 
-  async function _expandMealToDiary(meal) {
+  // stay: added from the Foods page's own pane (#282), which stays put and
+  // names the meal it went to. shared: someone else's shared meal, whose
+  // ingredients are not in this user's foods.
+  async function _expandMealToDiary(meal, { stay = false, shared = false } = {}) {
     if (_addingToDiary) return;
     _addingToDiary = true;
     try {
@@ -1213,8 +1375,8 @@
       // so without this the saved meal's own counter would never move and
       // "Most Used" on the Meals tab would stay at zero. Fire-and-forget;
       // counter inaccuracy isn't worth blocking the user's add.
-      if (typeof meal.id === 'number') {
-        NtApi.markMealUsed(meal.id, pickDate || undefined).catch(() => {});
+      if (countsUseHere(meal, { native: isNative, shared })) {
+        markCatalogItemUsed(NtApi, 'meal', meal, pickDate || undefined).catch(() => {});
       }
       // One failed ingredient used to abort the loop and leave the rest of
       // the meal unlogged, with no toast and no navigation, so the user saw
@@ -1226,7 +1388,8 @@
           await addDiaryItem(
             { ...item, quantity: item.quantity || 1 },
             Number(pickMeal) || 0,
-            pickDate || undefined
+            pickDate || undefined,
+            { shared }
           );
         } catch (e) {
           console.error('[foods] ingredient failed to log:', item?.name, e);
@@ -1240,7 +1403,9 @@
       }
       // One toast, not two. The stale notice already says the meal was
       // added, and it gets a longer dwell because it asks for an action.
-      const stale = _staleIngredientNames(meal);
+      // A shared meal's ingredients are its owner's foods, never this
+      // user's, so they'd all read as missing.
+      const stale = shared ? [] : _staleIngredientNames(meal);
       if (failed.length) {
         showError($_('foods.toast.meal_partly_added', {
           values: { names: failed.filter(Boolean).join(', ') },
@@ -1249,22 +1414,55 @@
         showToast($_('foods.toast.meal_stale_ingredients', {
           values: { names: stale.join(', ') },
         }), 6000, 'info');
+      } else if (stay || viaShortcut) {
+        showSuccess(_addedToMsg('foods.detail.added_to_day'));
       } else {
         showSuccess($_('foods.toast.added_to_diary'));
       }
       editorState.lastMealAdded = Number(pickMeal) || 0;
-      history.back();
+      if (!stay) history.back();
     } finally {
       _addingToDiary = false;
     }
   }
 
-  async function _addFoodToDiaryNoNav(food, qty) {
+  // Set while the add sheet holds a coach's day plan item (see onMount).
+  let _planSource = null;
+  $: if (!showQtyPrompt) _planSource = null;
+
+  // template: the food as found, before it was scaled to the amount being
+  // logged. A food not in the library yet is saved from it, so the library
+  // keeps the food's own serving rather than this meal's amount (#347).
+  async function _addFoodToDiaryNoNav(food, qty, kind = null, template = null) {
     const { addDiaryItem } = await import('../stores/diary.js');
     let savedFood = food;
     if (!food.id || typeof food.id !== 'number') {
-      const { id: _drop, ...rest } = food;
-      savedFood = await NtApi.createFood({ ...rest, created_at: food.dateTime || new Date().toISOString() });
+      const { id: _drop, ...rest } = template || food;
+      const created = await NtApi.createFood({ ...rest, created_at: food.dateTime || new Date().toISOString() });
+      savedFood = created;
+      if (template) {
+        // Log the amount asked for, from the row the server kept: the new
+        // food, or the one already in the library for this food.
+        // A saved row in a unit the typed one can't convert to (edited to
+        // "1 serving") keeps the values the prompt showed instead.
+        const basePortion = parseFloat(created.portion) || 100;
+        const baseUnit = created.unit || 'g';
+        const unit = food.unit || baseUnit;
+        const factor = _canScale(baseUnit, unit, created)
+          ? _unitScaleFactor(basePortion, baseUnit, food.portion, unit, created)
+          : null;
+        savedFood = {
+          ...created,
+          portion: food.portion,
+          unit,
+          nutrition: factor == null
+            ? food.nutrition
+            : created.nutrition
+              ? Object.fromEntries(Object.entries(created.nutrition).map(([k, v]) => [k, (parseFloat(v) || 0) * factor]))
+              : created.nutrition,
+        };
+      }
+      kind = 'food';
     }
     const item = {
       ...savedFood,
@@ -1273,16 +1471,25 @@
       quantity: qty,
       nutrition: savedFood.nutrition
     };
-    await addDiaryItem(item, Number(pickMeal) || 0, pickDate || undefined);
+    if (_planSource) item.source = _planSource;
+    await addDiaryItem(item, Number(pickMeal) || 0, pickDate || undefined, { kind });
   }
 
-  async function _addFoodToDiary(food, qty) {
+  async function _addFoodToDiary(food, qty, kind = null, template = null) {
     if (_addingToDiary) return;
     _addingToDiary = true;
     try {
-      await _addFoodToDiaryNoNav(food, qty);
-      import('../stores/toast.js').then(m => m.showSuccess($_('foods.toast.added_to_diary')));
+      await _addFoodToDiaryNoNav(food, qty, kind, template);
       editorState.lastMealAdded = Number(pickMeal) || 0;
+      if (!pickMode) {
+        // From the food's own sheet (#267): stay on Foods, like its no-prompt
+        // add, and say which day and meal it went to.
+        showQtyPrompt = false;
+        showSuccess(_addedToMsg('foods.detail.added_to_day'));
+        return;
+      }
+      const done = viaShortcut ? _addedToMsg('foods.detail.added_to_day') : $_('foods.toast.added_to_diary');
+      import('../stores/toast.js').then(m => m.showSuccess(done));
       history.back();
     } finally {
       _addingToDiary = false;
@@ -1351,7 +1558,7 @@
         ? Object.fromEntries(Object.entries(item.food.nutrition).map(([k,v]) => [k, (parseFloat(v)||0) * portionFactor]))
         : item.food.nutrition;
       const food = { ...item.food, portion: newPortion, unit: item.unit, nutrition: scaledNutrition };
-      await _addFoodToDiaryNoNav(food, parseDecimal(item.servings) || 1);
+      await _addFoodToDiaryNoNav(food, parseDecimal(item.servings) || 1, null, item.food);
     }
     showSuccess(`Added ${multiPortionItems.length} item${multiPortionItems.length > 1 ? 's' : ''} to diary`);
     editorState.lastMealAdded = Number(pickMeal) || 0;
@@ -1381,12 +1588,16 @@
       unit: newUnit,
       nutrition: scaledNutrition
     };
-    await _addFoodToDiary(food, parseDecimal(promptServings) || 1);
+    await _addFoodToDiary(food, parseDecimal(promptServings) || 1, promptKind, promptFood);
   }
 
   async function deleteItem(item) {
-    if (currentStore === 'foodList') await NtApi.deleteFood(item.id);
-    else await NtApi.deleteMeal(item.id);
+    try {
+      await deleteCatalogItem(NtApi, catalogKindForTab(currentStore), item.id);
+    } catch (e) {
+      showError(e?.message || $_('common.errors.delete_failed'));
+      return;
+    }
     await load();
     showSuccess($_('foods.toast.deleted'));
   }
@@ -1439,8 +1650,7 @@
     let ok = 0, fail = 0;
     for (const id of ids) {
       try {
-        if (store === 'foodList') await NtApi.deleteFood(id);
-        else await NtApi.deleteMeal(id);
+        await deleteCatalogItem(NtApi, catalogKindForTab(store), id);
         ok++;
       } catch (e) {
         console.error('[foods] bulk delete failed for', id, e);
@@ -1456,8 +1666,7 @@
   }
 
   async function cloneItem(item) {
-    const { id: _drop, ...rest } = item;
-    const clone = { ...rest, name: 'Copy of ' + (item.name || ''), created_at: new Date().toISOString() };
+    const clone = cloneOf(item, 'Copy of ' + (item.name || ''));
     if (currentStore === 'foodList') await NtApi.createFood(clone);
     else await NtApi.createMeal(clone);
     await load();
@@ -1639,12 +1848,26 @@
     }
   }
 
-  async function loadYesterdayMeals() {
+  // The day the meals come from: the day before the one being added to
+  // (#280), not the day before today. Named "Yesterday's Meals" when that
+  // is yesterday, else after its day (lib/prev-day.js).
+  let yesterdayDay = null;
+  $: _yName = yesterdayDay ? dayName(yesterdayDay) : { kind: 'yesterday' };
+  $: _yDayLabel = _yName.kind === 'yesterday' ? $_('foods.prev_day.yesterday')
+    : _yName.kind === 'today' ? $_('foods.prev_day.today')
+    : _yName.kind === 'weekday' ? _yName.name
+    : formatDay(_yName.day, $dateFormat);
+  $: _ySectionLabel = _yName.kind === 'yesterday' ? $_('foods.prev_day.section_yesterday')
+    : $_('foods.prev_day.section_from', { values: { day: _yDayLabel } });
+  let _yLoad = 0;
+  async function loadYesterdayMeals(target = pickDate) {
+    const run = ++_yLoad;
     if (!pickMode || !$foodsShowYesterdayMeals) { yesterdayMeals = []; return; }
-    const yDate = new Date();
-    yDate.setDate(yDate.getDate() - 1);
-    const yStr = localDateStr(yDate);
+    const yStr = dayBefore(target);
     const entry = await NtApi.getDiaryDate(yStr);
+    // A later call (another day picked meanwhile) has the say.
+    if (run !== _yLoad) return;
+    yesterdayDay = yStr;
     if (!entry || !entry.items || !entry.items.length) { yesterdayMeals = []; return; }
     const names = $mealNames || ['Breakfast','Lunch','Dinner','Snacks'];
     const groups = {};
@@ -1668,48 +1891,32 @@
   // food.imgUrl if a match is found, else the item's own (possibly stale)
   // imgUrl as a fallback. No async, no preprocessing — the foods list is
   // already loaded by the time yesterday-meal cards are visible.
+  // This phone's install ids, so an item another phone logged before its
+  // food went up never takes a photo here by that phone's id.
+  let _myInstalls = null;
+  onMount(() => {
+    if (isNative) import('../lib/db-native.js').then(m => m.dbOwnInstallIds()).then(s => { _myInstalls = s; }).catch(() => {});
+  });
+  // A sync on the phone changes the rows under a list that is open (a food
+  // deleted, renamed or added on the web, a recipe too): read them again.
+  // Yesterday's meals come from the diary.
+  onMount(() => {
+    const offCatalog = onSynced(['foods', 'meals'], () => { load({ quiet: true }); });
+    const offDiary = onSynced(['diary'], () => { loadYesterdayMeals().catch(() => {}); });
+    return () => { offCatalog(); offDiary(); };
+  });
   function liveImgFor(item) {
-    // Search across foods + meals + recipes. Diary items can reference
-    // any of the three (recipes are added as single-line entries
-    // carrying the recipe's id, not expanded into ingredients).
-    const all = [...(localFoods || []), ...(localMeals || []), ...(localRecipes || [])];
-    // foodStableId — server_id when set (Android cache rows), else id
-    // (PWA rows use the server's id directly as `id`). itemStableId —
-    // food_server_id (set explicitly by addDiaryItem post-fix), or
-    // item.id for legacy items (PWA-written items already use the
-    // server's id; Android-pre-fix items have local ids that may have
-    // renumbered after a re-install — those fall through to name match).
-    // A row not yet on the server (server_id null) has no server id, so
-    // it never matches one by its own id. An item logged before its food
-    // reached the server (food_server_id null) only matches that phone
-    // row, by the same name too: ids renumber when the app is reinstalled.
-    const foodServerId = (f) => ('server_id' in f) ? f.server_id : f.id;
-    const ref = itemSourceRef(item, { native: isNative });
-    const m = ref?.serverId != null ? all.find(f => foodServerId(f) === ref.serverId)
-      : ref?.localId != null ? all.find(f => f.id === ref.localId && (!ref.unsent || (f.server_id == null && f.name === item.name)))
-      : null;
-    if (m?.imgUrl) return m.imgUrl;
-    const itemName = (item.name || '').trim();
-    const itemBrand = (item.brand || '').toLowerCase().trim();
-    if (itemName) {
-      const exact = all.filter(f =>
-        f.name === itemName && (f.brand || '').toLowerCase().trim() === itemBrand);
-      const m = exact.find(f => f.imgUrl) || exact[0] || null;
-      if (m?.imgUrl) return m.imgUrl;
-    }
-    if (itemName && !itemBrand) {
-      const nameOnly = all.filter(f => f.name === itemName);
-      const m = nameOnly.find(f => f.imgUrl) || nameOnly[0] || null;
-      if (m?.imgUrl) return m.imgUrl;
-    }
-    return item.imgUrl;
+    // The diary's own lookup (lib/item-source.js catalogImgFor): a recipe
+    // among meals and recipes, anything else among foods, by its source's
+    // server id first, then by name, trimmed and case-insensitively (#277).
+    return catalogImgFor(item, { foods: localFoods || [], meals: [...(localMeals || []), ...(localRecipes || [])] }, { native: isNative, mine: _myInstalls });
   }
 
   async function addYesterdayMeal(group) {
     const targetMeal = Number(pickMeal) || 0;
     const { addDiaryItem } = await import('../stores/diary.js');
     // Same lookup as the popup rendering — pull each item's live imgUrl
-    // from the user's foods catalog before writing to today's diary, so
+    // from the user's foods catalog before writing to the day's diary, so
     // the new diary row uses the food's current image (just like the
     // food picker does) instead of whatever stale value yesterday's
     // diary item is carrying.
@@ -1843,6 +2050,33 @@
       };
       document.addEventListener('keydown', _onKeyGlobal);
     }
+    // A coach's day plan item, tapped on the Diary: the usual add sheet,
+    // filled in with the plan's amount; what it adds is marked with the plan.
+    if (editorState.planLog) {
+      const plan = editorState.planLog;
+      editorState.planLog = null;
+      if (pickMode) {
+        promptFood = plan.food;
+        promptKind = null;
+        promptServings = plan.quantity || 1;
+        promptPortion = plan.food.portion || 100;
+        promptUnit = plan.food.unit || 'g';
+        showQtyPrompt = true;
+        _planSource = plan.source;
+      }
+    }
+    // A shortcut (#278): Scan Barcode opens the scanner on Foods, once (off
+    // the address, so coming back from the editor doesn't scan again); Log
+    // Food opens on the tab used last. Coming back keeps the tab it had.
+    if (viaShortcut && editorState.foodsActiveTab == null) {
+      if (params.scan === '1') {
+        activeTab = 0;
+        _scanOnOpen = true;
+      } else {
+        activeTab = lastFoodsTab();
+      }
+    }
+    if (viaShortcut && params.scan) _syncShortcutUrl();
     // Restore tab before load so the right list is fetched
     if (editorState.foodsActiveTab != null) {
       activeTab = editorState.foodsActiveTab;
@@ -1850,6 +2084,8 @@
     }
     // Load local data FIRST — don't block on server calls
     await load();
+    // After the load, so a scan finds a food already saved (#278).
+    if (_scanOnOpen) { _scanOnOpen = false; scannerOpen = true; }
     await loadYesterdayMeals();
     // Sharing status from server — non-blocking, updates UI when ready
     refreshSharingStatus();
@@ -2015,6 +2251,15 @@
     {/if}
   </header>
 
+  {#if viaShortcut}
+    <!-- #278: from a shortcut, where the food goes, and a way to change it. -->
+    <button type="button" class="shortcut-destination" on:click={openDestination} aria-label={$_('foods.shortcut.change_aria')}>
+      <span class="material-symbols-rounded" aria-hidden="true">event</span>
+      <span class="sd-text">{_destText}</span>
+      <span class="sd-change">{$_('foods.shortcut.change')}</span>
+    </button>
+  {/if}
+
   <!-- Tabs + Search (sticky below header) -->
   <div class="foods-sticky-bar">
   <div class="foods-tabs">
@@ -2097,7 +2342,7 @@
     <button class="meal-section-header" type="button"
       on:click={() => foodsYesterdayCollapsed.set(!$foodsYesterdayCollapsed)}
       aria-expanded={!$foodsYesterdayCollapsed}>
-      <span class="meal-section-label">Yesterday's Meals</span>
+      <span class="meal-section-label">{_ySectionLabel}</span>
       <span class="material-symbols-rounded meal-section-chevron"
         class:meal-section-chevron-collapsed={$foodsYesterdayCollapsed}>expand_more</span>
     </button>
@@ -2121,7 +2366,7 @@
             <span class="material-symbols-rounded">info</span>
           </button>
           <button class="btn-icon accent" on:click|stopPropagation={() => addYesterdayMeal(group)}
-            aria-label="Add {group.mealName} to today" title="Add to today">
+            aria-label={$_('foods.prev_day.add_aria', { values: { meal: group.mealName } })} title={$_('foods.prev_day.add_title')}>
             <span class="material-symbols-rounded">add_circle</span>
           </button>
         </div>
@@ -2165,8 +2410,15 @@
         <div class="empty-state">
           <span class="material-symbols-rounded empty-icon">search_off</span>
           <p>{$_('foods.all_mode.no_matches', { values: { q: search } })}</p>
+          {#if _failedNames.length}
+            <p class="empty-state-hint">{$_('foods.all_mode.not_searched', { values: { sources: _failedNames.join(', ') } })}</p>
+          {/if}
         </div>
       {:else}
+        <!-- #355: found, but not by the Search Country. -->
+        {#if _offCountryNote}
+          <p class="off-country-note text-2 text-sm">{$_('foods.off_country_dropped')}</p>
+        {/if}
         <ul class="food-list">
           <!-- #191 (@systems-monitor): index-suffixed key so a duplicate
                code / slug within a source can't crash the render. Same
@@ -2265,7 +2517,7 @@
              turn silent 0s into visible signals (e.g. "OFF · 0" tells the
              user OFF didn't return anything, not that ALL is broken).
              Sentinel fires loadMoreAll() when it scrolls into view. #96. -->
-        {#if _sourcesOffline || _allModeItems.length > 0 || _allOffTotal > 0 || _allUsdaTotal > 0 || _allMealieTotal > 0 || _allCooktraceTotal > 0 || _allCtPantryTotal > 0}
+        {#if _sourcesOffline || _failedNames.length || _allModeItems.length > 0 || _allOffTotal > 0 || _allUsdaTotal > 0 || _allMealieTotal > 0 || _allCooktraceTotal > 0 || _allCtPantryTotal > 0}
           {@const _localCount = (_ownList || []).filter(f => search.trim() ? _fuzzyMatch(f, search) : false).length}
           {@const _sharedCount = _tabHasShared ? (_groupList || []).filter(f => search.trim() ? _fuzzyMatch(f, search) : false).length : 0}
           <div class="all-source-counts">
@@ -2274,19 +2526,19 @@
               <span class="asc-chip"><span class="asc-dot asc-shared"></span>Shared · {_sharedCount}</span>
             {/if}
             {#if _mealieEnabled && activeTab === 0}
-              <span class="asc-chip"><span class="asc-dot asc-mealie"></span>Mealie · {#if _sourcesOffline}{$_('foods.offline.source')}{:else}{mealieResults.length}{#if _allMealieTotal > mealieResults.length} of {_allMealieTotal.toLocaleString()}{/if}{/if}</span>
+              <span class="asc-chip"><span class="asc-dot asc-mealie"></span>Mealie · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.mealie}{$_('foods.source_failed')}{:else}{mealieResults.length}{#if _allMealieTotal > mealieResults.length} of {_allMealieTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
             {#if _cooktraceEnabled && activeTab === 2}
-              <span class="asc-chip"><span class="asc-dot asc-cooktrace"></span>CookTrace · {#if _sourcesOffline}{$_('foods.offline.source')}{:else}{cooktraceResults.length}{#if _allCooktraceTotal > cooktraceResults.length} of {_allCooktraceTotal.toLocaleString()}{/if}{/if}</span>
+              <span class="asc-chip"><span class="asc-dot asc-cooktrace"></span>CookTrace · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.cooktrace}{$_('foods.source_failed')}{:else}{cooktraceResults.length}{#if _allCooktraceTotal > cooktraceResults.length} of {_allCooktraceTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
             {#if _cooktraceEnabled && activeTab === 0}
-              <span class="asc-chip"><span class="asc-dot asc-cooktrace"></span>CookTrace · {#if _sourcesOffline}{$_('foods.offline.source')}{:else}{ctPantryResults.length}{#if _allCtPantryTotal > ctPantryResults.length} of {_allCtPantryTotal.toLocaleString()}{/if}{/if}</span>
+              <span class="asc-chip"><span class="asc-dot asc-cooktrace"></span>CookTrace · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.ctpantry}{$_('foods.source_failed')}{:else}{ctPantryResults.length}{#if _allCtPantryTotal > ctPantryResults.length} of {_allCtPantryTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
             {#if $offEnabled}
-              <span class="asc-chip"><span class="asc-dot asc-off"></span>OFF · {#if _sourcesOffline}{$_('foods.offline.source')}{:else}{offResults.length}{#if _allOffTotal > offResults.length} of {_allOffTotal.toLocaleString()}{/if}{/if}</span>
+              <span class="asc-chip"><span class="asc-dot asc-off"></span>OFF · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.off}{$_('foods.source_failed')}{:else}{offResults.length}{#if _allOffTotal > offResults.length} of {_allOffTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
             {#if $usdaEnabled}
-              <span class="asc-chip"><span class="asc-dot asc-usda"></span>USDA · {#if _sourcesOffline}{$_('foods.offline.source')}{:else}{usdaResults.length}{#if _allUsdaTotal > usdaResults.length} of {_allUsdaTotal.toLocaleString()}{/if}{/if}</span>
+              <span class="asc-chip"><span class="asc-dot asc-usda"></span>USDA · {#if _sourcesOffline}{$_('foods.offline.source')}{:else if _failedSources.usda}{$_('foods.source_failed')}{:else}{usdaResults.length}{#if _allUsdaTotal > usdaResults.length} of {_allUsdaTotal.toLocaleString()}{/if}{/if}</span>
             {/if}
           </div>
         {/if}
@@ -2321,12 +2573,12 @@
           <span class="material-symbols-rounded empty-icon">
             {activeTab === 0 ? 'restaurant' : activeTab === 1 ? 'dinner_dining' : 'book'}
           </span>
-          <p>No {TABS[activeTab].label.toLowerCase()} yet</p>
+          <p>{activeTab === 0 ? $_('foods.empty.no_foods') : activeTab === 1 ? $_('foods.empty.no_meals') : $_('foods.empty.no_recipes')}</p>
           <button class="btn btn-primary" on:click={() => {
             if (activeTab === 0) openEditor(null);
             else openMealEditor(null, activeTab === 2);
           }}>
-            Add {TABS[activeTab].label.slice(0,-1)}
+            {activeTab === 0 ? $_('foods.empty.add_food') : activeTab === 1 ? $_('foods.empty.add_meal') : $_('foods.empty.add_recipe')}
           </button>
         </div>
       {:else if filteredList.length === 0 && search}
@@ -2423,11 +2675,23 @@
 
       {:else if apiResults.length === 0 && mealieResults.length === 0 && cooktraceResults.length === 0 && ctPantryResults.length === 0}
         <div class="empty-state">
-          <span class="material-symbols-rounded empty-icon">search_off</span>
-          <p>{$_('foods.no_results_in', { values: { source: _sourceLabel } })}</p>
+          {#if _failedSources[searchSource]}
+            <!-- #355: no answer is not "no results". -->
+            <span class="material-symbols-rounded empty-icon">cloud_off</span>
+            <p>{_failedSources[searchSource] === 'key' ? $_('foods.usda_key_refused') : $_('foods.search_failed', { values: { source: _sourceLabel } })}</p>
+          {:else}
+            <span class="material-symbols-rounded empty-icon">search_off</span>
+            <p>{$_('foods.no_results_in', { values: { source: _sourceLabel } })}</p>
+          {/if}
         </div>
 
       {:else}
+        {#if searchSource === 'off'}
+        <!-- #355: found, but not by the Search Country. -->
+        {#if _offCountryNote}
+          <p class="off-country-note text-2 text-sm">{$_('foods.off_country_dropped')}</p>
+        {/if}
+        {/if}
         <!-- Per-source tier filter hid every fetched result -->
         {#if apiResults.length > 0 && visibleApiResults.length === 0}
           <div class="empty-state">
@@ -2653,6 +2917,7 @@
       <FoodDetailSheet
         embedded={true}
         food={_paneFood}
+        kind={_paneKind}
         offStatus={_paneOffStatus}
         onDismiss={() => _paneFood = null}
         on:edit={onDetailEdit}
@@ -2721,6 +2986,14 @@
 <!-- Quantity prompt sheet -->
 <Sheet bind:open={showQtyPrompt} title={promptFood ? promptFood.name : 'Add to Diary'}>
   <div style="display:flex;flex-direction:column;gap:16px;padding-top:8px" on:keydown={_onQtyPromptKey}>
+    {#if (!pickMode || viaShortcut) && showQtyPrompt}
+      <!-- #267: where it goes, as chosen on the food's sheet (or, from a
+           shortcut, on this page: #278). -->
+      <div class="qty-destination">
+        <span class="material-symbols-rounded">event</span>
+        <span>{_addedToMsg('foods.detail.adding_to_day')}</span>
+      </div>
+    {/if}
     <!-- Issues #69 + #70: surface the OFF nutrition basis so users know
          whether values are per-100-g or per-100-ml at a glance. Gated on
          the showUnitMetadata opt-in (or the warn-about-conversions toggle
@@ -2814,7 +3087,7 @@
 
 <!-- Yesterday's meal info sheet — list of items in that meal group -->
 <Sheet open={yesterdayInfoGroup != null}
-  title={yesterdayInfoGroup ? `Yesterday: ${yesterdayInfoGroup.mealName}` : ''}
+  title={yesterdayInfoGroup ? $_('foods.prev_day.sheet_title', { values: { day: _yDayLabel, meal: yesterdayInfoGroup.mealName } }) : ''}
   on:close={() => yesterdayInfoGroup = null}>
   {#if yesterdayInfoGroup}
     {@const _yTotEnergy = Nutrition.displayEnergy(yesterdayInfoGroup.totalKcal, $energyUnit)}
@@ -2903,6 +3176,12 @@
 </Sheet>
 
 <BarcodeScanner bind:open={scannerOpen} on:scan={handleScan} on:close={() => scannerOpen = false} />
+
+{#if viaShortcut}
+  <ActionSheet bind:open={_destOpen} title={$_('foods.detail.add_to_which_meal')} actions={_destActions} on:select={onDestinationPicked}>
+    <svelte:fragment slot="header"><div class="dest-day"><DayPicker bind:value={_destDay} /></div></svelte:fragment>
+  </ActionSheet>
+{/if}
 
 <!-- Barcode-lookup loading overlay. Deferred reveal (see _armScanIndicator
      above) means fast lookups don't flash this UI; only lookups that run
@@ -3144,6 +3423,30 @@
   }
   .meal-section-chevron-collapsed { transform: rotate(-90deg); }
 
+  /* #267: the day and meal the add sheet logs to (outside pick mode) */
+  .qty-destination {
+    display: flex; gap: 8px; align-items: center;
+    font-size: 14px; color: var(--text-2);
+  }
+  .qty-destination .material-symbols-rounded { font-size: 18px; color: var(--accent); }
+
+  /* #278: where a shortcut's food goes, tap to change. */
+  .shortcut-destination {
+    display: flex; align-items: center; gap: 10px;
+    width: 100%; margin: 0 0 10px; padding: 10px 14px;
+    min-height: 44px;
+    background: var(--accent-dim);
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-md);
+    color: var(--text-1); font-size: 14px; font-weight: 600; text-align: left;
+    cursor: pointer;
+  }
+  .shortcut-destination .material-symbols-rounded { font-size: 20px; color: var(--accent); flex-shrink: 0; }
+  .shortcut-destination .sd-text { flex: 1; min-width: 0; }
+  .shortcut-destination .sd-change { color: var(--accent); font-weight: 700; flex-shrink: 0; }
+  .shortcut-destination:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .dest-day { padding: 0 0 4px; }
+
   /* Notes display in quick-add sheets */
   .qty-notes {
     display: flex; gap: 8px; align-items: flex-start;
@@ -3218,7 +3521,7 @@
     gap: 12px;
     /* flex + min-width: 0 so we take remaining space after the sibling
        meal-info-btn claims its own, and allow the food-name inside to
-       shrink and ellipsis-truncate. Previously used `width: 100%` which
+       shrink and wrap. Previously used `width: 100%` which
        forced full parent width and pushed the info button past the
        card boundary on narrow viewports (Firefox + iOS Safari). #106 */
     flex: 1;
@@ -3254,7 +3557,8 @@
     font-size: 20px;
   }
   .food-info  { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-  .food-name  { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The whole title, however long (#252): USDA's differ only at the end. */
+  .food-name  { font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
   .fav-mark   { font-size: 14px; vertical-align: -2px; color: var(--macro-protein, #ec4899); margin-right: 4px; }
   .food-brand { }
   .food-kcal  { color: var(--text-2); }
@@ -3983,4 +4287,7 @@
     }
     :global(html.wide-content) :global(.food-item) { min-width: 0; }
   }
+  /* #355: a one-line note above Open Food Facts results found without the
+     Search Country. */
+  .off-country-note { margin: 4px 4px 8px; }
 </style>

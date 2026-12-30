@@ -1,15 +1,18 @@
 import { Router } from 'express';
+import { mergeBodyStats, changedList } from '../lib/body-stats-merge.js';
+import { tagUntaggedBodyStats } from '../lib/body-stats-tag.js';
 import db from '../db.js';
 import { wrap } from '../logger.js';
 import { requireAuth, userMgmtActive } from '../middleware/auth.js';
 import { freshenItemImages, hydrateItems } from '../lib/diary-helpers.js';
 import { mergeEntries } from '../lib/diary-merge.js';
-import { dispatchWebhookEvent } from '../lib/webhooks.js';
+import { dispatchWebhookEvent, isHistoryUpload } from '../lib/webhooks.js';
 import { getGoalsCore } from '../lib/mcp/tools/goals.js';
 import { dailyTotalsCore } from '../lib/mcp/tools/daily-totals.js';
 import { checkNutritionGoalCrossing, checkWaterGoalCrossing } from '../lib/goal-webhook.js';
 import { Nutrition } from '../../src/lib/nutrition.js';
 import { clientClock, parseUtc, pushWins, editStamp, resolveNote, sqlTime } from '../lib/sync-clock.js';
+import { fromEmptyDay, dropMarksBeforeDelete, parseSlotArray as _parseSlotArray } from '../lib/diary-revive.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -48,6 +51,20 @@ router.get('/', wrap((req, res) => {
 // Get single date. Response includes tombstones so pulling clients can
 // drop the same items/water entries from their local mirror. Legacy clients
 // that don't read tombstones ignore the field.
+// POST /api/diary/body-stats-units { weight_unit?, lengths_unit? }: the app
+// says which units it shows this account's weight and measurements in, and
+// days saved without a unit tag get those (lib/body-stats-tag.js).
+router.post('/body-stats-units', wrap((req, res) => {
+  const { weight_unit, lengths_unit } = req.body || {};
+  if ((weight_unit == null && lengths_unit == null)
+    || (weight_unit != null && !['kg', 'lb'].includes(weight_unit))
+    || (lengths_unit != null && !['cm', 'in'].includes(lengths_unit))) {
+    return res.status(400).json({ error: 'weight_unit must be kg or lb, lengths_unit cm or in' });
+  }
+  const tagged = tagUntaggedBodyStats(db, uid(req), { weightUnit: weight_unit, lengthUnit: lengths_unit });
+  res.json({ tagged });
+}));
+
 router.get('/:date', wrap((req, res) => {
   const u = uid(req);
   const row = u == null
@@ -96,9 +113,9 @@ function _stripDataUrlImages(items) {
 //                  is preserved by default; entries only leave via explicit
 //                  tombstone (client-sent deleted_uuids or existing
 //                  diary_tombstones row).
-//   body_stats:    still last-writer-wins with the empty-guard (was in
-//                  place for issue #81; body_stats is a single object per
-//                  day so per-key merge is unnecessary).
+//   body_stats:    each measurement on its own, the newer edit of each
+//                  staying (lib/body-stats-merge.js); an empty object
+//                  changes nothing (issue #81).
 //   notes:         the newer edit wins (lib/sync-clock.js resolveNote).
 //                  A request without `notes` keeps the day's note; one
 //                  with the same note leaves its time alone. The Android
@@ -126,9 +143,21 @@ router.put('/:date', wrap((req, res) => {
   const deletedWaterUuids = Array.isArray(deletedRaw?.water) ? deletedRaw.water : [];
 
   // Load current server state (may not exist yet — new day).
-  const existingRow = u == null
+  const loadedRow = u == null
     ? db.prepare('SELECT * FROM diary WHERE date = ? AND user_id IS NULL').get(date)
     : db.prepare('SELECT * FROM diary WHERE date = ? AND user_id = ?').get(date, u);
+  const clock = clientClock(req.body.client_now, receivedAt);
+  // Deleted here: the save starts from an empty day (lib/diary-revive.js), its
+  // measurements and note gone at the delete's time, so an older edit of
+  // them pushed later loses. Not for the app's Upload (isHistoryUpload),
+  // which puts days back on purpose (after Clear all data, say).
+  const fromEmpty = !!loadedRow?.deleted_at && !isHistoryUpload(req);
+  const saidStats = changedList(req.body.body_stats_changed);
+  const revived = fromEmpty
+    ? fromEmptyDay(loadedRow, { items, water, body_stats, changed: saidStats, notes, notesAt: req.body.notes_updated_at }, clock, receivedAt)
+    : null;
+  const sinceItems = revived?.items, sinceWater = revived?.water;
+  const existingRow = revived ? revived.row : loadedRow;
   const serverItems = existingRow ? JSON.parse(existingRow.items || '[]') : [];
   const serverWater = existingRow ? JSON.parse(existingRow.water || '[]') : [];
 
@@ -140,27 +169,30 @@ router.put('/:date', wrap((req, res) => {
   // Merge. Any client entry with a uuid we've already tombstoned is
   // dropped; any server entry not mentioned by the client is preserved.
   const { merged: mergedItems, newTombstoneUuids: newItemTombstones } =
-    mergeEntries(serverItems, items || [], deletedItemUuids, priorItemTombstones);
+    mergeEntries(serverItems, sinceItems ? sinceItems.kept : (items || []), deletedItemUuids, priorItemTombstones);
   const { merged: mergedWater, newTombstoneUuids: newWaterTombstones } =
-    mergeEntries(serverWater, water || [], deletedWaterUuids, priorWaterTombstones);
+    mergeEntries(serverWater, sinceWater ? sinceWater.kept : (water || []), deletedWaterUuids, priorWaterTombstones);
+  if (sinceItems) newItemTombstones.push(...sinceItems.gone.filter(x => !newItemTombstones.includes(x)));
+  if (sinceWater) newWaterTombstones.push(...sinceWater.gone.filter(x => !newWaterTombstones.includes(x)));
 
-  // body_stats: same empty-guard as before (issue #81).
-  const incomingBsEmpty = !body_stats || (typeof body_stats === 'object' && Object.keys(body_stats).length === 0);
-  let existingBsHasKeys = false;
-  if (existingRow && existingRow.body_stats) {
-    try { existingBsHasKeys = Object.keys(JSON.parse(existingRow.body_stats) || {}).length > 0; } catch {}
-  }
-  const bsJson = (incomingBsEmpty && existingBsHasKeys)
-    ? existingRow.body_stats
-    : JSON.stringify(body_stats || {});
+  // body_stats: each measurement on its own (lib/body-stats-merge.js),
+  // made now; an empty one changes nothing (issue #81). A save that says
+  // which it changed (body_stats_changed) leaves the others alone.
+  // Brought back: a measurement or note sent as the deleted day had it
+  // stays deleted (lib/diary-revive.js fromEmptyDay).
+  const sentStats = revived ? revived.body_stats : body_stats;
+  const sentNote = revived ? revived.notes : notes;
+  const bs = mergeBodyStats(existingRow, sentStats, { at: receivedAt, changed: saidStats });
+  const bsJson = bs ? bs.json : (existingRow?.body_stats ?? '{}');
+  const dayTimes = bs ? JSON.stringify(bs.times) : (existingRow?.field_times ?? null);
 
   const itemsJson = JSON.stringify(mergedItems);
   const waterJson = JSON.stringify(mergedWater);
 
   const note = resolveNote(existingRow, {
     has: Object.prototype.hasOwnProperty.call(req.body || {}, 'notes'),
-    notes, at: req.body.notes_updated_at,
-  }, clientClock(req.body.client_now, receivedAt), receivedAt);
+    notes: sentNote, at: req.body.notes_updated_at,
+  }, clock, receivedAt);
   const notesVal = note.notes, notesAt = note.at;
 
   const insertTombstone = db.prepare(
@@ -175,25 +207,29 @@ router.put('/:date', wrap((req, res) => {
       // #37, "only the first food item added each day saves"). Manual upsert:
       const existing = db.prepare(`SELECT id FROM diary WHERE date = ? AND user_id IS NULL`).get(date);
       if (existing) {
-        db.prepare(`UPDATE diary SET items=?, body_stats=?, water=?, notes=?, notes_updated_at=?, updated_at=datetime('now'), deleted_at=NULL WHERE id=?`)
-          .run(itemsJson, bsJson, waterJson, notesVal, notesAt, existing.id);
+        db.prepare(`UPDATE diary SET items=?, body_stats=?, water=?, notes=?, notes_updated_at=?, field_times=?, updated_at=datetime('now'), deleted_at=NULL WHERE id=?`)
+          .run(itemsJson, bsJson, waterJson, notesVal, notesAt, dayTimes, existing.id);
       } else {
-        db.prepare(`INSERT INTO diary (date, items, body_stats, water, notes, notes_updated_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`)
-          .run(date, itemsJson, bsJson, waterJson, notesVal, notesAt);
+        db.prepare(`INSERT INTO diary (date, items, body_stats, water, notes, notes_updated_at, field_times, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))`)
+          .run(date, itemsJson, bsJson, waterJson, notesVal, notesAt, dayTimes);
       }
     } else {
       db.prepare(
-        `INSERT INTO diary (user_id, date, items, body_stats, water, notes, notes_updated_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        `INSERT INTO diary (user_id, date, items, body_stats, water, notes, notes_updated_at, field_times, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
          ON CONFLICT(date, user_id) DO UPDATE SET
            items=excluded.items, body_stats=excluded.body_stats,
            water=excluded.water, notes=excluded.notes, notes_updated_at=excluded.notes_updated_at,
+           field_times=excluded.field_times,
            updated_at=excluded.updated_at,
            deleted_at=NULL`
-      ).run(u, date, itemsJson, bsJson, waterJson, notesVal, notesAt);
+      ).run(u, date, itemsJson, bsJson, waterJson, notesVal, notesAt, dayTimes);
     }
     for (const uuid of newItemTombstones) insertTombstone.run(u, date, 'item', uuid);
     for (const uuid of newWaterTombstones) insertTombstone.run(u, date, 'water', uuid);
+    // Brought back: the deleted day's completion marks stay deleted, one
+    // made after the delete stays (lib/diary-revive.js).
+    if (fromEmpty) dropMarksBeforeDelete(db, loadedRow);
   })();
 
   const row = u == null
@@ -203,8 +239,9 @@ router.put('/:date', wrap((req, res) => {
   // Outgoing webhooks. Webhooks require a real account (webhooks.user_id
   // is NOT NULL), so this is naturally a no-op in single-user mode where
   // u is null. Every dispatch is wrapped so a webhook failure can never
-  // block or delay the save above, which has already committed.
-  if (u != null) {
+  // block or delay the save above, which has already committed. None for
+  // a day the app's Upload sends (isHistoryUpload): it is history, not a log.
+  if (u != null && !isHistoryUpload(req)) {
     try {
       const newItems = mergedItems.filter(it => it.uuid && !serverItems.some(s => s.uuid === it.uuid));
       if (newItems.length) dispatchWebhookEvent(u, 'meal.logged', { date, items: newItems });
@@ -385,14 +422,6 @@ function _markTime(req, existingAt, receivedAt) {
   return { at: editStamp(at, clock, receivedAt), older };
 }
 
-function _parseSlotArray(raw) {
-  if (!raw) return [];
-  try {
-    const v = JSON.parse(raw);
-    if (!Array.isArray(v)) return [];
-    return v.filter(n => Number.isInteger(n) && n >= 0 && n <= 31);
-  } catch { return []; }
-}
 
 // Fix any Capacitor cached paths that leaked into diary items
 function fixCachedPaths(items) {
@@ -448,6 +477,7 @@ function parse(row) {
   }
   return {
     ...row,
+    field_times:      undefined, // sync's bookkeeping stays on the server
     items:            freshenItemImages(hydrateItems(fixCachedPaths(items), row.user_id ?? null), row.user_id ?? null),
     body_stats:       JSON.parse(row.body_stats || '{}'),
     water:            JSON.parse(row.water      || '[]'),

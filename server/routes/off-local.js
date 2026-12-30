@@ -11,8 +11,8 @@
  */
 import { Router } from 'express';
 import { wrap } from '../logger.js';
-import { requireAuth, requireAdmin } from '../middleware/auth.js';
-import { getStatus, refreshNow, isLocalOffEnabled } from '../lib/off-local.js';
+import { requireAuth, requireAdmin, userMgmtActive } from '../middleware/auth.js';
+import { getStatus, refreshNow, getDbPath } from '../lib/off-local.js';
 import { getInterval, setInterval as setRefreshInterval } from '../lib/off-local-scheduler.js';
 
 const router = Router();
@@ -20,11 +20,15 @@ const router = Router();
 router.get('/status', requireAuth, wrap((req, res) => {
   const status = getStatus();
   status.refresh_interval = getInterval();
+  // Where the file lives and where it comes from are the admin's business.
+  // (Single-user, the one person is the admin, as requireAdmin has it.)
+  if (userMgmtActive() && req.user?.role !== 'admin') { delete status.db_path; delete status.download_url; }
   res.json(status);
 }));
 
 router.post('/refresh', requireAuth, requireAdmin, wrap((req, res) => {
-  if (!isLocalOffEnabled()) {
+  // Set up is enough: a mirror that failed to open is what a refresh mends.
+  if (!getDbPath()) {
     return res.status(409).json({ error: 'OFF_LOCAL_DB is not set; nothing to refresh.' });
   }
   // Fire-and-forget — UI polls /status for progress.

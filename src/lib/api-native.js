@@ -11,7 +11,7 @@
 import {
   dbGetFoods, dbGetFood, dbCreateFood, dbUpdateFood, dbDeleteFood, dbCopyFood, dbBumpFoodUsage,
   dbGetMeals, dbGetMeal, dbCreateMeal, dbUpdateMeal, dbDeleteMeal, dbCopyMeal, dbBumpMealUsage,
-  dbGetDiaryDate, dbSaveDiaryDate, dbGetAllDiary, dbSetDiaryCompletion, dbSetMealCompletion,
+  dbGetDiaryDate, dbSaveDiaryDate, dbGetAllDiary, dbSetDiaryCompletion, dbSetMealCompletion, dbTagUntaggedBodyStats,
   dbGetActivity, dbGetActivityRange, dbSumActivity, dbWearableActiveCalories,
   dbCreateActivity, dbUpdateActivity, dbDeleteActivity,
   LOCAL_USER_ID,
@@ -20,32 +20,46 @@ import { Filesystem, Directory } from '@capacitor/filesystem';
 
 // ── Field mapping helpers (mirror server-side NtApi in api.js) ─────────────
 
-import { resolveAssetUrl } from './platform.js';
+import { resolveAssetUrl, restoreCachedAssetUrl, getServerUrl } from './platform.js';
+import { keptImageAddress } from './image-address.js';
+import { cleanCategories, storedCategories, foodCategoryFields } from './categories.js';
 
 function _foodFromDb(row) {
   if (!row) return null;
   const { img_url, category, sync_status, ...rest } = row;
-  return { ...rest, imgUrl: resolveAssetUrl(img_url) || '', categories: category ? [category] : [] };
+  return { ...rest, imgUrl: resolveAssetUrl(img_url) || '', categories: storedCategories(row) };
 }
+
+// A picture as this phone keeps it, from the address a screen showed: back
+// to its own address (lib/image-address.js), a picture only this phone has
+// kept as it is. Use Locally reads pictures from the last server used.
+const _kept = url => keptImageAddress(url, {
+  restore: restoreCachedAssetUrl,
+  server: getServerUrl() || localStorage.getItem('nt:lastServerUrl') || '',
+  onPhone: true,
+});
 
 function _foodToDb(food) {
   const { imgUrl, img_url, categories, category, ...rest } = food;
   return {
     ...rest,
-    img_url: imgUrl || img_url || null,
-    category: (categories && categories[0]) || category || null,
+    img_url: _kept(imgUrl || img_url) || null,
+    ...foodCategoryFields({ categories, category }),
   };
 }
 
 function _mealFromDb(row) {
   if (!row) return null;
   const { img_url, sync_status, ...rest } = row;
-  return { ...rest, imgUrl: resolveAssetUrl(img_url) || '' };
+  return { ...rest, imgUrl: resolveAssetUrl(img_url) || '', categories: storedCategories(row) };
 }
 
 function _mealToDb(meal) {
   const { imgUrl, img_url, ...rest } = meal;
-  return { ...rest, img_url: imgUrl || img_url || null };
+  // The ingredients too: the meal editor copies each food in with its
+  // picture as the screen showed it.
+  if (Array.isArray(rest.items)) rest.items = rest.items.map(i => (i && i.imgUrl ? { ...i, imgUrl: _kept(i.imgUrl) } : i));
+  return { ...rest, img_url: _kept(imgUrl || img_url) || null, ...('categories' in meal ? { categories: cleanCategories(meal.categories) } : {}) };
 }
 
 // ── NtApi native implementation ────────────────────────────────────────────
@@ -172,6 +186,10 @@ export const NtApiNative = {
   },
 
   // #207: local-only completion mark for standalone-native mode.
+  // Days saved without a unit tag get the units the app shows them in.
+  async tagBodyStatUnits(weightUnit, lengthUnit) {
+    return { tagged: await dbTagUntaggedBodyStats(weightUnit, lengthUnit) };
+  },
   async setDiaryCompletion(date, completed) {
     const completedAt = await dbSetDiaryCompletion(date, !!completed);
     return { ok: true, date, completed_at: completedAt };
@@ -258,15 +276,31 @@ export const NtApiNative = {
   },
 
   // ── Pass-through stubs for server-only routes ────────────────────────
+  // Coaching needs a server; nothing is kept in local mode.
+  async forgetCoachingReads() { return 0; },
+
   async get(path) {
+    // Goal history is kept by an account on a server. Local mode has none:
+    // say so, rather than answering with no goals at all.
+    if (path.startsWith('/api/goals/effective')) {
+      const err = new Error('Historical goals are not available in local mode.');
+      err.code = 'goal_history_unavailable';
+      err.status = 409;
+      throw err;
+    }
     if (path.startsWith('/api/fasts')) return _fastsLocalGet(path);
     if (path === '/api/goals/adaptive-tdee') {
       const { computeAdaptiveTdeeLocal } = await import('./adaptive-tdee-local.js');
       return await computeAdaptiveTdeeLocal();
     }
-    if (path.startsWith('/api/wellness/calories-out')) return _caloriesOutLocal(path);
+    if (path.startsWith('/api/wellness/calories-out')) {
+      const { caloriesOutLocal } = await import('./calories-out-local.js');
+      return caloriesOutLocal(path);
+    }
     if (path.startsWith('/api/wellness/latest'))       return _latestWellnessLocal(path);
-    if (path.startsWith('/api/wellness/fitbit/data'))   return _wellnessDataLocal(path, ['fitbit', 'health_connect']);
+    // The server's sources for it, the measurements API's included (#349),
+    // narrowed by ?sources= as there (routes/fitbit.js _dataSources).
+    if (path.startsWith('/api/wellness/fitbit/data'))   return _wellnessDataLocal(path, _dataSources(path));
     if (path.startsWith('/api/wellness/garmin/data'))   return _wellnessDataLocal(path, ['garmin']);
     if (path.startsWith('/api/wellness/withings/data')) return _wellnessDataLocal(path, ['withings']);
     console.warn(`[NtApiNative] GET ${path} — not available in local mode`);
@@ -287,16 +321,11 @@ export const NtApiNative = {
     if (path.startsWith('/api/fasts')) return _fastsLocalDelete(path);
     // Handle clear all data locally
     if (path === '/api/data') {
-      const { getDb } = await import('./db-native.js');
-      const db = await getDb();
-      await db.run('DELETE FROM foods WHERE user_id = 1');
-      await db.run('DELETE FROM meals WHERE user_id = 1');
-      await db.run('DELETE FROM diary WHERE user_id = 1');
-      await db.run('DELETE FROM wellness_data WHERE user_id = 1');
-      await db.run('DELETE FROM workouts WHERE user_id = 1');
-      await db.run('DELETE FROM user_settings WHERE user_id = 1');
-      await db.run('DELETE FROM fasts WHERE user_id = 1');
-      await db.run('DELETE FROM sync_meta');
+      const { dbClearLocalData } = await import('./db-native.js');
+      await dbClearLocalData();
+      const { clearPhonePictures } = await import('./phone-pictures.js');
+      const { DB } = await import('./db.js');
+      await clearPhonePictures([DB.getSetting('localUserAvatar', '')]);
       return { ok: true };
     }
     console.warn(`[NtApiNative] DELETE ${path} — not available in local mode`);
@@ -315,7 +344,7 @@ async function _fastsLocalGet(path) {
   if (path.startsWith('/api/fasts')) {
     // /api/fasts or /api/fasts?limit=N
     const q = new URLSearchParams(path.includes('?') ? path.split('?')[1] : '');
-    const limit = Math.min(365, Math.max(1, parseInt(q.get('limit')) || 60));
+    const limit = Math.min(100000, Math.max(1, parseInt(q.get('limit')) || 60));
     return await dbGetFasts(limit);
   }
   return null;
@@ -340,31 +369,6 @@ async function _fastsLocalPatch(path, body) {
   const m = path.match(/^\/api\/fasts\/(\d+)$/);
   if (m) return await dbUpdateFast(parseInt(m[1]), body || {});
   return null;
-}
-
-// Local dispatcher for /api/wellness/calories-out?date=YYYY-MM-DD. Mirrors
-// the server endpoint: returns yesterday's calories_out from wellness_data
-// with the same garmin > health_connect > fitbit priority.
-async function _caloriesOutLocal(path) {
-  const { getDb, LOCAL_USER_ID } = await import('./db-native.js');
-  const q = new URLSearchParams(path.includes('?') ? path.split('?')[1] : '');
-  const dateParam = q.get('date');
-  const base = dateParam ? new Date(dateParam + 'T12:00:00Z') : new Date();
-  base.setUTCDate(base.getUTCDate() - 1);
-  const yesterday = base.toISOString().slice(0, 10);
-  const db = await getDb();
-  const r = await db.query(
-    `SELECT source, value FROM wellness_data
-     WHERE user_id = ? AND date = ? AND metric_type = 'calories_out'`,
-    [LOCAL_USER_ID, yesterday]
-  );
-  const rows = r?.values || [];
-  const PRIORITY = ['garmin', 'health_connect', 'fitbit'];
-  for (const src of PRIORITY) {
-    const row = rows.find(x => x.source === src);
-    if (row) return { calories_out: row.value, source: src, date: yesterday };
-  }
-  return { calories_out: null, source: null, date: yesterday };
 }
 
 // Local dispatcher for /api/wellness/latest?metric=<name>. Mirrors the
@@ -394,6 +398,13 @@ async function _latestWellnessLocal(path) {
 // `sources` may include multiple values (Fitbit endpoint serves both fitbit
 // and health_connect rows so a Health-Connect-only user on Android local mode
 // still sees Goals progress).
+const _DATA_SOURCES = ['fitbit', 'health_connect', 'federation'];
+export function _dataSources(path) {
+  const q = new URLSearchParams(path.includes('?') ? path.split('?')[1] : '');
+  const asked = String(q.get('sources') || '').split(',').map(x => x.trim()).filter(x => _DATA_SOURCES.includes(x));
+  return asked.length ? [...new Set(asked)] : _DATA_SOURCES;
+}
+
 async function _wellnessDataLocal(path, sources) {
   const { getDb, LOCAL_USER_ID } = await import('./db-native.js');
   const q = new URLSearchParams(path.includes('?') ? path.split('?')[1] : '');
@@ -406,14 +417,14 @@ async function _wellnessDataLocal(path, sources) {
   if (date) {
     sql = `SELECT date, metric_type, value, source FROM wellness_data
            WHERE user_id = ? AND date = ? AND source IN (${placeholders})
-           ORDER BY CASE source WHEN 'health_connect' THEN 2 ELSE 1 END`;
+           ORDER BY CASE source WHEN 'federation' THEN 0 WHEN 'health_connect' THEN 2 ELSE 1 END`;
     params = [LOCAL_USER_ID, date, ...sources];
   } else {
     const start = from || new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
     const end   = to   || new Date().toISOString().slice(0, 10);
     sql = `SELECT date, metric_type, value, source FROM wellness_data
            WHERE user_id = ? AND date >= ? AND date <= ? AND source IN (${placeholders})
-           ORDER BY date, CASE source WHEN 'health_connect' THEN 2 ELSE 1 END`;
+           ORDER BY date, CASE source WHEN 'federation' THEN 0 WHEN 'health_connect' THEN 2 ELSE 1 END`;
     params = [LOCAL_USER_ID, start, end, ...sources];
   }
   const r = await db.query(sql, params);

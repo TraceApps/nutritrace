@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { get } from 'svelte/store';
-  import { currentUser, userMgmtActive, loadAuthState, signInProblem } from '../stores/auth.js';
+  import { currentUser, userMgmtActive, loadAuthState, signInProblem, authUnreachable, setupRequired, sessionEnded } from '../stores/auth.js';
   import { loadServerSettings } from '../stores/settings.js';
   import { showError, showSuccess } from '../stores/toast.js';
   import { push } from 'svelte-spa-router';
@@ -9,7 +9,12 @@
   import { _ } from 'svelte-i18n';
   import { apiUrl, isNative, getServerUrl, setAuthToken, resolveAssetUrl, iconUrl } from '../lib/platform.js';
   import { cookieBlockedByHttp, droppedCookieReason } from '../lib/cookie-check.js';
+  import { responseJson, discoverSignIn, statusError, serverProblem, checkPagesCanRead, leaveServer } from '../lib/server-signin.js';
+  import { confirmDialog } from '../stores/confirmDialog.js';
   import CookieWarning from '../components/ui/CookieWarning.svelte';
+  import { isShortcutHash } from '../lib/app-shortcut.js';
+  import { twoStepChallenge } from '../lib/two-step.js';
+  import TwoStepChallenge from '../components/two-step/TwoStepChallenge.svelte';
 
   let username = '';
   let password = '';
@@ -19,6 +24,14 @@
   let recovering    = false;
   let recoveryDone  = false;
   let recoveryToken = '';
+  // Locked Out? can also reset two-step sign-in for one account (#222).
+  let recoveryUsername = '';
+  let resettingTwoStep = false;
+
+  // Two-step sign-in (#222): after a right password, the server may ask for
+  // a code ('verify') or for setup ('setup'). Null while it doesn't.
+  let challenge = null;
+  let challengeShortcut = false;
 
   // OIDC providers + password-login flag are returned by /api/auth/status.
   // Native (Capacitor server-mode) routes the auth flow through
@@ -35,20 +48,70 @@
   // it AND the user has previously logged in with biometric enabled (so a
   // saved JWT exists in Preferences ready to be unlocked).
   let _biometricReady = false;
-  onMount(async () => {
-    if (isNative && !getServerUrl()) return; // standalone — skip
+  // The server's sign-in options (lib/server-signin.js). When they couldn't
+  // be loaded, the page says so with a Retry instead of quietly showing a
+  // password form without single sign-on (#36).
+  let optionsError = '';  // why the options couldn't be read (serverProblem), shown with Retry
+  let optionsLoading = false;
+  async function loadSignInOptions() {
+    optionsLoading = true;
     try {
-      const r = await fetch(apiUrl('/api/auth/status'), { credentials: 'include' });
-      if (r.ok) {
-        const data = await r.json();
-        authStatus = data;
-        if (cookieBlockedByHttp(data, { native: isNative })) signInProblem.set('http');
-        if (data?.oidc) {
-          oidcProviders = Array.isArray(data.oidc.providers) ? data.oidc.providers : [];
-          passwordLoginEnabled = data.oidc.enable_email_password_login !== false;
-        }
+      // The app asks natively (no CORS, so a sign-in proxy's page is said as
+      // such, not "Failed to fetch"); the web page asks its own origin.
+      let data;
+      if (isNative) data = (await discoverSignIn(getServerUrl())).status;
+      else {
+        const r = await fetch(apiUrl('/api/auth/status'), { credentials: 'include' });
+        data = await responseJson(r);
+        if (!r.ok) throw statusError(r.status, data);
       }
-    } catch {}
+      authStatus = data;
+      if (cookieBlockedByHttp(data, { native: isNative })) signInProblem.set('http');
+      oidcProviders = Array.isArray(data?.oidc?.providers) ? data.oidc.providers : [];
+      passwordLoginEnabled = data?.oidc?.enable_email_password_login !== false;
+      optionsError = '';
+      // The app's pages read the server after sign-in: a proxy that strips
+      // CORS would send a right password straight back here (notetrace#48).
+      if (isNative) await checkPagesCanRead(getServerUrl());
+    } catch (e) {
+      console.warn('[login] sign-in options:', e?.status || e?.message);
+      optionsError = serverProblem(e);
+    } finally {
+      optionsLoading = false;
+    }
+  }
+
+  // The one reason the page shows (lib/server-signin.js serverProblem). A
+  // proxy's page on the web means its own sign-in ran out; in the app, that
+  // the app can't get past it.
+  $: problem = $authUnreachable || optionsError || null;
+  function problemText(why, t) {
+    if (why === 'cors') return t('server_signin.cors');
+    if (why === 'proxy') return isNative ? t('server_signin.web_page') : t('server_signin.proxy_web');
+    if (why === 'server_error') return t('server_signin.server_error');
+    if (why === 'unreachable') return t('server_signin.unreachable');
+    return t('server_signin.options_failed');
+  }
+
+  // The server couldn't say who is signed in when the app opened (stores/
+  // auth.js): Retry asks again, and a session that's still good opens the
+  // app; otherwise the sign-in options load as usual.
+  let retrying = false;
+  async function retryServer() {
+    retrying = true;
+    try {
+      await loadAuthState();
+      // A fresh install now answering: its setup, as on a first visit.
+      if (get(setupRequired)) { push('/wizard'); return; }
+      if (!get(authUnreachable)) await loadSignInOptions();
+    } finally {
+      retrying = false;
+    }
+  }
+
+  onMount(async () => {
+    if (isNative && !getServerUrl()) return; // standalone: skip
+    await loadSignInOptions();
     // Probe biometric availability + saved-token presence concurrently
     if (isNative && getServerUrl()) {
       try {
@@ -60,6 +123,8 @@
   });
 
   async function biometricLogin() {
+    // An app icon shortcut waiting under this screen (#278) opens once signed in.
+    const shortcutWaiting = isShortcutHash(window.location.hash);
     try {
       const bio = await import('../lib/biometric.js');
       const ok = await bio.authenticate($_('login.biometric.prompt'));
@@ -85,32 +150,48 @@
       }
       currentUser.set(cached);
       await loadServerSettings();
-      push('/');
+      if (!shortcutWaiting) push('/');
     } catch (e) {
       console.warn('[login] biometric flow failed:', e);
       showError($_('login.biometric.failed'));
     }
   }
 
+  // One sign-in at a time: a second tap would open another browser and
+  // replace the code's secret, so the first one's hand-off would fail.
+  let ssoOpening = false;
   async function startOidc(providerId) {
+    if (ssoOpening) return;
     const ret = encodeURIComponent(window.location.hash || '#/');
     if (isNative) {
-      // Capacitor: open in @capacitor/browser. The mobile=1 flag tells
-      // the server to redirect via the nutritrace://oidc-callback deep
-      // link instead of setting an HttpOnly cookie + SPA hash redirect.
-      const { Browser } = await import('@capacitor/browser');
-      const { appChallengeParam } = await import('../lib/oidc-app-handoff.js');
-      await Browser.open({
-        url: apiUrl(`/api/auth/oidc/login/${providerId}?mobile=1&return=${ret}${await appChallengeParam()}`),
-        presentationStyle: 'popover',
-      });
+      ssoOpening = true;
+      try { await _openNativeSso(providerId, ret); }
+      catch { showError($_('native_setup.errors.browser_open_failed')); }
+      finally { ssoOpening = false; }
       return;
     }
+    // The web page leaves for the sign-in page; the button stays off.
+    ssoOpening = true;
     window.location.href = apiUrl(`/api/auth/oidc/login/${providerId}?return=${ret}`);
+  }
+
+  async function _openNativeSso(providerId, ret) {
+    // Capacitor: open in @capacitor/browser. The mobile=1 flag tells
+    // the server to redirect via the nutritrace://oidc-callback deep
+    // link instead of setting an HttpOnly cookie + SPA hash redirect.
+    const { Browser } = await import('@capacitor/browser');
+    const { appChallengeParam } = await import('../lib/oidc-app-handoff.js');
+    await Browser.open({
+      url: apiUrl(`/api/auth/oidc/login/${providerId}?mobile=1&return=${ret}${await appChallengeParam()}`),
+      presentationStyle: 'popover',
+    });
   }
 
   async function login() {
     if (!username.trim() || !password) return;
+    // An app icon shortcut waiting under this screen (#278) opens once signed
+    // in: read now, as the Diary may take it (and change the address) first.
+    const shortcutWaiting = isShortcutHash(window.location.hash);
     loading = true;
     try {
       const res = await fetch(apiUrl('/api/auth/login'), {
@@ -119,45 +200,13 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: username.trim(), password }),
       });
-      const data = await res.json();
-      if (!res.ok) { showError(data.error || $_('login.errors.failed')); return; }
-      // Store auth token for native server mode
-      if (isNative && data.token) setAuthToken(data.token);
-      // If biometric login is enabled, stash the JWT so the next launch
-      // can unlock with fingerprint/face instead of typing the password.
-      if (isNative && data.token) {
-        try {
-          const { biometricLoginEnabled } = await import('../stores/settings.js');
-          const { saveTokenForBiometric } = await import('../lib/biometric.js');
-          const { get } = await import('svelte/store');
-          if (get(biometricLoginEnabled)) await saveTokenForBiometric(data.token);
-        } catch {}
-      }
-      // Cache user for offline fallback
-      localStorage.setItem('wl:userId', String(data.user.id));
-      localStorage.setItem('nt:cachedUser', JSON.stringify(data.user));
-      localStorage.setItem('nt:cachedUserMgmt', '1');
-      // Web: don't set the user here. loadAuthState() below reads it back
-      // from the server, so the app only appears once the session cookie has
-      // actually stuck; setting it early flashed the app for a moment before
-      // a dropped cookie sent the user back. Native signs in with a token.
-      if (isNative) currentUser.set(data.user);
-      // Refresh CSRF token from /api/auth/me before any state-changing request
-      // can fire (otherwise reactive settings saves would use a stale csrf from
-      // a previous session and 403). loadAuthState() handles the fetch and
-      // populates localStorage.nt:csrf as a side effect.
-      await loadAuthState();
-      // The password was right but the session didn't stick: the browser
-      // dropped the cookie. Say why here instead of looping back to sign-in.
-      // get(), not $currentUser: setting the user above can tear this page
-      // down, and a torn-down page's $store stops updating.
-      if (!isNative && !get(currentUser)) {
-        signInProblem.set(droppedCookieReason(authStatus, { native: isNative }));
-        return;
-      }
-      signInProblem.set(null);
-      await loadServerSettings();
-      push('/');
+      // A sign-in proxy's page in place of the answer says so (#36).
+      let data;
+      try { data = await responseJson(res); } catch (e) { showError(e.message); return; }
+      const ch = twoStepChallenge(data);
+      if (ch) { challenge = ch; challengeShortcut = shortcutWaiting; return; }
+      if (!res.ok || !data.user) { showError(data.error || $_('login.errors.failed')); return; }
+      await signedIn(data, shortcutWaiting);
     } catch(e) {
       showError($_('common.errors.cant_reach_server'));
     } finally {
@@ -165,8 +214,96 @@
     }
   }
 
+  // The second step finished: signed in as with a password alone.
+  async function twoStepDone(e) {
+    const data = e.detail || {};
+    loading = true;
+    try {
+      await signedIn(data, challengeShortcut);
+      if (data.recovery_codes_left != null) {
+        showSuccess($_('two_step.signin.recovery_used', { values: { count: data.recovery_codes_left } }));
+      }
+    } catch {
+      showError($_('common.errors.cant_reach_server'));
+    } finally {
+      loading = false;
+    }
+  }
+  function twoStepRestart(e) {
+    challenge = null;
+    password = '';
+    if (e.detail?.message) showError(e.detail.message);
+  }
+
+  // Signed in: the session (cookie on the web, token in the app), then the app.
+  async function signedIn(data, shortcutWaiting) {
+    // Store auth token for native server mode
+    if (isNative && data.token) setAuthToken(data.token);
+    // If biometric login is enabled, stash the JWT so the next launch
+    // can unlock with fingerprint/face instead of typing the password.
+    if (isNative && data.token) {
+      try {
+        const { biometricLoginEnabled } = await import('../stores/settings.js');
+        const { saveTokenForBiometric } = await import('../lib/biometric.js');
+        const { get } = await import('svelte/store');
+        if (get(biometricLoginEnabled)) await saveTokenForBiometric(data.token);
+      } catch {}
+    }
+    // Cache user for offline fallback
+    localStorage.setItem('wl:userId', String(data.user.id));
+    localStorage.setItem('nt:cachedUser', JSON.stringify(data.user));
+    localStorage.setItem('nt:cachedUserMgmt', '1');
+    // Web: don't set the user here. loadAuthState() below reads it back
+    // from the server, so the app only appears once the session cookie has
+    // actually stuck; setting it early flashed the app for a moment before
+    // a dropped cookie sent the user back. Native signs in with a token.
+    if (isNative) currentUser.set(data.user);
+    // Refresh CSRF token from /api/auth/me before any state-changing request
+    // can fire (otherwise reactive settings saves would use a stale csrf from
+    // a previous session and 403). loadAuthState() handles the fetch and
+    // populates localStorage.nt:csrf as a side effect.
+    await loadAuthState();
+    // The password was right but the session didn't stick: the browser
+    // dropped the cookie. Say why here instead of looping back to sign-in.
+    // get(), not $currentUser: setting the user above can tear this page
+    // down, and a torn-down page's $store stops updating.
+    challenge = null;
+    if (!isNative && !get(currentUser)) {
+      signInProblem.set(droppedCookieReason(authStatus, { native: isNative }));
+      return;
+    }
+    signInProblem.set(null);
+    await loadServerSettings();
+    if (!shortcutWaiting) push('/');
+  }
+
+  // Locked Out?, the owner's way back in for one account: RECOVERY_TOKEN
+  // turns two-step sign-in off for that account and changes nothing else.
+  async function resetTwoStep() {
+    if (!recoveryToken.trim() || !recoveryUsername.trim()) return;
+    resettingTwoStep = true;
+    try {
+      const res = await fetch(apiUrl('/api/auth/two-step/recover'), {
+        method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: recoveryToken.trim(), username: recoveryUsername.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { showError(data.error || $_('two_step.locked_out.failed')); return; }
+      showSuccess($_('two_step.locked_out.done', { values: { name: recoveryUsername.trim() } }));
+      recoveryToken = '';
+      showRecovery = false;
+      username = recoveryUsername.trim();
+      recoveryUsername = '';
+    } catch {
+      showError($_('common.errors.cant_reach_server'));
+    } finally {
+      resettingTwoStep = false;
+    }
+  }
+
   async function recover() {
-    if (!confirm($_('login.recovery.confirm'))) return;
+    if (!confirm($_('login.recovery.confirm_delete'))) return;
     recovering = true;
     try {
       const res = await fetch(apiUrl('/api/auth/recover'), {
@@ -188,6 +325,22 @@
   }
 
   function onKey(e) { if (e.key === 'Enter') login(); }
+
+  // The app is tied to this server until it's left (notetrace#48): the same
+  // as Disconnect in Settings > Server Connection, reachable without signing in.
+  let leaving = false;
+  async function useOtherServer() {
+    const ok = await confirmDialog({
+      title: $_('login.other_server.title'),
+      message: $_('login.other_server.message'),
+      confirmText: $_('login.other_server.confirm'),
+      dangerous: true,
+    });
+    if (!ok) return;
+    leaving = true;
+    await leaveServer();
+    window.location.reload();
+  }
 </script>
 
 <div class="login-page">
@@ -202,11 +355,30 @@
       <CookieWarning reason={$signInProblem} />
     {/if}
 
-    {#if !recoveryDone}
+    {#if $sessionEnded && !challenge}
+      <!-- This device was signed out (a password change, Sign Out Everywhere: server/lib/session-version.js). -->
+      <div class="session-ended" role="status">
+        <span class="material-symbols-rounded">logout</span>
+        <div>{$_('login.session_ended')}</div>
+      </div>
+    {/if}
+
+    {#if challenge}
+      <TwoStepChallenge {challenge} account={username.trim()} on:done={twoStepDone} on:restart={twoStepRestart} />
+    {:else if !recoveryDone}
+      <!-- One notice, one reason: the server couldn't say who is signed in
+           when the app opened, or its sign-in options couldn't be read. -->
+      {#if problem}
+        <div class="options-failed" role="alert">
+          <span class="material-symbols-rounded">{problem === 'options' || problem === 'cors' ? 'warning' : 'cloud_off'}</span>
+          <div>{problemText(problem, $_)}</div>
+          <button class="btn btn-secondary options-retry" type="button" on:click={$authUnreachable ? retryServer : loadSignInOptions} disabled={retrying || optionsLoading}>{$_('server_signin.retry')}</button>
+        </div>
+      {/if}
       {#if oidcProviders.length}
         <div class="sso-row">
           {#each oidcProviders as p (p.id)}
-            <button class="btn btn-secondary sso-btn" on:click={() => startOidc(p.id)} type="button">
+            <button class="btn btn-secondary sso-btn" on:click={() => startOidc(p.id)} disabled={ssoOpening} type="button">
               {#if p.logo_url}
                 <img src={resolveAssetUrl(p.logo_url)} alt="" class="sso-logo" />
               {:else}
@@ -255,6 +427,10 @@
         <p class="text-3 text-sm" style="text-align:center">{$_('login.no_signin_methods')}</p>
       {/if}
 
+      {#if isNative && getServerUrl()}
+        <button class="recovery-toggle" type="button" on:click={useOtherServer} disabled={leaving}>{$_('login.other_server.action')}</button>
+      {/if}
+
       <!-- Locked out recovery -->
       <button class="recovery-toggle" on:click={() => showRecovery = !showRecovery}>
         {showRecovery ? $_('common.hide') : $_('login.locked_out')}
@@ -262,10 +438,26 @@
 
       {#if showRecovery}
         <div class="recovery-box" transition:slide={{ duration: 180 }}>
-          <span class="material-symbols-rounded" style="font-size:20px;color:var(--warning,#f59e0b)">warning</span>
-          <p>{@html $_('login.recovery.explainer')}</p>
-          <p style="margin:0">{$_('login.recovery.token_prompt')}</p>
+          <p style="margin:0">{@html $_('login.recovery.token_prompt')}</p>
           <input class="input" type="password" bind:value={recoveryToken} placeholder={$_('login.recovery.token_placeholder')} />
+
+          <!-- The gentler way first: two-step sign-in off for one account. -->
+          <div class="recovery-part">
+            <strong class="recovery-heading">{$_('two_step.locked_out.title')}</strong>
+            <p style="margin:0">{$_('two_step.locked_out.explain')}</p>
+            <input class="input" type="text" autocomplete="off" autocapitalize="off" bind:value={recoveryUsername} placeholder={$_('two_step.locked_out.username_placeholder')} />
+            <button class="btn btn-secondary" style="width:100%" on:click={resetTwoStep} disabled={resettingTwoStep || !recoveryToken.trim() || !recoveryUsername.trim()}>
+              {resettingTwoStep ? $_('two_step.locked_out.resetting') : $_('two_step.locked_out.action')}
+            </button>
+          </div>
+
+          <div class="recovery-part">
+            <strong class="recovery-heading recovery-heading-danger">
+              <span class="material-symbols-rounded" style="font-size:18px;color:var(--warning,#f59e0b)">warning</span>
+              {$_('two_step.locked_out.disable_title')}
+            </strong>
+            <p style="margin:0">{@html $_('login.recovery.explainer_delete')}</p>
+          </div>
           <button class="btn btn-secondary" style="width:100%;border-color:var(--danger);color:var(--danger)"
             on:click={recover} disabled={recovering || !recoveryToken.trim()}>
             {recovering ? $_('login.recovery.disabling') : $_('login.recovery.action')}
@@ -341,7 +533,25 @@
     color: var(--text-2);
     line-height: 1.5;
   }
+  .recovery-part { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
+  .recovery-heading { display: flex; align-items: center; gap: 6px; color: var(--text-1); font-size: 13px; }
   .sso-row { display: flex; flex-direction: column; gap: 8px; }
+  .options-failed {
+    display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    padding: 12px 14px; background: color-mix(in srgb, #f59e0b 8%, transparent);
+    border-left: 3px solid #f59e0b; border-radius: 4px;
+    font-size: 13px; line-height: 1.5; color: var(--text-2);
+  }
+  .options-failed > div { flex: 1; min-width: 160px; }
+  .session-ended {
+    display: flex; gap: 10px; align-items: flex-start;
+    padding: 12px 14px; background: color-mix(in srgb, var(--accent) 8%, transparent);
+    border-left: 3px solid var(--accent); border-radius: 4px;
+    font-size: 13px; line-height: 1.5; color: var(--text-2);
+  }
+  .session-ended .material-symbols-rounded { font-size: 20px; color: var(--accent); flex-shrink: 0; }
+  .options-failed .material-symbols-rounded { font-size: 20px; color: #f59e0b; flex-shrink: 0; }
+  .options-retry { height: 32px; font-size: 12px; padding: 0 12px; }
   .sso-btn { display: flex; align-items: center; gap: 10px; justify-content: center; width: 100%; }
   .sso-logo { width: 18px; height: 18px; object-fit: contain; }
   .sso-icon { font-size: 18px; }

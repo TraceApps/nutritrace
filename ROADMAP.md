@@ -16,6 +16,19 @@ Items marked ~~strikethrough~~ have been implemented.
 
 ---
 
+## ~~Coaching~~ *(released in 1.5.0; LiftTrace's coaching follows the same rules next)*
+
+A coach recommends calorie and macro targets and day plans, the client accepts or declines each one, and the two talk in one conversation. The coach only suggests: nothing in the client's targets, diary or catalog changes until the client accepts.
+
+- **Connecting.** An admin gives an account the Coach role (admins can coach too). The coach sends a request and the client accepts it before the coach sees anything. One coach per client; either side can end it at any time.
+- **What a coach sees.** The client's diary, targets, weight trend, foods, meals and recipes. No wellness data.
+- **Recommendations.** Targets and day plans, each accepted or declined by the client. Accepting targets saves the old ones as a template first, with Undo.
+- **Messages.** One conversation per coach and client, with photos, read receipts and notifications. Trace never reads it.
+- **Sharing.** A Share button in the food, meal and recipe editors, and Send to Client for a coach's own meals and recipes.
+- **Not planned:** billing and multi-tenant client management.
+
+---
+
 ## Wellness: Reporting & Insights
 
 ### ~~Phase 1: Trends tab~~ *(done, sparklines on each metric card)*
@@ -41,7 +54,7 @@ A dedicated **Dashboard** page that correlates data across all domains (nutritio
 
 ## Wellness: Additional Integrations
 
-### ~~Garmin Connect~~ *(done: experimental, OAuth 1.0a)*
+### ~~Garmin Connect~~ *(done: Personal API Key since 1.5.0, or the Health API partner setup)*
 ### ~~Withings~~ *(done: body comp, ECG, vascular age, metabolic age, EDA, segmental)*
 
 ### ~~Fitbit GPS / Activity Routes~~ *(done: TCX parsed via location OAuth scope, route map on workout detail)*
@@ -98,7 +111,7 @@ A dedicated **Dashboard** page that correlates data across all domains (nutritio
 - ~~**Differential sync**: only push/pull changed records since last sync (timestamp-based), instead of full merge on every connect~~
 - ~~**Offline cache in server mode**: mirror server data in local SQLite so the app works when server is down; sync diff when back online~~
 - ~~**Health Connect integration**~~ *(done, released in v0.35; in production)*
-- **Background sync**: periodic background task (via @capacitor/background-runner or WorkManager bridge) to sync diary/foods/wellness with server when connected
+- ~~**Background sync**~~ *(Health Connect syncs in the background since 1.5.0)*: periodic background task (via @capacitor/background-runner or WorkManager bridge) to sync diary/foods/wellness with server when connected
 - ~~**Local full backup (ZIP)**: create full backup on device (JSZip) including images, for phone-to-phone transfer without a server~~ *(done, v0.35.2-beta)*
 - **iOS app**: Capacitor already supports iOS; need HealthKit integration + App Store setup
 
@@ -282,10 +295,7 @@ Two tiers, cut Tier 1 first if any of this happens at all:
 - UI: plan editor calendar grid + assignment manager.
 - ~1 week of work. Bigger surface.
 
-**Skipped tiers:**
-
-- Coach / dietitian mode (multi-tenant client management, billing,
-  notes per client, etc.) is its own product. Not in NT's scope.
+**Coach / dietitian mode** moved into the 1.5 plan (Coaching, above).
 
 **Open design questions for when this gets built:**
 
@@ -509,7 +519,7 @@ outages.
 ## AI Assistant (Trace)
 
 ### Food photo logging via Trace chat: auto-pipe to Smart Log
-- *Image attachments to Trace chat already released*, users can attach a meal photo and Claude/GPT-4o vision identifies foods + estimates portions in plain text reply.
+- *Image attachments to Trace chat already released*, users can attach a meal photo and the model's vision identifies foods + estimates portions in plain text reply.
 - **Still pending:** intercept a vision response that looks like a food list, pipe it into the Smart Log matcher, and open the Smart Log review modal for confirmation before adding to diary. Reuses existing Smart Log infra; no new UI needed beyond what Trace chat already supports.
 
 ### ~~Local / self-hosted LLM support~~ *(done: generic `oai-compat` provider in `src/lib/aiChat.js` accepting any OpenAI-compatible base URL, no API key required; covers Ollama, LocalAI, LM Studio, vLLM, llama.cpp. Megathread/README list this. Tool-use caveats stand: smaller local models silently break Goal Insights + Smart Log; documenting verified models is a follow-up.)*
@@ -591,7 +601,7 @@ NutriTrace in phases so no single change carries too much blast radius.
 
 ## Internationalization (i18n)
 
-Live: `svelte-i18n@4`, one JSON file per locale in `src/i18n/`, and a locale picker under Settings, Regional & Units (bound to the `language` store). Translations happen on [Weblate](https://hosted.weblate.org/projects/nutritrace). The picker offers English, French (@antoinech2, rc.49, PR #72), German, Spanish (@herver1971, 1.4.0) and Russian (1.4.0). Czech, Norwegian Bokmål, Polish, Brazilian Portuguese and Simplified Chinese are in progress on Weblate and join the picker once they're far enough along. Still ongoing: the string extraction sweep as the UI surface grows (re-audit each release), and server-side strings.
+Live: `svelte-i18n@4`, one JSON file per locale in `src/i18n/`, and a locale picker under Settings, Regional & Units (bound to the `language` store). Translations happen on [Weblate](https://hosted.weblate.org/projects/nutritrace). The picker offers English, French (@antoinech2, rc.49, PR #72), German, Spanish (@herver1971, 1.4.0), Russian (1.4.0), Norwegian Bokmål, Italian and Swedish (@NickWick13, PR #374) (all 1.5.0). Czech, Polish, Brazilian Portuguese and Simplified Chinese are in progress on Weblate and join the picker once they're far enough along. Still ongoing: the string extraction sweep as the UI surface grows (re-audit each release), and server-side strings.
 
 Implementation sketch:
 - Add `svelte-i18n` (de-facto choice for Svelte 4) and a `src/i18n/` directory with one JSON file per locale (`en.json`, `fr.json`, etc.).
@@ -638,7 +648,7 @@ Likely v1.1 or v1.2 feature. Doing this *before* v1.0 risks delaying launch and 
 
 ### API key scoping
 - **Phase 1 RELEASED**: federation API at `/api/v1/*`, `nt_pat_*` token format, SHA-256 hashed at rest. `SettingsApiTokens.svelte` for management, `server/lib/api-tokens.js` + `server/middleware/bearer-auth.js` for issuance + validation. See `docs/federation.md`.
-- **Registered scopes today:** `read:foods` (CT federation), `write:workouts` (LT federation), `write:body-measurements`, `mcp:read` / `mcp:write` / `mcp:destroy` (MCP server, v1.2.0-dev01). Each scope was added alongside the routes that consume it, matching the "add scopes when the endpoint lands" policy.
+- **Registered scopes today:** `read:foods` (CT federation), `write:workouts` (LT federation), `write:body-measurements`, `read:body-measurements` (LT federation), `mcp:read` / `mcp:write` / `mcp:destroy` (MCP server, v1.2.0-dev01). Each scope was added alongside the routes that consume it, matching the "add scopes when the endpoint lands" policy.
 - **Still deferred:** `read:meals`, `read:diary`, `admin:*`. Gated on the endpoints they'd unlock; add when a real consumer needs them.
 - Useful for third-party dashboards or Home Assistant integrations.
 
@@ -668,7 +678,7 @@ Survey done 2026-05-20 audit.
 
 **Skip** unless something changes:
 
-- **better-sqlite3 9 → 12**: Node-compat bumps, no NT-specific gain.
+- ~~**better-sqlite3 9 → 12**~~ *(done: 13.0.3 with the Node 24 move, #302)*
 
 Audit cadence: see memory `project_nutritrace_dep_audit.md` (monthly `npm audit` + targeted bumps).
 
@@ -965,7 +975,7 @@ Items to land before flipping `traceapps/nutritrace` public and submitting to Pl
 
 - ~~**Android network security lockdown**~~ *(done 2026-05-02)*, `android/app/src/main/res/xml/network_security_config.xml` is now strict (`cleartextTrafficPermitted="false"` + system + user CA trust). Debug-signed APKs get a permissive resource overlay at `android/app/src/debug/res/xml/` that re-enables cleartext for `http://192.168.x.x` LAN dev. `explainConnectError()` in `src/lib/platform.js` translates the cleartext-blocked failure into a friendly "this build only allows HTTPS" message pointing at DEPLOY.md. Documented in three places: README "Coming soon" Android line, new DEPLOY.md "Connecting from Android" section (covers Let's Encrypt, Cloudflare/Tailscale tunnels, self-signed CA install on device, and the build-it-yourself escape hatch), and the in-app error toast.
 - ~~**Native SQLite encryption (revisit)**~~ *(decided 2026-05-02, won't release, position is "rely on Android FBE")*, SQLCipher integration via `@capacitor-community/sqlite` v8 was rolled back in v0.39.23 due to flaky `setEncryptionSecret` secure-store semantics that locked users out of their own data. After surveying comparable apps (Immich, Joplin, Obsidian, AnkiDroid, Mealie, Tandoor, Wger, none encrypt their local SQLite either), decided NutriTrace's threat model doesn't justify the operational risk. Android's file-based encryption (default since Android 7) already encrypts the app data directory using a key tied to the device PIN/biometric, a locked phone is encrypted at rest. PRIVACY.md "Local data at rest" section documents the position explicitly and corrects the previous misleading "encrypted SQLite database" claim.
-- **Public demo instance**: host `demo.nutritrace.app` on the existing Oracle Cloud Always Free machine. Pattern (standard for self-hosted demos, Mealie, Penpot, Vikunja all do this): single shared instance, signup disabled, pre-seeded with a realistic sample week of foods/meals/diary/wellness, cron resets the DB every 6–24h. Implementation: `DEMO_MODE=1` env flag that (a) blocks signup, (b) auto-signs in as the demo user, (c) returns 503 from AI/SMTP/upload routes (don't burn API keys, don't email random addresses), (d) renders a sticky banner "DEMO, data resets daily, don't enter real info". Add `server/scripts/seed-demo.js` to wipe + reseed; cron via systemd timer on the Oracle box. Demo URL is the single biggest conversion lever for awesome-selfhosted submission and r/selfhosted launch posts, defer to just before launch so the demo shows the v1.0 surface, not a beta.
+- ~~**Public demo instance**~~ *(done differently in 1.5.0: a demo that runs entirely in the browser at https://traceapps.github.io/nutritrace/, no shared server)*. The earlier idea: host `demo.nutritrace.app` on the existing Oracle Cloud Always Free machine. Pattern (standard for self-hosted demos, Mealie, Penpot, Vikunja all do this): single shared instance, signup disabled, pre-seeded with a realistic sample week of foods/meals/diary/wellness, cron resets the DB every 6–24h. Implementation: `DEMO_MODE=1` env flag that (a) blocks signup, (b) auto-signs in as the demo user, (c) returns 503 from AI/SMTP/upload routes (don't burn API keys, don't email random addresses), (d) renders a sticky banner "DEMO, data resets daily, don't enter real info". Add `server/scripts/seed-demo.js` to wipe + reseed; cron via systemd timer on the Oracle box. Demo URL is the single biggest conversion lever for awesome-selfhosted submission and r/selfhosted launch posts, defer to just before launch so the demo shows the v1.0 surface, not a beta.
 - ~~**Sync to public repo**~~ *(done, routine release flow: dev → public via `nutritrace-dev-sync.sh` on Linux or the PowerShell-port equivalent. Public repo at `TraceApps/nutritrace` has been live since the rc.1 flip.)*
 - ~~**Pre-flight scrub**~~ *(done 2026-04-26, full audit ran in v0.39.35-beta cycle: zero personal email/name leaks, `.env` properly gitignored, no hardcoded URLs/IPs in releasing files, all OAuth credentials user-configurable, sync script handles `thebigjoe1` → `traceapps` rewrites, Ko-fi handle migrated to `traceapps`)*
 - **Discovery push** (post-flip), submit to awesome-selfhosted, post to r/selfhosted with screenshots/demo link, submit to selfh.st newsletter, then Show HN a few weeks later once Reddit traffic stabilizes. AlternativeTo + Umbrel/CasaOS app store listings as secondary follow-ups. Prerequisites: demo instance live, 4–5 screenshots in README, v1.0.0 tag (curated lists shy away from beta).
@@ -983,4 +993,4 @@ CLAUDE.md was removed from public in rc.36; FUTURE.md is now dev-only too (this 
 
 ---
 
-*Last updated: 2026-10-09, 1.4.0 pass. Marked done: Offline PWA editing (released in 1.4.0), Weblate translation flow (Spanish and Russian added to the locale picker). Previous pass 2026-07-05: Nutrition CSV importer v1 header, NutritionFactsBox Phases 1 + 2 (rc.42), Error visibility / sync status (offline `cloud_off` badge), Local OFF data dump (`server/lib/off-local.js` mirror released), dep bumps block (Svelte 5 / Vite 6 / plugin-svelte 5 / Express 5 / bcryptjs 3 all done 2026-05-20; multer 2.2.0 + nodemailer 9.0.3 + vite 6.4.3 done rc.53 as CVE-driven bumps).*
+*Last updated: 2026-12-29, 1.5.0 pass. Marked done: Coaching, Garmin with a Personal API Key, Health Connect background sync, the browser demo. Previous pass 2026-10-09, 1.4.0. Marked done: Offline PWA editing (released in 1.4.0), Weblate translation flow (Spanish and Russian added to the locale picker). Previous pass 2026-07-05: Nutrition CSV importer v1 header, NutritionFactsBox Phases 1 + 2 (rc.42), Error visibility / sync status (offline `cloud_off` badge), Local OFF data dump (`server/lib/off-local.js` mirror released), dep bumps block (Svelte 5 / Vite 6 / plugin-svelte 5 / Express 5 / bcryptjs 3 all done 2026-05-20; multer 2.2.0 + nodemailer 9.0.3 + vite 6.4.3 done rc.53 as CVE-driven bumps).*

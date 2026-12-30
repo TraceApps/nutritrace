@@ -8,8 +8,10 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { logger } from '../logger.js';
+import { redactUrl } from './redact-url.js';
 import { detectImageTypeFromBuffer } from './image-magic.js';
 import { fetchChecked, readBody } from './ssrf-guard.js';
+import { ownUploadPath } from './own-uploads.js';
 
 const UPLOADS_DIR = process.env.UPLOADS_PATH || './uploads';
 // Cap on decoded data URL size. Mirrors the multer /api/upload limit so a
@@ -41,8 +43,11 @@ const _EXT_BY_TYPE = {
  */
 export async function localizeImage(img_url, opts = {}) {
   if (!img_url) return img_url;
-  if (img_url.startsWith('data:')) return await _localizeDataUrl(img_url);
+  if (img_url.startsWith('data:')) return storeDataUrl(img_url);
   if (!img_url.startsWith('http')) return img_url; // Already local
+  // This server's own picture by a full address, an earlier one included.
+  const own = ownUploadPath(img_url);
+  if (own) return own;
 
   // Check if it's already on our server
   let parsedUrl;
@@ -58,7 +63,7 @@ export async function localizeImage(img_url, opts = {}) {
   }
   // Reject non-http(s) protocols outright
   if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-    logger.warn(`[image-localizer] Refusing non-http(s) URL: ${img_url.substring(0, 80)}`);
+    logger.warn(`[image-localizer] Refusing non-http(s) URL: ${redactUrl(img_url).substring(0, 80)}`);
     return img_url;
   }
   // Through the address check (server/lib/ssrf-guard.js): never cloud
@@ -82,7 +87,8 @@ export async function localizeImage(img_url, opts = {}) {
 
     // Download the image
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
+    // 15 s unless the caller needs an answer sooner (Send to Client: 5 s).
+    const timer = setTimeout(() => controller.abort(), Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 15000);
     let response, buffer;
     try {
       response = await fetchChecked(img_url, {
@@ -90,7 +96,7 @@ export async function localizeImage(img_url, opts = {}) {
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NutriTrace/1.0)' },
       }, guard);
       if (!response.ok) {
-        logger.debug(`[image-localizer] Failed to download (${response.status}): ${img_url.substring(0, 80)}`);
+        logger.debug(`[image-localizer] Failed to download (${response.status}): ${redactUrl(img_url).substring(0, 80)}`);
         try { await response.body?.cancel(); } catch {}
         return img_url; // Keep original URL, might work sometimes
       }
@@ -98,14 +104,14 @@ export async function localizeImage(img_url, opts = {}) {
       buffer = await readBody(response, MAX_IMAGE_BYTES);
     } finally { clearTimeout(timer); }
     if (buffer.length < 100) {
-      logger.debug(`[image-localizer] Image too small (${buffer.length}b), skipping: ${img_url.substring(0, 80)}`);
+      logger.debug(`[image-localizer] Image too small (${buffer.length}b), skipping: ${redactUrl(img_url).substring(0, 80)}`);
       return img_url;
     }
     // Only an image is kept: anything else stays out of /uploads, where it
     // could be read back.
     const detected = detectImageTypeFromBuffer(buffer);
     if (!detected) {
-      logger.warn(`[image-localizer] Not an image, not stored: ${img_url.substring(0, 80)}`);
+      logger.warn(`[image-localizer] Not an image, not stored: ${redactUrl(img_url).substring(0, 80)}`);
       return img_url;
     }
 
@@ -116,13 +122,17 @@ export async function localizeImage(img_url, opts = {}) {
     fs.writeFileSync(filePath, buffer);
 
     const localPath = `/uploads/${filename}`;
-    logger.debug(`[image-localizer] Downloaded: ${img_url.substring(0, 60)} → ${localPath}`);
+    logger.debug(`[image-localizer] Downloaded: ${redactUrl(img_url).substring(0, 60)} → ${localPath}`);
     return localPath;
   } catch (e) {
-    logger.debug(`[image-localizer] Error: ${e.message} — ${img_url.substring(0, 80)}`);
+    logger.debug(`[image-localizer] Error: ${e.message} — ${redactUrl(img_url).substring(0, 80)}`);
     return img_url; // Keep original on failure
   }
 }
+
+// The last pictures stored from data URLs, by content: a food's photo and the
+// copies of it in the meals saved after it are one file.
+const _storedByContent = new Map();
 
 /**
  * Decode an inline base64 data URL ("data:image/jpeg;base64,...") into a
@@ -134,7 +144,7 @@ export async function localizeImage(img_url, opts = {}) {
  * UPDATE/INSERT still succeeds — the storage bloat is recoverable on the
  * next save once the user fixes the offending image. Never throws.
  */
-async function _localizeDataUrl(dataUrl) {
+export function storeDataUrl(dataUrl) {
   // Expected shape: data:image/<subtype>;base64,<base64-payload>
   const m = /^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/i.exec(dataUrl);
   if (!m) {
@@ -166,6 +176,9 @@ async function _localizeDataUrl(dataUrl) {
   // filename, which avoids stray /uploads/ duplicates when a user
   // re-saves a food whose image hasn't changed.
   const hash = crypto.createHash('md5').update(buf).digest('hex').slice(0, 12);
+  const content = crypto.createHash('sha256').update(buf).digest('hex');
+  const known = _storedByContent.get(content);
+  if (known && fs.existsSync(path.join(UPLOADS_DIR, known))) return `/uploads/${known}`;
   const filename = `${Date.now()}-${hash}${ext}`;
   const filePath = path.join(UPLOADS_DIR, filename);
   try {
@@ -175,6 +188,8 @@ async function _localizeDataUrl(dataUrl) {
     logger.warn(`[image-localizer] Disk write failed for data URL: ${e.message}`);
     return dataUrl;
   }
+  if (_storedByContent.size >= 500) _storedByContent.delete(_storedByContent.keys().next().value);
+  _storedByContent.set(content, filename);
   const localPath = `/uploads/${filename}`;
   logger.debug(`[image-localizer] Inlined data URL → ${localPath} (${detected}, ${buf.length}b)`);
   return localPath;
@@ -225,5 +240,6 @@ export function isExternalUrl(url) {
   // itself on every restart. The strip functions in src/lib/api-cached.js
   // and src/stores/diary.js now keep full-host URLs out of the table at
   // write time, but harden this too in case any future caller relies on it.
-  return url.indexOf('/uploads/') < 0;
+  // One that is a file here goes back to its path (own-uploads.js).
+  return url.indexOf('/uploads/') < 0 || ownUploadPath(url) !== null;
 }

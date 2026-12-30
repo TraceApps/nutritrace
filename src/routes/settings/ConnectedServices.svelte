@@ -1,14 +1,19 @@
+<script context="module">
+  // Import All Recipes keeps running after you leave Settings; one coming
+  // back must not start a second one beside it on the same CookTrace limit.
+  let _ctImportRunning = false;
+</script>
+
 <script>
-  import { onDestroy } from 'svelte';
   import { _ } from 'svelte-i18n';
   import Toggle from '../../components/settings/Toggle.svelte';
   import ConnectionStatus from '../../components/settings/ConnectionStatus.svelte';
+  import OffMirrorPanel from '../../components/settings/OffMirrorPanel.svelte';
   import { DB } from '../../lib/db.js';
   import { NtApi } from '../../lib/api.js';
   import { isNative, getServerUrl, getAuthToken, apiUrl } from '../../lib/platform.js';
-  import { showSuccess, showError } from '../../stores/toast.js';
-  import { envLocks, scheduleSave } from '../../stores/settings.js';
-  import { currentUser } from '../../stores/auth.js';
+  import { showSuccess, showError, showInfo } from '../../stores/toast.js';
+  import { scheduleSave, offSearchLanguage, offSearchCountry } from '../../stores/settings.js';
 
   function set(key, value) { DB.setSetting(key, value); scheduleSave(key, value); }
 
@@ -30,9 +35,12 @@
   let offShowPass   = false;
   let offEnabled    = DB.getSetting('offEnabled',    true);
 
+  // The same lists as the server's defaults (server/lib/regional-options.js;
+  // a test keeps them equal). Written out here so Settings search finds
+  // each name (scripts/gen-settings-search.mjs).
   const OFF_LANGUAGE_OPTS = [
     ['en','English'],['fr','French'],['de','German'],['es','Spanish'],['it','Italian'],
-    ['pt','Portuguese'],['nl','Dutch'],['pl','Polish'],['ru','Russian'],['ja','Japanese'],
+    ['pt','Portuguese'],['nl','Dutch'],['pl','Polish'],['ru','Russian'],['uk','Ukrainian'],['ja','Japanese'],
     ['zh','Chinese'],['ar','Arabic'],['ko','Korean']
   ];
   // Alphabetized (World stays first as the "no filter" default). Kept
@@ -45,16 +53,12 @@
     'Argentina','Australia','Austria','Belgium','Brazil','Canada','Chile','China',
     'Denmark','Finland','France','Germany','India','Ireland','Italy','Japan',
     'Mexico','Netherlands','New Zealand','Norway','Poland','Portugal','Singapore',
-    'South Africa','South Korea','Spain','Sweden','Switzerland','United Kingdom',
-    'United States'];
-  let offSearchLanguage = DB.getSetting('offSearchLanguage', 'en');
-  let offSearchCountry  = DB.getSetting('offSearchCountry',  'World');
+    'South Africa','South Korea','Spain','Sweden','Switzerland','Ukraine',
+    'United Kingdom','United States'];
   let offUploadCountry  = DB.getSetting('offUploadCountry',  'Auto');
   let offImportPortion  = DB.getSetting('offImportPortion',  'per100g');
 
   $: set('offEnabled',        offEnabled);
-  $: set('offSearchLanguage', offSearchLanguage);
-  $: set('offSearchCountry',  offSearchCountry);
   $: set('offUploadCountry',  offUploadCountry);
   $: set('offImportPortion',  offImportPortion);
 
@@ -252,12 +256,27 @@
   let ctBulkBusy         = false;
   let ctBulkProgress     = { done: 0, total: 0 };
   let ctBulkLastResult   = null;
+  // Seconds left while CookTrace's rate limit makes the import wait (#330).
+  let ctBulkWait         = 0;
+
+  // Waits out CookTrace's rate limit instead of skipping (#330).
+  const _ctPaced = async (call) => {
+    const { withRateLimitWait } = await import('../../lib/cooktraceApi.js');
+    return withRateLimitWait(call, { onWait: left => { ctBulkWait = left; } });
+  };
+  // Why a request failed. 502/503/504 and no answer at all come from this
+  // server's proxy or the network, not from CookTrace.
+  const _ctFailReason = r => !r || [0, 502, 503, 504].includes(r.status) ? $_('settings.connected_services.cooktrace_import.not_reached')
+    : r.status === 404 ? $_('settings.connected_services.cooktrace_import.deleted')
+    : r.status === 429 ? $_('settings.connected_services.cooktrace_import.rate_limited')
+    : $_('settings.connected_services.cooktrace_import.http', { values: { status: r.status } });
   let ctPantryBulkBusy   = false;
   let ctPantryBulkProgress = { done: 0, total: 0 };
   let ctPantryBulkLastResult = null;
 
   async function _ctBulkImport() {
     if (ctBulkBusy) return;
+    if (_ctImportRunning) { showInfo($_('settings.connected_services.cooktrace_import.running')); return; }
     const { CookTrace } = await import('../../lib/cooktraceApi.js');
     if (!CookTrace.isConfigured()) {
       showError('Configure and save the CookTrace connection first');
@@ -269,6 +288,8 @@
       'Import every recipe from CookTrace into your NutriTrace recipes catalog?\n\nRe-runs update existing imports in place. Any recipe you have edited on NT will still be updated with the CookTrace copy.'
     );
     if (!proceed) return;
+    if (_ctImportRunning) return;
+    _ctImportRunning = true;
     ctBulkBusy = true;
     ctBulkProgress = { done: 0, total: 0 };
     ctBulkLastResult = null;
@@ -280,7 +301,9 @@
       // this is only for the summary count.
       let existingSet = new Set();
       try {
-        const all = await NtApi.getMeals();
+        // Imports are recipes, which getMeals leaves out: every re-run
+        // counted them as imported, never as updated.
+        const all = await NtApi.getRecipes();
         for (const m of all) {
           if (m?.source_app === 'cooktrace' && m?.source_external_id) {
             existingSet.add(m.source_external_id);
@@ -288,21 +311,16 @@
         }
       } catch { /* summary count degrades gracefully */ }
 
-      // Page through CT's list endpoint. 50 per page keeps the response
-      // small and lets us start updating progress after ~one round trip.
-      const PAGE = 50;
-      let offset = 0;
-      const ids = [];
-      while (true) {
-        const meta = await CookTrace.searchWithMeta('', Math.floor(offset / PAGE) + 1, PAGE);
-        const items = meta?.items || [];
-        for (const it of items) if (it?.id != null) ids.push(it.id);
-        if (!meta?.hasMore || items.length === 0) break;
-        offset += items.length;
-        // Safety cap: if the server misreports hasMore, bail after
-        // 20 pages (~1000 recipes) rather than looping.
-        if (offset >= 1000) break;
+      // The whole catalog, up to the total CookTrace reports. A page it
+      // can't send stops the import with the reason: going on would import
+      // part of the catalog and call it done.
+      const { listAllRecipeIds } = await import('../../lib/cooktraceApi.js');
+      const list = await listAllRecipeIds(_ctPaced);
+      if (!list.ok) {
+        showError($_('settings.connected_services.cooktrace_import.list_failed', { values: { reason: _ctFailReason(list.failed) } }));
+        return;
       }
+      const ids = list.ids;
       ctBulkProgress = { done: 0, total: ids.length };
       if (ids.length === 0) {
         ctBulkLastResult = { imported: 0, updated: 0, skipped: 0 };
@@ -310,11 +328,12 @@
         return;
       }
 
-      let firstErrorR = null;
+      const reasons = new Set();
       for (const id of ids) {
         try {
-          const full = await CookTrace.getRecipe(id);
-          if (!full) { skipped++; if (!firstErrorR) firstErrorR = `Recipe ${id} could not be fetched from CookTrace`; continue; }
+          const r = await _ctPaced(() => CookTrace.getRecipeRaw(id));
+          const full = r?.ok ? r.body : null;
+          if (!full) { skipped++; reasons.add(_ctFailReason(r)); continue; }
           const mapped = CookTrace.mapRecipe(full);
           if (!mapped) { skipped++; continue; }
           const wasExisting = existingSet.has(mapped.source_external_id);
@@ -350,18 +369,20 @@
           await NtApi.createMeal(item);
           if (wasExisting) updated++;
           else imported++;
+          existingSet.add(mapped.source_external_id);
         } catch (e) {
           skipped++;
           const em = e?.message || String(e);
-          if (!firstErrorR) firstErrorR = em;
+          reasons.add(em);
           console.warn('[CookTrace bulk] recipe', id, 'failed:', em);
         }
         ctBulkProgress = { ...ctBulkProgress, done: ctBulkProgress.done + 1 };
       }
       ctBulkLastResult = { imported, updated, skipped };
-      const summary = `Imported ${imported}, updated ${updated}` + (skipped ? `, ${skipped} skipped` : '');
-      if (skipped && !(imported || updated)) {
-        showError(`${summary}${firstErrorR ? `. First error: ${firstErrorR}` : ''}`);
+      const summary = `Imported ${imported}, updated ${updated}`;
+      // Anything left out is said, never a green toast (#330).
+      if (skipped) {
+        showError($_('settings.connected_services.cooktrace_import.some_skipped', { values: { summary, skipped, reason: [...reasons].join('; ') } }));
       } else {
         showSuccess(summary);
       }
@@ -369,6 +390,8 @@
       showError(`CookTrace bulk import failed: ${e?.message || 'unknown error'}`);
     } finally {
       ctBulkBusy = false;
+      ctBulkWait = 0;
+      _ctImportRunning = false;
     }
   }
 
@@ -477,175 +500,13 @@
     }
   }
 
-  // ── OFF Local mirror status ────────────────────────────────────────────
-  let offMirrorStatus = null;
-  let offMirrorPoll = null;
-  let offRefreshSaving = false;
-  function _fmtGB(bytes) {
-    if (bytes == null) return '';
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-    if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(0)} MB`;
-    return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
-  }
-  function _fmtAge(mtimeMs) {
-    if (!mtimeMs) return '';
-    const days = (Date.now() - mtimeMs) / (24 * 60 * 60 * 1000);
-    if (days < 1) {
-      const h = Math.max(1, Math.round(days * 24));
-      return h === 1 ? 'Updated 1 hour ago' : `Updated ${h} hours ago`;
-    }
-    const d = Math.round(days);
-    return d === 1 ? 'Updated 1 day ago' : `Updated ${d} days ago`;
-  }
-  async function _loadOffMirrorStatus() {
-    try {
-      offMirrorStatus = await NtApi.get('/api/off-local/status');
-    } catch { /* leave previous value so the banner doesn't flicker on a transient blip */ }
-  }
-  let _offPollCadence = 30000;
-  function _scheduleNextOffPoll() {
-    if (offMirrorPoll) { clearTimeout(offMirrorPoll); offMirrorPoll = null; }
-    if (!$envLocks?.off_local) return;
-    offMirrorPoll = setTimeout(async () => {
-      await _loadOffMirrorStatus();
-      _offPollCadence = offMirrorStatus?.refresh?.state === 'downloading' ? 2000 : 30000;
-      _scheduleNextOffPoll();
-    }, _offPollCadence);
-  }
-  function _startOffMirrorPolling() {
-    if (offMirrorPoll || !$envLocks?.off_local) return;
-    _loadOffMirrorStatus().then(() => {
-      _offPollCadence = offMirrorStatus?.refresh?.state === 'downloading' ? 2000 : 30000;
-      _scheduleNextOffPoll();
-    });
-  }
-  function _stopOffMirrorPolling() {
-    if (offMirrorPoll) { clearTimeout(offMirrorPoll); offMirrorPoll = null; }
-  }
-  async function _triggerOffRefresh() {
-    try {
-      await NtApi.post('/api/off-local/refresh', {});
-      await _loadOffMirrorStatus();
-      _offPollCadence = 2000;
-      _scheduleNextOffPoll();
-    } catch (e) {
-      showError(e.message || 'Refresh failed');
-    }
-  }
-  async function _setOffRefreshInterval(value) {
-    offRefreshSaving = true;
-    try {
-      await NtApi.put('/api/off-local/schedule', { interval: value });
-      await _loadOffMirrorStatus();
-    } catch (e) {
-      showError(e.message || 'Could not update auto-refresh');
-    } finally {
-      offRefreshSaving = false;
-    }
-  }
-  // Drill-in mount replaces `openSections.connectedServices` — start polling
-  // as soon as the local mirror is env-locked. Reactive so it also fires when
-  // envLocks resolves after mount (fetched from /api/app-config/env-locks).
-  $: if ($envLocks?.off_local) _startOffMirrorPolling();
-  onDestroy(() => { _stopOffMirrorPolling(); });
-
-  // Banner derivation — kept here so the markup stays declarative.
-  $: _offRefresh = offMirrorStatus?.refresh || null;
-  $: _offDownloading = _offRefresh?.state === 'downloading';
-  $: _offFailed     = _offRefresh?.state === 'failed';
-  $: _offIntervalMs = ({ off: null, daily: 86_400_000, weekly: 604_800_000, monthly: 2_592_000_000 })[offMirrorStatus?.refresh_interval || 'weekly'];
-  $: _offStale = !_offDownloading && !_offFailed
-                  && offMirrorStatus?.mtime_ms != null
-                  && _offIntervalMs != null
-                  && (Date.now() - offMirrorStatus.mtime_ms) > _offIntervalMs;
-  $: _offReady = offMirrorStatus?.size_bytes != null;
-  $: _offBannerStatus = _offDownloading ? 'testing'
-                      : (_offFailed && !_offReady) ? 'fail'
-                      : _offFailed ? 'warn'
-                      : _offStale ? 'warn'
-                      : _offReady ? 'ok'
-                      : 'testing';
-  $: _offBannerOkLabel = 'Local Mirror';
-  $: _offBadgePolicy = $envLocks?.off_local_only ? 'Air-Gap' : '';
-  $: _offBadgeState = (_offFailed && _offReady) ? 'Refresh Failed'
-                     : _offStale ? 'Stale'
-                     : '';
-  $: _offBannerBadge = [_offBadgePolicy, _offBadgeState].filter(Boolean).join(' · ');
-  $: _offBannerSubtext = _offDownloading
-        ? (offMirrorStatus?.size_bytes
-            ? `Downloading update… ${Math.round((_offRefresh?.progress || 0) * 100)}% (${_fmtGB(_offRefresh?.bytes_done)} / ${_offRefresh?.bytes_total ? _fmtGB(_offRefresh.bytes_total) : '?'})`
-            : `First download… ${Math.round((_offRefresh?.progress || 0) * 100)}% (${_fmtGB(_offRefresh?.bytes_done)} / ${_offRefresh?.bytes_total ? _fmtGB(_offRefresh.bytes_total) : '?'})`)
-      : _offFailed
-        ? `Last refresh failed: ${_offRefresh?.last_error || 'unknown error'}${offMirrorStatus?.size_bytes ? `; currently serving ${_fmtGB(offMirrorStatus.size_bytes)} from before` : ''}`
-      : _offStale
-        ? `${_fmtGB(offMirrorStatus?.size_bytes)} · ${_fmtAge(offMirrorStatus?.mtime_ms)}`
-      : _offReady
-        ? `${_fmtGB(offMirrorStatus?.size_bytes)} · ${_fmtAge(offMirrorStatus?.mtime_ms)}${$envLocks?.off_local_only ? ' · remote OFF API disabled' : ''}`
-        : 'Lookups fall back to public OFF API until ready';
-  $: _offRefreshBtnLabel = _offFailed ? 'Retry' : 'Refresh Now';
-  $: _offRefreshTestingLabel = (!_offReady && _offDownloading) ? 'Downloading' : 'Syncing';
 </script>
 
 <div class="section-body">
 
   <p class="sub-label">{$_('settings.connected_services.off.header')}</p>
   <div class="card settings-card">
-    {#if $envLocks.off_local}
-      <ConnectionStatus
-        status={_offBannerStatus}
-        okLabel={_offBannerOkLabel}
-        connectedAs={_offBannerBadge}
-        subtext={_offBannerSubtext}
-        testingLabel={_offRefreshTestingLabel}
-        error={_offFailed ? '' : ''}
-        onRetest={$currentUser?.role === 'admin' ? _triggerOffRefresh : null}
-        retestDisabled={_offDownloading}
-        retestLabel={_offRefreshBtnLabel}
-      />
-      <!-- ODbL disclosure for operators running the local OFF mirror.
-           Only rendered when OFF_LOCAL_DB is env-locked on the server
-           (envLocks.off_local === true), and only to admin users so
-           non-admin household members don't see it. Share-alike
-           obligations flow to the operator serving other users, not
-           to NutriTrace itself. See LICENSES.md in the repo root. -->
-      {#if $currentUser?.role === 'admin'}
-        <div style="padding:12px 16px;display:flex;gap:10px;align-items:flex-start;background:color-mix(in srgb,#3b82f6 6%,transparent);border-left:3px solid #3b82f6">
-          <span class="material-symbols-rounded" style="font-size:18px;color:#3b82f6;flex-shrink:0;margin-top:2px">info</span>
-          <div class="setting-desc" style="margin:0;line-height:1.5">
-            Local Open Food Facts mirror is active. OFF data is
-            licensed under the
-            <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener" class="about-link">Open Database License (ODbL)</a>.
-            If you serve other users from this instance, share-alike
-            obligations apply to your operation. See
-            <a href="https://github.com/TraceApps/nutritrace/blob/main/LICENSES.md" target="_blank" rel="noopener" class="about-link">LICENSES.md</a>
-            for details.
-          </div>
-        </div>
-        <div class="setting-divider"></div>
-      {/if}
-      {#if $currentUser?.role === 'admin'}
-        <div class="setting-row">
-          <div>
-            <span class="setting-label">{$_('settings.connected_services.off.auto_refresh')}</span>
-            <div class="setting-desc">
-              {$_('settings.connected_services.off.auto_refresh_desc')}
-            </div>
-          </div>
-          <div class="select-wrap" style="width:130px">
-            <select class="select sel-sm"
-                    value={offMirrorStatus?.refresh_interval || 'weekly'}
-                    disabled={offRefreshSaving}
-                    on:change={e => _setOffRefreshInterval(e.currentTarget.value)}>
-              <option value="off">{$_('settings.connected_services.off.auto_refresh_off')}</option>
-              <option value="daily">{$_('settings.connected_services.off.auto_refresh_daily')}</option>
-              <option value="weekly">{$_('settings.connected_services.off.auto_refresh_weekly')}</option>
-              <option value="monthly">{$_('settings.connected_services.off.auto_refresh_monthly')}</option>
-            </select>
-          </div>
-        </div>
-        <div class="setting-divider"></div>
-      {/if}
-    {/if}
+    <OffMirrorPanel licensesUrl="https://github.com/TraceApps/nutritrace/blob/main/LICENSES.md" />
     <div class="setting-row">
       <div>
         <span class="setting-label">{$_('settings.connected_services.off.enable')}</span>
@@ -660,7 +521,10 @@
       <div class="setting-row">
         <span class="setting-label">{$_('settings.connected_services.off.search_language')}</span>
         <div class="select-wrap" style="width:120px">
-          <select class="select sel-sm" bind:value={offSearchLanguage}>
+          <!-- Saved only when changed: opening this page used to save the
+               shown language and country, which then counted as a choice
+               and hid the server's defaults (nutritrace#326). -->
+          <select class="select sel-sm" value={$offSearchLanguage} on:change={e => offSearchLanguage.set(e.target.value)}>
             {#each OFF_LANGUAGE_OPTS as [v,l]}<option value={v}>{l}</option>{/each}
           </select>
         </div>
@@ -669,7 +533,7 @@
       <div class="setting-row">
         <span class="setting-label">{$_('settings.connected_services.off.search_country')}</span>
         <div class="select-wrap" style="width:150px">
-          <select class="select sel-sm" bind:value={offSearchCountry}>
+          <select class="select sel-sm" value={$offSearchCountry} on:change={e => offSearchCountry.set(e.target.value)}>
             {#each OFF_COUNTRY_OPTS as c}<option value={c}>{c}</option>{/each}
           </select>
         </div>
@@ -888,6 +752,11 @@
               {/if}
             </button>
           </div>
+          {#if ctBulkBusy && ctBulkWait > 0}
+            <p class="setting-desc" style="margin-top:8px;color:var(--text-2)" aria-live="polite">
+              {$_('settings.connected_services.cooktrace_import.waiting', { values: { seconds: ctBulkWait } })}
+            </p>
+          {/if}
           {#if !ctBulkBusy && ctBulkLastResult}
             <p class="setting-desc" style="margin-top:8px;color:var(--text-2)">
               Last run: {ctBulkLastResult.imported} imported, {ctBulkLastResult.updated} updated, {ctBulkLastResult.skipped} skipped.

@@ -1,8 +1,10 @@
 <script>
+  import { darkBars } from '../lib/bar-theme.js';
   import { closeOnBack } from '../lib/back-stack.js';
   import { onMount, tick } from 'svelte';
   import { slide } from 'svelte/transition';
-  import { _ } from 'svelte-i18n';
+  import { _, locale } from 'svelte-i18n';
+  import { tr } from '../lib/i18n-label.js';
 
   import { portal } from '../lib/portal.js';
   import { pop, push } from 'svelte-spa-router';
@@ -10,20 +12,30 @@
   import { NUTRIMENTS } from '../lib/nutrition.js';
   import { showSuccess, showError, showInfo } from '../stores/toast.js';
   import { offlineState } from '../lib/offline-api.js';
+  import { usdaFdcId, mergeUsdaAltUnits } from '../lib/usda-map.js';
   import { offNutritionStatus, needsFullLookup, applyOffPrepared } from '../lib/off-nutrition.js';
   import { editorState, clearFoodEditorState } from '../stores/editorState.js';
   import Toggle from '../components/settings/Toggle.svelte';
   import UnitPicker from '../components/ui/UnitPicker.svelte';
   import ImageCropper from '../components/ui/ImageCropper.svelte';
   import { takePhoto } from '../lib/camera.js';
-  import { isNative } from '../lib/platform.js';
+  import { isNative, getServerUrl } from '../lib/platform.js';
+  import ShareSheet from '../components/ui/ShareSheet.svelte';
+  import ActionSheet from '../components/ui/ActionSheet.svelte';
+  import { asksForSource, pickLabelPhoto } from '../lib/label-photo.js';
+  import { sharingOn } from '../stores/sharing.js';
+  import { userMgmtActive } from '../stores/auth.js';
   import BarcodeScanner from '../components/foods/BarcodeScanner.svelte';
-  import { foodsShowCategories, foodsShowLabels, foodsShowNotes, foodCategories, visibleNutriments, nutrimentsOrder, customNutriments, cropPhotos, offUsername, offPassword, offUploadCountry, aiEffectivelyEnabled, envLocks, aiProvider, aiApiKey, aiModel, aiBaseUrl, energyUnit, showUnitMetadata, warnUnitMismatch, catName as _catName, catDisplay as _catDisplay, disableAnimations } from '../stores/settings.js';
+  import OffAccountInline from '../components/foods/OffAccountInline.svelte';
+  import { foodsShowCategories, foodsShowLabels, foodsShowNotes, foodCategories, visibleNutriments, nutrimentsOrder, customNutriments, cropPhotos, offUsername, offPassword, offUploadCountry, usdaApiKey, usdaEnabled, aiEffectivelyEnabled, envLocks, aiProvider, aiApiKey, aiModel, aiBaseUrl, energyUnit, showUnitMetadata, warnUnitMismatch, catName as _catName, catDisplay as _catDisplay, disableAnimations } from '../stores/settings.js';
   import { callAI, callAIProxy } from '../lib/aiChat.js';
   import { fitImageDataUrl } from '../lib/image-fit.js';
-  import { draftKey as _mkDraftKey, loadDraft, loadDraftImg, clearDraft, makeDebouncedPersist, sweepDrafts } from '../lib/editor-draft.js';
+  import { draftKey as _mkDraftKey, loadDraft, loadDraftImg, clearDraft, makeDebouncedPersist, sweepDrafts, applyDraft, draftBase } from '../lib/editor-draft.js';
   import { acquireScreenWakeLock } from '../lib/wake-lock.js';
   import { decimalInput, parseDecimal } from '../lib/decimal-input.js';
+  import { snapshotOf, scaledFood } from '../lib/proportional-scale.js';
+  import { keptServingOf, atKeptServing } from '../lib/kept-serving.js';
+  import { onSynced, takeUntouched } from '../lib/sync-refresh.js';
 
   // ── Photo capture / upload ─────────────────────────────────
   let fileInput;
@@ -123,11 +135,12 @@
     alt_units: [],
     density_g_ml: null,
     calories: '', kilojoules: '', fat: '', 'saturated-fat': '', 'trans-fat': '', 'polyunsaturated-fat': '', 'monounsaturated-fat': '', carbohydrates: '',
-    sugars: '', 'added-sugars': '', proteins: '', salt: '', fiber: '',
+    sugars: '', 'added-sugars': '', starch: '', proteins: '', salt: '', fiber: '',
     sodium: '', cholesterol: '', potassium: '', caffeine: '', alcohol: '',
     calcium: '', iron: '', magnesium: '', zinc: '', phosphorus: '',
     'vitamin-c': '', 'vitamin-a': '', 'vitamin-d': '', 'vitamin-e': '', 'vitamin-k': '',
-    b1: '', b2: '', b3: '', b6: '', b9: '', b12: '',
+    b1: '', b2: '', b3: '', b6: '', b9: '', b12: '', b5: '',
+    iodine: '', selenium: '', copper: '', manganese: '', choline: '',
     // _derived: { sodium?: true, salt?: true } — set when sodium/salt was
     // auto-calculated from the other field via the regulatory factor (× 2.5
     // / × 0.4). Cleared when the user manually edits the field. Persisted
@@ -135,11 +148,16 @@
     // survives reloads.
     _derived: {},
   };
+  // The empty form, for a newer copy of the food a sync brings.
+  const _blankFood = JSON.parse(JSON.stringify(food));
   let store = 'foodList';
   let saving = false;
   let showAllNutrients = false;
   let contributing = false;
   let offSuccess = false;
+  // No Open Food Facts login, or a wrong one: ask for it here (#284).
+  let offNeedsAccount = false;
+  let offPhotoFailed = false;
   // Off by default — proportional scaling can surprise users editing a single
   // value (e.g. correcting a typo'd protein gram). User opts in via the link
   // toggle next to the unit selector.
@@ -178,16 +196,24 @@
   // write this form into another item's draft.
   const _draftKey = _mkDraftKey('food', params?.id ?? editorState.foodPrefill?.id ?? null, editorState.foodPrefill);
   let _draftReady = false;      // gate: don't persist before onMount overlays the draft
-  const _persistDraft = makeDebouncedPersist(_draftKey, 400);
+  // The barcode stays in the draft: a scan of an unknown barcode shares the
+  // blank-item draft, and it's brought back only onto that same barcode.
+  const _persistDraft = makeDebouncedPersist(_draftKey, 400, { keep: ['barcode'] });
   // Fire on every food change once we're past mount. Debounced inside
   // makeDebouncedPersist so rapid typing collapses into a single write.
-  $: if (_draftReady && _persistDraft) _persistDraft(food);
+  // Only what changed from the opened form is kept (#327).
+  $: if (_draftReady && _persistDraft) _persistDraft(food, _serverBaseline);
   // Banner state: true once a draft has been overlaid, so the user can
   // tell "restored from earlier" apart from "clean form". Discard button
   // resets to the pre-overlay server baseline and clears the draft.
   let _draftRestored = false;
   let _serverBaseline = null;
+  // #348: the serving the food opened with, kept when it's saved while
+  // adding to the diary (the amount typed goes to the diary only).
+  let _keptServing = null;
   $: hasBarcode = !!(food.barcode && food.barcode.trim());
+  // A food added from USDA keeps its FoodData Central id as the barcode.
+  $: usdaId = usdaFdcId(food.barcode);
 
   function _normBarcode(b) {
     return String(b || '').trim().replace(/^0+/, '');
@@ -270,6 +296,8 @@
       await _openOffPage();
       return;
     }
+    offNeedsAccount = false; offPhotoFailed = false;
+    if (!String($offUsername || '').trim() || !$offPassword) { offNeedsAccount = true; return; }
     contributing = true; offSuccess = false; offVerified = null;
     try {
       const { API } = await import('../lib/api.js');
@@ -285,9 +313,19 @@
       await _doUploadToOFF(API);
       offProductExists = true; // we just contributed it, mark as present
     } catch(e) {
-      showError($_('food_editor.toast.off_upload_failed', { values: { error: e.message } }));
+      // A wrong login is fixed in place too.
+      if (e?.kind === 'no_account' || e?.kind === 'login') offNeedsAccount = true;
+      if (e?.kind !== 'no_account') showError(_offShareError(e));
       contributing = false;
     }
+  }
+
+  // Open Food Facts' answer in plain words, never a parse error (#284).
+  function _offShareError(e) {
+    if (e?.kind === 'login') return $_('food_editor.off_share.login');
+    if (e?.kind === 'refused') return e.detail ? $_('food_editor.off_share.refused', { values: { detail: e.detail } }) : $_('food_editor.off_share.refused_plain');
+    if (e?.kind === 'unreachable') return $_('food_editor.off_share.unreachable');
+    return $_('food_editor.toast.off_upload_failed', { values: { error: e?.message || '' } });
   }
 
   async function _doUploadToOFF(API) {
@@ -298,12 +336,13 @@
       if (v !== undefined && v !== '' && v !== null && !isNaN(parseFloat(v)))
         nutrition[n.id] = parseFloat(v);
     }
-    await API.contributeToOFF(
+    const sent = await API.contributeToOFF(
       { name: food.name, barcode: food.barcode, brand: food.brand,
-        portion: food.portion, unit: food.unit, nutrition },
+        portion: food.portion, unit: food.unit, nutrition, imgUrl: food.imgUrl },
       { offUsername: $offUsername, offPassword: $offPassword,
         offUploadCountry: $offUploadCountry }
     );
+    offPhotoFailed = sent?.photo === 'failed';
     offSuccess = true;
     contributing = false;
     // Give OFF a few seconds to index, then verify the product is live
@@ -315,34 +354,23 @@
     }, 3000);
   }
 
-  function takeSnapshot() {
-    const allNuts = [...NUTRIMENTS, ...($customNutriments || [])];
-    _snapshot = { portion: parseDecimal(food.portion) || 0 };
-    for (const n of allNuts) _snapshot[n.id] = parseDecimal(food[n.id]) || 0;
-  }
+  const _allNuts = () => [...NUTRIMENTS, ...($customNutriments || [])];
+
+  function takeSnapshot() { _snapshot = snapshotOf(food, _allNuts()); }
 
   let _scaleTimer = null;
+  let _pendingScale = null;
 
-  function applyProportional(changedId, newVal) {
+  function applyProportional(changedId, newVal, keepId = null) {
     if (!linked || !_snapshot) return;
-    const origVal = changedId === '__portion__' ? _snapshot.portion : _snapshot[changedId];
-    if (!origVal || origVal <= 0 || newVal <= 0) return;
-    const ratio = newVal / origVal;
-    const allNuts = [...NUTRIMENTS, ...($customNutriments || [])];
-    for (const n of allNuts) {
-      if (n.id === changedId) continue;
-      const v = _snapshot[n.id];
-      if (v > 0) food[n.id] = Math.round(v * ratio * 10000) / 10000;
-    }
-    if (changedId !== '__portion__') {
-      if (_snapshot.portion > 0) food.portion = Math.round(_snapshot.portion * ratio * 100) / 100;
-    }
-    food = { ...food };
+    const next = scaledFood(food, _snapshot, changedId, newVal, _allNuts(), keepId);
+    if (next) food = next;
   }
 
   function scheduleScale(changedId, getVal) {
     clearTimeout(_scaleTimer);
-    _scaleTimer = setTimeout(() => { applyProportional(changedId, getVal()); }, 400);
+    _pendingScale = (keepId) => applyProportional(changedId, getVal(), keepId);
+    _scaleTimer = setTimeout(() => { _pendingScale = null; applyProportional(changedId, getVal()); }, 400);
   }
 
   function onPortionInput() { scheduleScale('__portion__', () => parseDecimal(food.portion) || 0); }
@@ -353,6 +381,14 @@
     // scale on nutrient edits would surprise users fixing a typo'd
     // protein gram with a cascade across every other field.
     if (id === 'sodium' || id === 'salt') _handleSaltSodiumDerivation(id);
+    // What was just typed is the new baseline, so a later serving-size
+    // change scales it too instead of skipping it or writing the old value
+    // back over it (#298). A serving-size change still waiting is applied
+    // first, to every field but this one.
+    if (linked) {
+      if (_pendingScale) { clearTimeout(_scaleTimer); const run = _pendingScale; _pendingScale = null; run(id); }
+      takeSnapshot();
+    }
   }
 
   // Sodium ↔ salt derivation in the editor. When the user types in one and
@@ -443,49 +479,63 @@
     } finally { downloading = false; }
   }
 
+  // Refresh from USDA (#290): Refresh from OFF for a food added from USDA,
+  // with the same rules (off-refresh.js). Foods saved before #290 were scaled
+  // by 100 / serving size, and this is how one gets USDA's real values back.
+  // It also adds USDA's household units the food doesn't have yet (#289),
+  // keeping the ones already there.
+  async function downloadFromUSDA() {
+    if (!usdaId) return;
+    if (!$usdaEnabled || !$usdaApiKey) { showInfo($_('food_editor.toast.usda_needs_key')); return; }
+    if ($offlineState.online === false) { showInfo($_('food_editor.toast.usda_offline')); return; }
+    downloading = true; downloadSuccess = false;
+    try {
+      const { USDA } = await import('../lib/api.js');
+      const result = await USDA.lookupFdcId(usdaId, $usdaApiKey);
+      if (!result) { showError($_('food_editor.toast.usda_not_found')); return; }
+      const { applyOffRefresh } = await import('../lib/off-refresh.js');
+      const { food: next, changed, reason } = applyOffRefresh(food, result, NUTRIMENTS.map(n => n.id));
+      const { alt_units, added } = mergeUsdaAltUnits(next.alt_units, result.alt_units);
+      food = added ? { ...next, alt_units } : next;
+      if (reason === 'updated' || added) {
+        downloadSuccess = true;
+        setTimeout(() => downloadSuccess = false, 2500);
+      }
+      if (reason === 'updated' && added) {
+        showSuccess($_('food_editor.toast.usda_updated_units', { values: { count: changed, units: added } }));
+      } else if (reason === 'updated') {
+        showSuccess($_('food_editor.toast.usda_updated', { values: { count: changed } }));
+      } else if (added) {
+        showSuccess($_('food_editor.toast.usda_units_added', { values: { units: added } }));
+      } else if (reason === 'up_to_date') {
+        showSuccess($_('food_editor.toast.usda_up_to_date'));
+      } else if (reason === 'units_differ') {
+        showInfo($_('food_editor.toast.usda_units_differ', { values: { unit: food.unit } }));
+      } else {
+        showInfo($_('food_editor.toast.usda_no_nutrition'));
+      }
+    } catch(e) {
+      showError($_('food_editor.toast.refresh_failed', { values: { error: e.message } }));
+    } finally { downloading = false; }
+  }
+
   // ── Scan Label (AI vision) ──────────────────────────────────────────────────
-  // Camera flow: user taps the icon in the Nutrition card header, takes a photo
+  // User taps the icon in the Nutrition card header, takes or picks a photo
   // of the food's nutrition label, the configured AI provider extracts values,
   // and OVERWRITES the form's nutrition fields (the label is the source of
   // truth in this moment, unlike Refresh from OFF, which updates only what OFF has).
   // Gated on $aiEffectivelyEnabled — button is hidden when AI isn't configured.
   let scanningLabel = false;
-  let scanLabelFileInput;
+  let labelSourceOpen = false;
+  $: labelSources = [
+    { value: 'camera',  label: $_('attach_image.camera'),  icon: 'photo_camera' },
+    { value: 'gallery', label: $_('attach_image.gallery'), icon: 'photo_library' },
+  ];
 
-  async function _captureLabelPhoto() {
-    if (isNative) {
-      try {
-        const { Camera, CameraResultType, CameraSource } = await import('@capacitor/camera');
-        const photo = await Camera.getPhoto({
-          quality: 80, resultType: CameraResultType.Base64,
-          source: CameraSource.Camera, width: 1600,
-        });
-        return { base64: photo.base64String, mimeType: `image/${photo.format || 'jpeg'}` };
-      } catch {
-        return null;
-      }
-    }
-    // Web: trigger the hidden file input + camera capture attribute and resolve
-    // on change. The element lives in the template below.
-    return new Promise((resolve) => {
-      const handler = (e) => {
-        scanLabelFileInput.removeEventListener('change', handler);
-        const file = e.target.files?.[0];
-        if (!file) { resolve(null); return; }
-        const reader = new FileReader();
-        reader.onload = () => {
-          const dataUrl = reader.result;
-          // dataUrl: data:image/jpeg;base64,XXXX → split into mime + base64
-          const m = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
-          if (!m) { resolve(null); return; }
-          resolve({ mimeType: m[1], base64: m[2] });
-        };
-        reader.readAsDataURL(file);
-      };
-      scanLabelFileInput.addEventListener('change', handler);
-      scanLabelFileInput.value = '';
-      scanLabelFileInput.click();
-    });
+  function startLabelScan() {
+    if (scanningLabel) return;
+    if (asksForSource()) labelSourceOpen = true;
+    else scanLabel(false);
   }
 
   function _buildLabelMessages(provider, image) {
@@ -498,12 +548,13 @@
       '  per_serving (boolean, true if the listed values are per serving, false if per 100g),',
       '  calories (kcal), kilojoules (kJ),',
       '  fat (g), saturated-fat (g), trans-fat (g), polyunsaturated-fat (g), monounsaturated-fat (g),',
-      '  carbohydrates (g), sugars (g), added-sugars (g), fiber (g),',
+      '  carbohydrates (g), sugars (g), added-sugars (g), starch (g), fiber (g),',
       '  proteins (g),',
       '  sodium (mg), salt (g), potassium (mg), cholesterol (mg),',
       '  calcium (mg), iron (mg), magnesium (mg), zinc (mg), phosphorus (mg),',
       '  vitamin-d (µg), vitamin-a (µg), vitamin-c (mg), vitamin-e (mg), vitamin-k (µg),',
-      '  b1 (mg), b2 (mg), b3 (mg), b6 (mg), b9 (µg), b12 (µg),',
+      '  b1 (mg), b2 (mg), b3 (mg), b6 (mg), b9 (µg), b12 (µg), b5 (mg, pantothenic acid),',
+      '  iodine (µg), selenium (µg), copper (mg), manganese (mg), choline (mg),',
       '  caffeine (mg), alcohol (g)',
       'Use numbers, not strings. Use the units specified, not the label\'s.',
       'No commentary, no markdown — JSON only.',
@@ -537,9 +588,8 @@
     return null;
   }
 
-  async function scanLabel() {
-    if (scanningLabel) return;
-    const image = await _captureLabelPhoto();
+  async function scanLabel(fromCamera) {
+    const image = await pickLabelPhoto(fromCamera);
     if (!image || !image.base64) return;
     scanningLabel = true;
     // #158: hold a screen wake lock while the model reads the label.
@@ -627,7 +677,11 @@
     // Capture the pre-overlay state so the banner's Discard button can
     // reset the form to what actually came from the server (or empty,
     // for the "add new" path).
-    _serverBaseline = { ...food };
+    _serverBaseline = draftBase(food);
+    _keptServing = keptServingOf(editorState.foodPrefill || (params && params.id ? food : null));
+    // What the form opened with: a field that differs from it was changed
+    // here (a draft brought back counts as changed).
+    if (typeof food.id === 'number' && !food._shared_by) _opened = JSON.parse(JSON.stringify(food));
     try {
       const _draft = loadDraft(_draftKey);
       // A scan of an unknown barcode shares the blank-item draft (#157: a
@@ -636,7 +690,7 @@
       const _otherScan = editorState.foodPrefill?.barcode && _draft?.barcode
         && String(_draft.barcode) !== String(editorState.foodPrefill.barcode);
       if (_draft && typeof _draft === 'object' && Object.keys(_draft).length > 0 && !_otherScan) {
-        food = { ...food, ..._draft };
+        food = applyDraft(food, _draft);
         _draftRestored = true;
       }
     } catch { /* draft parse issues fall through to server-loaded state */ }
@@ -669,10 +723,43 @@
 
   });
 
+  // Android: a sync that changed this food (on the web, another phone)
+  // fills in the fields not changed here; what you changed stays yours.
+  // Deleted elsewhere, it says so, and Save is off (it would bring back a
+  // food deleted on purpose).
+  let _opened = null;
+  let _gone = false;
+  let _syncSeq = 0;
+  function _formOfFood(row) {
+    const flat = row.nutrition && typeof row.nutrition === 'object' ? { ...row.nutrition } : {};
+    return { ...JSON.parse(JSON.stringify(_blankFood)), ...row, ...flat };
+  }
+  async function _takeSynced() {
+    if (!_opened || _gone || saving || typeof food.id !== 'number') return;
+    const seq = ++_syncSeq;
+    let row;
+    try { row = await NtApi.getFood(food.id); } catch { return; /* what is shown stays */ }
+    if (seq !== _syncSeq || saving || !_opened) return;
+    if (!row || row.deleted_at) { _gone = true; return; }
+    const fresh = _formOfFood(row);
+    const took = takeUntouched(food, _opened, fresh);
+    food = took.form;
+    _opened = took.opened;
+    // Discarding a restored draft goes back to this copy.
+    if (_serverBaseline) _serverBaseline = draftBase(fresh);
+    // The amounts the link scales from follow, unless you changed one.
+    const scaled = new Set(['portion', 'unit', ..._allNuts().map(n => n.id)]);
+    if (linked && !took.touched.some(k => scaled.has(k))) takeSnapshot();
+  }
+  onMount(() => onSynced(['foods'], () => { _takeSynced(); }));
+
   // Read-only when viewing someone else's shared food. Server returns 403 on
   // PUT regardless, but locking the UI prevents the user from typing into a
   // form that won't save and gives them a single clear action: Save a Copy.
   $: _readOnly = !!food._shared_by;
+  // Share (one item, as Bulk Share does a category): when an admin has sharing on.
+  let _shareOpen = false;
+  $: _canShare = $sharingOn && $userMgmtActive && !(isNative && !getServerUrl());
 
   // Issues #69 + #70: gate the basis / serving units / density editor on
   // an opt-in toggle so the fields stay hidden for users who never need
@@ -710,6 +797,7 @@
   }
 
   async function save() {
+    if (_gone) return;
     if (!food.name.trim()) {
       showError($_('food_editor.errors.name_required'));
       return;
@@ -738,12 +826,17 @@
         if (Object.keys(flags).length) _nutrition._derived = flags;
       }
       const item = { ...food, nutrition: _nutrition };
-      const saved = food.id
-        ? await NtApi.updateFood(food.id, item)
-        : await NtApi.createFood(item);
-      item.id = saved.id;
-      // If called from diary pick mode, also add to diary
+      // If called from diary pick mode, also add to diary. The food keeps its
+      // own serving there; the amount typed is what's logged (#348).
       const ctx = editorState.foodDiaryCtx;
+      const toSave = ctx ? atKeptServing(item, _keptServing) : item;
+      // Sharing is set by Share (or Bulk Share), never by saving: an older
+      // copy here (a draft, an older load) must not undo it.
+      const { visibility: _v, _specific_users: _s, ...changes } = toSave;
+      const saved = food.id
+        ? await NtApi.updateFood(food.id, changes)
+        : await NtApi.createFood(toSave);
+      item.id = saved.id;
       if (ctx) {
         const { addDiaryItem } = await import('../stores/diary.js');
         await addDiaryItem(
@@ -794,7 +887,9 @@
     // Suppress the reactive persist for the assignment that follows,
     // then re-enable after Svelte's tick has settled.
     _draftReady = false;
-    if (_serverBaseline) food = { ..._serverBaseline };
+    if (_serverBaseline) food = draftBase(_serverBaseline);
+    // Nothing is changed here any more: a sync fills in every field again.
+    if (_opened) _opened = JSON.parse(JSON.stringify(food));
     clearDraft(_draftKey);
     _draftRestored = false;
     tick().then(() => { _draftReady = true; });
@@ -852,6 +947,11 @@
         <span class="material-symbols-rounded">{food.favorite ? 'favorite' : 'favorite_border'}</span>
       </button>
     {/if}
+    {#if food.id && !_readOnly && _canShare}
+      <button class="btn-icon" on:click={() => _shareOpen = true} aria-label={$_('share_item.button')} title={$_('share_item.button')}>
+        <span class="material-symbols-rounded">share</span>
+      </button>
+    {/if}
     {#if _readOnly}
       <button class="btn btn-primary" style="height:36px;padding:0 14px;font-size:13px;white-space:nowrap"
         on:click={saveAsCopy} disabled={saving}>
@@ -859,7 +959,7 @@
       </button>
     {:else}
       <button class="btn btn-primary" style="height:36px;padding:0 16px;font-size:13px"
-        on:click={save} disabled={saving}>
+        on:click={save} disabled={saving || _gone}>
         {saving ? 'Saving…' : 'Save'}
       </button>
     {/if}
@@ -924,7 +1024,7 @@
 
     <!-- Camera popup -->
     {#if showCamera}
-      <div class="cam-overlay" role="dialog" aria-modal="true" use:portal use:closeOnBack={stopCamera}>
+      <div class="cam-overlay" use:darkBars role="dialog" aria-modal="true" use:portal use:closeOnBack={stopCamera}>
         <div class="cam-popup">
           <div class="cam-header">
             <span class="cam-title">{$_('food_editor.take_photo')}</span>
@@ -964,6 +1064,12 @@
     <!-- Restored-draft banner (#157 followup). Only visible when a
          draft was overlaid at mount; Discard resets the form to the
          server-loaded (or empty) baseline and clears the draft store. -->
+    {#if _gone}
+      <div class="draft-restored-banner" role="status">
+        <span class="material-symbols-rounded">delete</span>
+        <span class="draft-restored-text">{$_('food_editor.gone')}</span>
+      </div>
+    {/if}
     {#if _draftRestored}
       <div class="draft-restored-banner">
         <span class="material-symbols-rounded">history</span>
@@ -1105,12 +1211,29 @@
               </span>
               {contributing ? 'Uploading…' : offSuccess ? 'Submitted!' : offProductExists ? 'View on OFF' : 'Share to OFF'}
             </button>
-            <button class="btn btn-secondary" style="flex:1"
-              on:click={downloadFromOFF} disabled={downloading}>
-              <span class="material-symbols-rounded" style="font-size:15px;vertical-align:middle;margin-right:4px">download</span>
-              {downloading ? 'Loading…' : downloadSuccess ? 'Updated!' : 'Refresh from OFF'}
-            </button>
+            {#if usdaId}
+              <button class="btn btn-secondary" style="flex:1"
+                on:click={downloadFromUSDA} disabled={downloading}>
+                <span class="material-symbols-rounded" style="font-size:15px;vertical-align:middle;margin-right:4px">download</span>
+                {downloading ? 'Loading…' : downloadSuccess ? 'Updated!' : $_('food_editor.refresh_usda')}
+              </button>
+            {:else}
+              <button class="btn btn-secondary" style="flex:1"
+                on:click={downloadFromOFF} disabled={downloading}>
+                <span class="material-symbols-rounded" style="font-size:15px;vertical-align:middle;margin-right:4px">download</span>
+                {downloading ? 'Loading…' : downloadSuccess ? 'Updated!' : 'Refresh from OFF'}
+              </button>
+            {/if}
           </div>
+          {#if offNeedsAccount}
+            <OffAccountInline on:saved={() => { offNeedsAccount = false; shareOrViewOnOFF(); }} />
+          {/if}
+          {#if offPhotoFailed}
+            <div class="off-prepared-notice" role="status">
+              <span class="material-symbols-rounded" aria-hidden="true">info</span>
+              <div class="off-prepared-body"><p>{$_('food_editor.off_share.photo_failed')}</p></div>
+            </div>
+          {/if}
           {#if _offNotice}
             <div class="off-prepared-notice" role="status">
               <span class="material-symbols-rounded" aria-hidden="true">info</span>
@@ -1191,19 +1314,21 @@
       <div class="editor-card-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
         <span>{$_('food_editor.card_nutrition')}</span>
         {#if $aiEffectivelyEnabled}
-          <button class="scan-label-btn" on:click={scanLabel} disabled={scanningLabel}
+          <button class="scan-label-btn" on:click={startLabelScan} disabled={scanningLabel}
             title={$_('food_editor.scan_label_title')}
-            aria-label="Scan nutrition label">
+            aria-label={$_('food_editor.scan_label')}>
             <span class="material-symbols-rounded scan-icon" class:spin={scanningLabel}>
               {scanningLabel ? 'progress_activity' : 'document_scanner'}
             </span>
-            <span>{scanningLabel ? 'Scanning…' : 'Scan Label'}</span>
+            <span>{scanningLabel ? $_('food_editor.scanning_label') : $_('food_editor.scan_label')}</span>
           </button>
         {/if}
       </div>
-      <!-- Hidden file input for the web Scan Label flow. On native we go
-           through @capacitor/camera directly. -->
-      <input bind:this={scanLabelFileInput} type="file" accept="image/*" capture="environment" style="display:none" />
+      <!-- What the numbers below are for: values typed per 100 g with a
+           60 g serving otherwise save as per 60 g unnoticed (#298). -->
+      {#if parseDecimal(food.portion) > 0}
+        <div class="form-hint values-for">{$_('food_editor.values_for', { values: { amount: `${String(food.portion).trim()} ${food.unit || ''}`.trim() } })}</div>
+      {/if}
       <!-- Nutrition fields grid. Single column on mobile / narrow
            so labels + inputs stack full-width. At ≥1024px (desktop
            editor pane) it becomes a 2-column grid so pairs like
@@ -1222,10 +1347,10 @@
           in:slide|local={{ duration: $disableAnimations ? 0 : 180 }}
           out:slide|local={{ duration: $disableAnimations ? 0 : 140 }}>
           <label class="form-label">
-            {_kjMode ? 'Energy' : n.label} ({_kjMode ? 'kJ' : n.unit})
+            {_kjMode ? $_('food_editor.energy') : tr('nutriments', n.id, n.label, $locale)} ({_kjMode ? 'kJ' : n.unit})
             {#if (n.id === 'sodium' || n.id === 'salt') && food._derived && food._derived[n.id]}
               <span class="material-symbols-rounded" style="font-size:14px;color:var(--text-3);vertical-align:middle;margin-left:2px"
-                title={n.id === 'sodium' ? 'Auto-calculated from salt (× 400 mg/g)' : 'Auto-calculated from sodium (÷ 400)'}>calculate</span>
+                title={n.id === 'sodium' ? $_('food_editor.derived.sodium_from_salt') : $_('food_editor.derived.salt_from_sodium')}>calculate</span>
             {/if}
           </label>
           {#if _kjMode}
@@ -1253,6 +1378,13 @@
 
 <!-- Inline barcode scanner — fired by the scan button next to the Barcode field -->
 <BarcodeScanner bind:open={editorScannerOpen} on:scan={onEditorScan} on:close={() => editorScannerOpen = false} />
+
+<!-- Where Scan Label's picture comes from. -->
+<ActionSheet bind:open={labelSourceOpen} title={$_('food_editor.scan_label')} actions={labelSources}
+  on:select={e => scanLabel(e.detail.value === 'camera')} />
+
+<!-- Share this food: the same choice as Bulk Share (only when an admin has sharing on). -->
+<ShareSheet bind:open={_shareOpen} kind="foods" item={food} on:shared={(e) => { food.visibility = e.detail.visibility; food = food; }} />
 
 <style>
   /* Indented sub-nutrient rows — Saturated Fat under Total Fat, Sugars
@@ -1475,6 +1607,7 @@
     color: var(--text-3);
     line-height: 1.4;
   }
+  .values-for { margin: 0 0 12px; }
   .alt-units {
     display: flex; flex-direction: column; gap: 8px;
   }

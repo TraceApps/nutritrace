@@ -8,6 +8,9 @@
 import db from '../db.js';
 import { logger } from '../logger.js';
 import { fetchChecked, serviceBase } from './ssrf-guard.js';
+import { userWeeklyRange } from './weekly-range.js';
+import { readSettingRaw } from './secret-settings.js';
+import { defaultFor } from './instance-defaults.js';
 
 // Push services (Gotify, ntfy, Apprise) usually live on the home network,
 // so that's allowed for every account; the address is still checked on
@@ -40,7 +43,7 @@ try {
 function _getUserSetting(userId, key) {
   const row = db.prepare('SELECT value FROM user_settings WHERE user_id = ? AND key = ?').get(userId, key);
   if (!row?.value) return '';
-  try { return JSON.parse(row.value); } catch { return row.value; }
+  return readSettingRaw(key, row.value);
 }
 
 function _isEnabled(userId, key) {
@@ -135,6 +138,14 @@ export async function pushNotify(userId, settingKey, title, message, priority = 
   return _pushToService(userId, title, message, priority);
 }
 
+/** Same, for a notification that is on until the person turns it off
+ *  (coaching: a setting never saved counts as on). */
+export async function pushNotifyDefaultOn(userId, settingKey, title, message, priority = 5) {
+  const v = _getUserSetting(userId, settingKey);
+  if (v === false || v === 'false') return;
+  return _pushToService(userId, title, message, priority);
+}
+
 // Persistent per-day dedup — prevents the same notification firing multiple times
 // for the same event on the same day (e.g., steps hit goal → every Fitbit sync would
 // re-fire without this). Stored in app_config so it survives server restarts.
@@ -195,20 +206,26 @@ export function notifyStepGoal(userId, steps, goal) {
 }
 
 export async function sendWeeklySummary(userId) {
+  // The last 7 days, or with a First Day of Week chosen, the same whole
+  // week the email covers (#232, lib/weekly-range.js).
+  const week = userWeeklyRange(userId);
+  const span = week ? `date >= ? AND date <= ?` : `date >= date('now','-7 days')`;
+  const spanArgs = week ? [week.from, week.to] : [];
+  const spanTo = week ? `date >= ? AND date <= ?` : `date >= date('now','-7 days') AND date <= date('now')`;
   const rows = db.prepare(
     `SELECT metric_type, AVG(value) as avg FROM wellness_data
-     WHERE user_id=? AND source='fitbit' AND date >= date('now','-7 days')
+     WHERE user_id=? AND source='fitbit' AND ${span}
      AND metric_type IN ('steps','calories_out','sleep_duration_min')
      GROUP BY metric_type`
-  ).all(userId);
+  ).all(userId, ...spanArgs);
 
   const m = {};
   for (const r of rows) m[r.metric_type] = r.avg;
 
-  let energyUnit = 'kcal';
+  let energyUnit = defaultFor('energyUnit', 'kcal');
   try {
     const euRow = db.prepare(`SELECT value FROM user_settings WHERE user_id=? AND key='energyUnit'`).get(userId);
-    energyUnit = JSON.parse(euRow?.value || '"kcal"') || 'kcal';
+    if (euRow?.value) energyUnit = JSON.parse(euRow.value) || energyUnit;
   } catch {}
   const _isKj = energyUnit === 'kJ';
 
@@ -232,9 +249,9 @@ export async function sendWeeklySummary(userId) {
       const doneRow = db.prepare(
         `SELECT COUNT(*) AS n FROM diary
           WHERE user_id = ? AND completed_at IS NOT NULL
-            AND date >= date('now','-7 days') AND date <= date('now')
+            AND ${spanTo}
             AND deleted_at IS NULL`
-      ).get(userId);
+      ).get(userId, ...spanArgs);
       const done = Number(doneRow?.n || 0);
       if (done > 0) {
         parts.push(`Marked complete: ${done} of 7 days`);

@@ -15,6 +15,7 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
+        android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="true"
         android:theme="@style/AppTheme">
 
@@ -30,6 +31,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
 
             <!-- Health Connect permissions rationale -->
             <intent-filter>
@@ -46,9 +48,26 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="nutritrace" android:host="callback" />
                 <data android:scheme="nutritrace" android:host="oidc-callback" />
+                <!-- Not nutritrace://new: the app icon's shortcuts (#278) open it
+                     with explicit intents, and no web page needs to. -->
             </intent-filter>
 
         </activity>
+
+        <!-- The app icon's shortcuts open this first (AppShortcutActivity.java).
+             Launchers start a shortcut with a fresh task; aimed at MainActivity,
+             that restarted the running app and reloaded its page. This one has
+             a task of its own, shows nothing, stays out of Recents and hands
+             the nutritrace://new/<kind> link to MainActivity (singleTask, so the
+             running app gets it in onNewIntent). Exported so the launcher can
+             open it; it opens nothing but MainActivity. -->
+        <activity
+            android:name=".AppShortcutActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true" />
 
         <!-- Health Connect: activity-alias for Android 14+ framework integration -->
         <activity-alias
@@ -128,7 +147,7 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- Required for in-app update: hand APK to system installer via
          Intent.ACTION_VIEW / FileProvider (@capacitor-community/file-opener).
@@ -149,6 +168,7 @@
     <uses-permission android:name="android.permission.health.READ_ACTIVE_CALORIES_BURNED" />
     <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
     <uses-permission android:name="android.permission.health.READ_RESTING_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE_VARIABILITY" />
     <uses-permission android:name="android.permission.health.READ_SLEEP" />
     <uses-permission android:name="android.permission.health.READ_WEIGHT" />
     <uses-permission android:name="android.permission.health.READ_EXERCISE" />
@@ -163,4 +183,8 @@
     <uses-permission android:name="android.permission.health.READ_BODY_TEMPERATURE" />
     <uses-permission android:name="android.permission.health.READ_BASAL_METABOLIC_RATE" />
     <uses-permission android:name="android.permission.health.READ_VO2_MAX" />
+    <!-- Lets the hourly sync read Health Connect with the app closed (#294,
+         HealthBackgroundPlugin.kt). Without it, reads work only while the
+         app is in front. -->
+    <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
 </manifest>

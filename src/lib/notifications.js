@@ -7,6 +7,8 @@
 
 import { settingPrefix } from './setting-key.js';
 import { isNative, resolveAssetUrl } from './platform.js';
+import { SECRET_SET } from './secret-set.js';
+import { resolveGoalFor, goalBoundsFor, effectiveCalorieGoal, MACRO_DENSITY } from './goal-resolver.js';
 import { LocalNotifications } from '@capacitor/local-notifications';
 
 // Verbose notification logs gated on dev OR opt-in verbose mode
@@ -313,6 +315,22 @@ const GOAL_UNITS = {
   active_minutes: 'min', distance_km: 'km', calories_out: 'kcal',
 };
 
+/** The day's calorie goal, for calories and for percent macros: the Diary's, Dynamic and Adaptive included (#375). */
+async function _calorieGoalFor(goals, day) {
+  const fixed = resolveGoalFor(goals.calories, day) ?? 2000;
+  const mode = _getSetting('calorieGoalMode', 'fixed');
+  let caloriesOut, tdee;
+  try {
+    const { NtApi } = await import('./api.js');
+    if (mode === 'dynamic') caloriesOut = (await NtApi.get(`/api/wellness/calories-out?date=${day}`)).calories_out;
+    if (mode === 'adaptive') {
+      const r = await NtApi.get('/api/goals/adaptive-tdee');
+      if (r?.ready) tdee = r.tdee;
+    }
+  } catch { /* no figure: the fixed goal, as in the Diary */ }
+  return effectiveCalorieGoal(fixed, { mode, factor: _getSetting('calorieGoalFactor', 1), caloriesOut, tdee });
+}
+
 /**
  * Check all goals against current values and fire notifications for any that are met.
  * @param {Object} goals — the user's goals object { calories: { min, max }, proteins: { min }, ... }
@@ -336,15 +354,32 @@ export async function checkGoals(goals, values) {
   _resetCelebrations();
   _dlog('[notifications] checkGoals:', { goals: Object.keys(goals), values: Object.keys(values) });
 
-  for (const [key, goal] of Object.entries(goals)) {
-    if (!goal) continue;
+  const day = new Date().toLocaleDateString('sv-SE');
+  const movingCalGoal = _getSetting('calorieGoalMode', 'fixed') !== 'fixed';
+  const needsCalGoal = Object.entries(goals).some(([key, g]) => g && values[key] != null && !_celebratedToday.has(`${key}_${day}`)
+    && (key === 'calories' ? movingCalGoal : g.isPercent && MACRO_DENSITY[key]));
+  const calGoal = needsCalGoal ? await _calorieGoalFor(goals, day) : null;
+
+  for (const [key, rawGoal] of Object.entries(goals)) {
+    if (!rawGoal) continue;
     const val = values[key];
     if (val == null) continue;
 
+    // Percent macros and per-weekday goals resolve to today's target in the
+    // same units as `val` (#375); `goal` has min/max already converted.
+    const goal = { ...rawGoal, ...goalBoundsFor(rawGoal, day, calGoal, MACRO_DENSITY[key]) };
+    // With Dynamic or Adaptive, the calorie goal is that day's figure, as in
+    // the Diary and the goal.achieved webhook, not the fixed one saved.
+    if (key === 'calories' && movingCalGoal) {
+      if (goal.max != null) { goal.max = calGoal; goal.min = null; }
+      else if (goal.min != null) goal.min = calGoal;
+    }
     const target = goal.min ?? goal.max;
-    if (target == null) continue;
+    // No target, or a figure of 0 (Dynamic after a day with no burn recorded):
+    // nothing to reach, as for the goal.achieved webhook.
+    if (!(target > 0)) continue;
 
-    const celebKey = `${key}_${new Date().toLocaleDateString('sv-SE')}`;
+    const celebKey = `${key}_${day}`;
     if (_celebratedToday.has(celebKey)) { _dlog(`[notifications] ${key} already celebrated`); continue; }
 
     _dlog(`[notifications] checking ${key}: val=${val}, min=${goal.min}, max=${goal.max}`);
@@ -412,6 +447,30 @@ export async function checkStepGoal(steps, goal) {
 // ── Gotify push ─────────────────────────────────────────────────────────────
 
 /** Send a notification via Gotify server */
+// The Gotify and ntfy tokens stay on a server with accounts, which sends the
+// app only a placeholder for them (TraceApps/cooktrace#92). A phone holding
+// the token itself (no server, a server without accounts, or one just typed
+// in) calls the service as before; one with only the placeholder sends
+// through the server, as the web app always does.
+const _direct = (token) => isNative && token !== SECRET_SET;
+async function _viaServer(service, title, message, priority) {
+  const { apiUrl, getAuthToken } = await import('./platform.js');
+  const headers = { 'Content-Type': 'application/json' };
+  if (isNative) {
+    // A phone signs in with its token (cookies don't last in the WebView).
+    const token = getAuthToken();
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+  } else {
+    const csrf = localStorage.getItem('nt:csrf');
+    if (csrf) headers['X-CSRF-Token'] = csrf;
+  }
+  const res = await fetch(apiUrl('/api/settings/push-test'), {
+    method: 'POST', credentials: 'include', headers,
+    body: JSON.stringify({ service, title, message, priority }),
+  });
+  if (!res.ok) throw new Error(`${service} proxy ${res.status}`);
+}
+
 /** Send push notification via the user's configured service */
 export async function sendPush(service, title, message, priority = 5) {
   switch (service) {
@@ -440,20 +499,15 @@ export async function sendNtfy(url, topic, token, title, message, priority = 5) 
   const headers = { 'Title': title, 'Priority': String(Math.min(5, priority)) };
   if (token) headers['Authorization'] = `Bearer ${token}`;
 
-  if (isNative) {
-    const { CapacitorHttp } = await import('@capacitor/core');
-    const resp = await CapacitorHttp.post({ url: endpoint, headers, data: message });
+  if (_direct(token)) {
+    // Android's CapacitorHttp sends no body at all without a Content-Type,
+    // and ntfy then shows "triggered" in place of the message.
+    headers['Content-Type'] = 'text/plain; charset=utf-8';
+    const { NativeHttp } = await import('./native-http.js');
+    const resp = await NativeHttp.post({ url: endpoint, headers, data: message });
     if (resp.status < 200 || resp.status >= 300) throw new Error(`ntfy ${resp.status}`);
   } else {
-    const { apiUrl } = await import('./platform.js');
-    const csrf = localStorage.getItem('nt:csrf');
-    // Proxy through server on PWA
-    const res = await fetch(apiUrl('/api/settings/push-test'), {
-      method: 'POST', credentials: 'include',
-      headers: { 'Content-Type': 'application/json', ...(csrf ? { 'X-CSRF-Token': csrf } : {}) },
-      body: JSON.stringify({ service: 'ntfy', title, message, priority }),
-    });
-    if (!res.ok) throw new Error(`ntfy proxy ${res.status}`);
+    await _viaServer('ntfy', title, message, priority);
   }
 }
 
@@ -464,8 +518,8 @@ export async function sendApprise(url, tag, title, message, priority = 5) {
   const endpoint = `${url.replace(/\/+$/, '')}/notify`;
 
   if (isNative) {
-    const { CapacitorHttp } = await import('@capacitor/core');
-    const resp = await CapacitorHttp.post({ url: endpoint, headers: { 'Content-Type': 'application/json' }, data: body });
+    const { NativeHttp } = await import('./native-http.js');
+    const resp = await NativeHttp.post({ url: endpoint, headers: { 'Content-Type': 'application/json' }, data: body });
     if (resp.status < 200 || resp.status >= 300) throw new Error(`Apprise ${resp.status}`);
   } else {
     const { apiUrl } = await import('./platform.js');
@@ -483,10 +537,10 @@ export async function sendGotify(url, token, title, message, priority = 5) {
   if (!url || !token) throw new Error('Gotify URL and token required');
   const endpoint = `${url.replace(/\/+$/, '')}/message?token=${encodeURIComponent(token)}`;
 
-  if (isNative) {
-    // Native: CapacitorHttp bypasses CORS — call Gotify directly
-    const { CapacitorHttp } = await import('@capacitor/core');
-    const resp = await CapacitorHttp.post({
+  if (_direct(token)) {
+    // A phone holding the token: CapacitorHttp calls Gotify directly.
+    const { NativeHttp } = await import('./native-http.js');
+    const resp = await NativeHttp.post({
       url: endpoint,
       headers: { 'Content-Type': 'application/json' },
       data: { title, message, priority },
@@ -495,16 +549,7 @@ export async function sendGotify(url, token, title, message, priority = 5) {
       throw new Error(`Gotify ${resp.status}`);
     }
   } else {
-    // PWA: use server proxy to avoid CORS
-    const { apiUrl } = await import('./platform.js');
-    const csrf = localStorage.getItem('nt:csrf');
-    const res = await fetch(apiUrl('/api/settings/push-test'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', ...(csrf ? { 'X-CSRF-Token': csrf } : {}) },
-      body: JSON.stringify({ service: 'gotify', title, message, priority }),
-    });
-    if (!res.ok) throw new Error(`Gotify proxy ${res.status}`);
+    await _viaServer('gotify', title, message, priority);
   }
 }
 

@@ -1,29 +1,27 @@
 import nodemailer from 'nodemailer';
 import db from './db.js';
 import { logger } from './logger.js';
+import { userWeeklyRange } from './lib/weekly-range.js';
+import { defaultFor } from './lib/instance-defaults.js';
 
 /** Seed app_config from env vars at startup (env vars take priority) */
 export function seedSmtpFromEnv() {
   const map = {
-    SMTP_HOST:   'smtp_host',
-    SMTP_PORT:   'smtp_port',
-    SMTP_SECURE: 'smtp_secure',
-    SMTP_USER:   'smtp_user',
-    SMTP_PASS:   'smtp_pass',
-    SMTP_FROM:   'smtp_from',
+    SMTP_HOST: 'smtp_host', SMTP_PORT: 'smtp_port', SMTP_SECURE: 'smtp_secure',
+    SMTP_USER: 'smtp_user', SMTP_PASS: 'smtp_pass', SMTP_FROM:   'smtp_from',
   };
-  const upsert = db.prepare(
-    'INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
-  );
-  let locked = false;
+  const upsert = db.prepare('INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+  // Only lock if the primary SMTP_HOST is actually set (non-empty).
+  // Other vars like SMTP_PORT may have docker-compose defaults that
+  // shouldn't trigger the lock on their own.
+  const hostVal = process.env.SMTP_HOST;
+  const locked = hostVal != null && hostVal !== '';
   for (const [envKey, dbKey] of Object.entries(map)) {
-    if (process.env[envKey] != null) {
-      upsert.run(dbKey, process.env[envKey]);
-      locked = true;
-    }
+    const val = process.env[envKey];
+    if (val != null && val !== '') upsert.run(dbKey, val);
   }
-  // Store lock flag so clients can disable the UI fields
   if (locked) upsert.run('smtp_env_locked', 'true');
+  else db.prepare("DELETE FROM app_config WHERE key = 'smtp_env_locked'").run();
 }
 
 export function isSmtpEnvLocked() {
@@ -307,6 +305,57 @@ export async function sendInvite(email, inviteUrl, inviterName) {
   });
 }
 
+// ── Two-step sign-in changed (#222) ────────────────────────────────────────
+// Turned on or off, reset, new recovery codes, a recovery code used: said so
+// the person notices a change they didn't make. Never a code or a secret.
+export async function sendTwoStepNotice(email, { title, message, appUrl }) {
+  if (!email) return;
+  let origin = '';
+  try { origin = appUrl ? new URL(appUrl).origin : ''; } catch { origin = ''; }
+  const body = `
+    ${greeting(null)}
+    <p class="nt-heading" style="margin:0 0 10px;font-size:20px;font-weight:700;color:#FFFFFF;line-height:1.3;">
+      ${_escapeHtml(title)}
+    </p>
+    <p class="nt-body-txt" style="margin:0 0 16px;font-size:15px;color:#8A93A8;line-height:1.7;">
+      ${_escapeHtml(message)}
+    </p>
+    <p class="nt-body-txt" style="margin:0 0 28px;font-size:15px;color:#8A93A8;line-height:1.7;">
+      If this wasn&rsquo;t you, change your password and tell your NutriTrace admin.
+    </p>
+    ${appUrl ? ctaButton(appUrl, 'Open NutriTrace') : ''}`;
+  await sendMail({
+    to: email,
+    subject: `NutriTrace: ${title}`,
+    html: emailWrapper(origin, body, null, message),
+    text: `${message}\n\nIf this wasn't you, change your password and tell your NutriTrace admin.${appUrl ? `\n\n${appUrl}` : ''}`,
+  });
+}
+
+// ── Coaching: a new message ────────────────────────────────────────────────
+// Only that there is one and who sent it: the message itself stays in the app.
+// At most once per 30 minutes per conversation (lib/coaching-messages.js).
+export async function sendCoachMessage(email, senderName, appUrl) {
+  const origin = new URL(appUrl).origin;
+  const who = `<strong style="color:#FFFFFF;">${_escapeHtml(senderName || 'Someone')}</strong>`;
+  const body = `
+    ${greeting(null)}
+    <p class="nt-heading" style="margin:0 0 10px;font-size:20px;font-weight:700;color:#FFFFFF;line-height:1.3;">
+      New Message
+    </p>
+    <p class="nt-body-txt" style="margin:0 0 32px;font-size:15px;color:#8A93A8;line-height:1.7;">
+      ${who} sent you a message in NutriTrace. Open the app to read it.
+    </p>
+    ${ctaButton(appUrl, 'Open NutriTrace')}
+    ${fallbackUrl(appUrl)}`;
+  await sendMail({
+    to: email,
+    subject: `New message from ${senderName || 'your coach'}`,
+    html: emailWrapper(origin, body, null, 'You get this because you turned on email for new coaching messages. Turn it off in Settings, Notifications.'),
+    text: `${senderName || 'Someone'} sent you a message in NutriTrace. Open the app to read it:\n${appUrl}\n\nTurn these emails off in Settings, Notifications.`,
+  });
+}
+
 // ── Food Shared With You ───────────────────────────────────────────────────
 // Fired when a user grants another user access to a food via the per-user
 // share dialog. Best-effort; the share succeeds even if the email fails.
@@ -393,11 +442,18 @@ export async function sendWeeklySummaryEmail(userId, origin) {
     const toEmail  = user.email;
     const name     = user.full_name || user.username || 'there';
 
-    // Date range: last 7 days
-    const toDate   = new Date();
-    const fromDate = new Date(toDate); fromDate.setDate(toDate.getDate() - 6);
-    const fromStr  = fromDate.toISOString().slice(0, 10);
-    const toStr    = toDate.toISOString().slice(0, 10);
+    // Date range: last 7 days, or with a First Day of Week chosen, the
+    // latest whole week by it (#232, lib/weekly-range.js).
+    let toDate   = new Date();
+    let fromDate = new Date(toDate); fromDate.setDate(toDate.getDate() - 6);
+    let fromStr  = fromDate.toISOString().slice(0, 10);
+    let toStr    = toDate.toISOString().slice(0, 10);
+    const week = userWeeklyRange(userId);
+    if (week) {
+      fromStr = week.from; toStr = week.to;
+      fromDate = new Date(`${week.from}T12:00:00`);
+      toDate   = new Date(`${week.to}T12:00:00`);
+    }
 
     // ── Nutrition averages from diary ─────────────────────────────────────
     const diaryRows = db.prepare(
@@ -417,8 +473,8 @@ export async function sendWeeklySummaryEmail(userId, origin) {
 
     // Energy unit preference (display only; storage stays kcal)
     const euRow = db.prepare(`SELECT value FROM user_settings WHERE user_id=? AND key='energyUnit'`).get(userId);
-    let energyUnit = 'kcal';
-    try { energyUnit = JSON.parse(euRow?.value || '"kcal"') || 'kcal'; } catch {}
+    let energyUnit = defaultFor('energyUnit', 'kcal');
+    try { if (euRow?.value) energyUnit = JSON.parse(euRow.value) || energyUnit; } catch {}
     const _isKj = energyUnit === 'kJ';
     const _eUnit = _isKj ? 'kJ' : 'kcal';
     const _toE = (kcal) => kcal == null ? null : (_isKj ? Math.round(kcal * 4.184) : Math.round(kcal));

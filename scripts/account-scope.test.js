@@ -47,7 +47,7 @@ function seed() {
 test("a diary item doesn't take another account's food details", (t) => {
   if (!helpers) return t.skip('better-sqlite3 is not built for this Node');
   const s = seed();
-  const [item] = helpers.hydrateItems([{ id: s.theirs, name: 'Mine, not theirs' }], s.me);
+  const [item] = helpers.hydrateItems([{ id: s.theirs, name: 'Secret' }], s.me);
   assert.equal(item.category, undefined);
   assert.equal(item.barcode, undefined);
   const [own] = helpers.hydrateItems([{ food_server_id: s.mine, name: 'Oats' }], s.me);
@@ -68,7 +68,7 @@ test("a diary item doesn't take another account's photo by name", (t) => {
 test('with user management off, everything is read as before', (t) => {
   if (!helpers) return t.skip('better-sqlite3 is not built for this Node');
   const s = seed();
-  const [item] = helpers.hydrateItems([{ id: s.theirs, name: 'x' }], null);
+  const [item] = helpers.hydrateItems([{ id: s.theirs, name: 'Secret' }], null);
   assert.equal(item.category, 'Their Category');
 });
 
@@ -80,9 +80,9 @@ test('the diary routes pass the diary owner to both helpers', () => {
 test('the sync push only changes rows the account owns', () => {
   const sync = read('../server/routes/sync.js');
   for (const table of ['foods', 'meals', 'activity_log', 'fasts']) {
-    assert.match(sync, new RegExp(`SELECT updated_at(, created_at)?, user_id(, [a-z_, ]+)? FROM ${table} WHERE id = \\?`), `${table} reads its owner`);
+    assert.match(sync, new RegExp(`SELECT \\* FROM ${table} WHERE id = \\?`), `${table} reads its owner`);
   }
-  assert.equal((sync.match(/if \(_ownsRow\(existing, u\) && pushWins\(/g) || []).length, 4);
+  assert.equal((sync.match(/if \(_ownsRow\(existing, u\) && Number\.isFinite\(at\)\)/g) || []).length, 4);
   assert.match(sync, /function _ownsRow\(row, u\) \{\s*return u == null \|\| row\.user_id === u;/);
 });
 
@@ -106,4 +106,34 @@ test("your own food's photo wins a name match", (t) => {
   db.prepare(`INSERT INTO foods (user_id, name, img_url) VALUES (?, ?, '/uploads/my-pear.jpg')`).run(s.me, name);
   const [pear] = helpers.freshenItemImages([{ id: 999999, name }], s.me);
   assert.equal(pear.imgUrl, '/uploads/my-pear.jpg');
+});
+
+// An access audit after cooktrace#110: any account can list any food id in
+// a meal of its own, so a meal's ingredients unlock only the meal owner's
+// own foods. Listing another account's private food unlocked its barcode,
+// category and units before.
+test("a food id put in your own meal unlocks nothing of another account's food", (t) => {
+  if (!helpers) return t.skip('better-sqlite3 is not built for this Node');
+  const s = seed();
+  db.prepare(`INSERT INTO meals (user_id, name, items, visibility) VALUES (?, 'My Bowl', ?, 'private')`)
+    .run(s.me, JSON.stringify([{ id: s.theirs, food_server_id: s.theirs, name: 'Whatever' }]));
+  const [item] = helpers.hydrateItems([{ food_server_id: s.theirs, name: 'Secret' }], s.me);
+  assert.equal(item.category, undefined);
+  assert.equal(item.barcode, undefined);
+});
+
+test("a third account's shared meal can't hand over a food that isn't its own", (t) => {
+  if (!helpers) return t.skip('better-sqlite3 is not built for this Node');
+  const s = seed();
+  const third = Number(db.prepare('INSERT INTO users (username, password_hash) VALUES (?, ?)').run('third' + Math.random(), 'x').lastInsertRowid);
+  db.prepare(`INSERT INTO meals (user_id, name, items, visibility) VALUES (?, 'Their Bowl', ?, 'group')`)
+    .run(third, JSON.stringify([{ id: s.theirs, food_server_id: s.theirs, name: 'Secret' }]));
+  const [item] = helpers.hydrateItems([{ food_server_id: s.theirs, name: 'Secret' }], s.me);
+  assert.equal(item.barcode, undefined);
+});
+
+test('marking a meal used needs the same access as reading it', () => {
+  const meals = read('../server/routes/meals.js');
+  const used = meals.slice(meals.indexOf("router.post('/:id/used'"));
+  assert.match(used.slice(0, used.indexOf('\n}));')), /if \(u != null && !canRead\(meal, u\)\) return res\.status\(403\)/);
 });

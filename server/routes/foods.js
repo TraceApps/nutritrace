@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { goneBody } from '../lib/rest-merge.js';
+import { updateFood, deleteFood, serializeAltUnitsForFood, normalizeDensity } from '../lib/food-save.js';
 import { linkBase } from '../lib/public-url.js';
 import db from '../db.js';
 import { wrap } from '../logger.js';
@@ -10,6 +12,7 @@ import { sendFoodShared, isEmailConfigured } from '../email.js';
 import { logger } from '../logger.js';
 import { ownerOrOptIn } from '../lib/outbound-policy.js';
 import { cleanCreateKey, findByCreateKey, setCreateKey } from '../lib/create-keys.js';
+import { categoriesFromSave, categoriesOut, storedCategories } from '../lib/categories.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -84,27 +87,9 @@ router.get('/:id', wrap((req, res) => {
   res.json(parse(row));
 }));
 
-// Issues #69 + #70: normalize alt_units for storage. Same shape as the sync
-// route helper; duplicated here so foods.js is self-contained.
-function _serializeAltUnitsForFood(v) {
-  if (v == null) return null;
-  if (typeof v === 'string') return v;
-  if (!Array.isArray(v)) return null;
-  const clean = v
-    .filter(r => r && typeof r === 'object')
-    .map(r => ({ abbr: String(r.abbr || '').trim(), grams: Number(r.grams) }))
-    .filter(r => r.abbr && Number.isFinite(r.grams) && r.grams > 0);
-  return clean.length ? JSON.stringify(clean) : null;
-}
-function _normalizeDensity(v) {
-  if (v == null) return null;
-  const n = Number(v);
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
-
 // ── POST / ────────────────────────────────────────────────────────────────
 router.post('/', wrap(async (req, res) => {
-  const { name, brand, nutrition, portion, unit, img_url, notes, category, barcode, visibility, source_id,
+  const { name, brand, nutrition, portion, unit, img_url, notes, barcode, visibility, source_id,
     nutrition_basis, alt_units, density_g_ml,
     source_app, source_external_id, source_url } = req.body;
   if (!name) return res.status(400).json({ error: 'Name required' });
@@ -140,15 +125,19 @@ router.post('/', wrap(async (req, res) => {
       const localImg2 = img_url === undefined
         ? found.img_url
         : (_shouldLocalize ? await localizeImage(img_url, { trustedOrigins: trusted, allowPrivate: ownerOrOptIn(req, 'ALLOW_PRIVATE_IMAGE_URLS') }) : (img_url || null));
+      // A re-import (the CookTrace pantry) changes them only when it brings
+      // some: an item with none leaves the ones picked here.
+      const cats2 = (storedCategories(req.body).length ? categoriesFromSave(req.body, found) : null)
+        ?? { category: found.category, categories: found.categories };
       db.prepare(
-        `UPDATE foods SET name=?, brand=?, nutrition=?, portion=?, unit=?, img_url=?, notes=?, category=?, barcode=?, nutrition_basis=?, alt_units=?, density_g_ml=?, source_url=?, updated_at=datetime('now') WHERE id=?`
+        `UPDATE foods SET name=?, brand=?, nutrition=?, portion=?, unit=?, img_url=?, notes=?, category=?, categories=?, barcode=?, nutrition_basis=?, alt_units=?, density_g_ml=?, source_url=?, updated_at=datetime('now') WHERE id=?`
       ).run(name ?? found.name, brand ?? found.brand,
         JSON.stringify(nutrition ?? JSON.parse(found.nutrition || '{}')),
         portion ?? found.portion, unit ?? found.unit, localImg2,
-        notes ?? found.notes, category ?? found.category, barcode ?? found.barcode,
+        notes ?? found.notes, cats2.category, cats2.categories, barcode ?? found.barcode,
         nutrition_basis === undefined ? found.nutrition_basis : (nutrition_basis || null),
-        alt_units === undefined ? found.alt_units : _serializeAltUnitsForFood(alt_units),
-        density_g_ml === undefined ? found.density_g_ml : _normalizeDensity(density_g_ml),
+        alt_units === undefined ? found.alt_units : serializeAltUnitsForFood(alt_units),
+        density_g_ml === undefined ? found.density_g_ml : normalizeDensity(density_g_ml),
         source_url === undefined ? found.source_url : (source_url || null),
         found.id);
       return res.status(200).json(parse(db.prepare('SELECT * FROM foods WHERE id = ?').get(found.id)));
@@ -178,14 +167,22 @@ router.post('/', wrap(async (req, res) => {
     ? (img_url.startsWith('http') || img_url.startsWith('data:'))
     : isExternalUrl(img_url));
   const localImg = _shouldLocalizeNew ? await localizeImage(img_url, { trustedOrigins: trustedNew, allowPrivate: ownerOrOptIn(req, 'ALLOW_PRIVATE_IMAGE_URLS') }) : (img_url || null);
+  // A deleted food from the same source still holds its place in the
+  // unique (source_app, source_external_id) index: it lets go, so the new
+  // one can be made (a CookTrace item, or a coach's food, deleted and added again).
+  if (cleanSourceApp && cleanSourceExtId) {
+    db.prepare(`UPDATE foods SET source_app = NULL, source_external_id = NULL WHERE user_id IS ? AND source_app = ? AND source_external_id = ? AND deleted_at IS NOT NULL`)
+      .run(u ?? null, cleanSourceApp, cleanSourceExtId);
+  }
+  const cats = categoriesFromSave(req.body, null) ?? { category: null, categories: null };
   const result = db.prepare(
-    `INSERT INTO foods (user_id, name, brand, nutrition, portion, unit, img_url, notes, category, barcode, visibility, source_id, nutrition_basis, alt_units, density_g_ml, source_app, source_external_id, source_url, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+    `INSERT INTO foods (user_id, name, brand, nutrition, portion, unit, img_url, notes, category, categories, barcode, visibility, source_id, nutrition_basis, alt_units, density_g_ml, source_app, source_external_id, source_url, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
   ).run(u, name, brand || null, JSON.stringify(nutrition || {}), portion ?? 100, unit || 'g',
-    localImg, notes || null, category || null, barcode || null, vis, source_id || null,
+    localImg, notes || null, cats.category, cats.categories, barcode || null, vis, source_id || null,
     nutrition_basis || null,
-    _serializeAltUnitsForFood(alt_units),
-    _normalizeDensity(density_g_ml),
+    serializeAltUnitsForFood(alt_units),
+    normalizeDensity(density_g_ml),
     cleanSourceApp, cleanSourceExtId, source_url || null);
   setCreateKey('foods', result.lastInsertRowid, createKey);
   res.status(201).json(parse(db.prepare('SELECT * FROM foods WHERE id = ?').get(result.lastInsertRowid)));
@@ -197,8 +194,7 @@ router.put('/:id', wrap(async (req, res) => {
   const existing = db.prepare('SELECT * FROM foods WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Not found' });
   if (u != null && existing.user_id !== u) return res.status(403).json({ error: 'Forbidden' });
-  const { name, brand, nutrition, portion, unit, img_url, notes, category, barcode, visibility, favorite,
-    nutrition_basis, alt_units, density_g_ml } = req.body;
+  const { img_url } = req.body;
   // For img_url: undefined → keep existing, null/'' → explicit clear,
   // any other value → localize-if-external-or-data-URL-then-store. Without
   // this distinction, the X-remove-photo button in FoodEditor doesn't
@@ -210,21 +206,10 @@ router.put('/:id', wrap(async (req, res) => {
   const localImg = img_url === undefined
     ? existing.img_url
     : ((img_url && isExternalUrl(img_url)) ? await localizeImage(img_url, { allowPrivate: ownerOrOptIn(req, 'ALLOW_PRIVATE_IMAGE_URLS') }) : (img_url || null));
-  const fav = favorite != null ? (favorite ? 1 : 0) : existing.favorite;
-  // For the OFF metadata: undefined → keep existing, null → explicit clear,
-  // any other value → normalize-and-store. Lets the client patch one field
-  // without resetting the others.
-  const nb = nutrition_basis === undefined ? existing.nutrition_basis : (nutrition_basis || null);
-  const au = alt_units === undefined ? existing.alt_units : _serializeAltUnitsForFood(alt_units);
-  const dg = density_g_ml === undefined ? existing.density_g_ml : _normalizeDensity(density_g_ml);
-  db.prepare(
-    `UPDATE foods SET name=?, brand=?, nutrition=?, portion=?, unit=?, img_url=?, notes=?, category=?, barcode=?, visibility=?, favorite=?, nutrition_basis=?, alt_units=?, density_g_ml=?, updated_at=datetime('now') WHERE id=?`
-  ).run(name ?? existing.name, brand ?? existing.brand,
-    JSON.stringify(nutrition ?? JSON.parse(existing.nutrition || '{}')),
-    portion ?? existing.portion, unit ?? existing.unit, localImg,
-    notes ?? existing.notes, category ?? existing.category, barcode ?? existing.barcode,
-    visibility ?? existing.visibility, fav, nb, au, dg, req.params.id);
-  res.json(parse(db.prepare('SELECT * FROM foods WHERE id = ?').get(req.params.id)));
+  // The save itself is shared with MCP's update_food (lib/food-save.js).
+  const row = updateFood(existing, req.body, localImg);
+  if (!row) return res.status(410).json(goneBody);
+  res.json(parse(row));
 }));
 
 // ── POST /:id/used — bump usage_count + last_used_at ──────────────────────
@@ -251,7 +236,7 @@ router.delete('/:id', wrap((req, res) => {
   const existing = db.prepare('SELECT * FROM foods WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Not found' });
   if (u != null && existing.user_id !== u) return res.status(403).json({ error: 'Forbidden' });
-  db.prepare(`UPDATE foods SET deleted_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`).run(req.params.id);
+  deleteFood(existing.id);
   res.json({ ok: true });
 }));
 
@@ -321,18 +306,21 @@ router.post('/:id/copy', wrap((req, res) => {
   if (!food) return res.status(404).json({ error: 'Not found' });
   if (u != null && food.user_id === u) return res.status(400).json({ error: 'Already yours' });
   if (u != null && !canRead(food, u)) return res.status(403).json({ error: 'Forbidden' });
-
-  // Check not already copied
+  // Check not already copied. A copy deleted since isn't one: this makes a new one.
   if (u != null) {
-    const existing = db.prepare('SELECT id FROM foods WHERE user_id = ? AND source_id = ?').get(u, food.id);
+    const existing = db.prepare('SELECT id FROM foods WHERE user_id = ? AND source_id = ? AND deleted_at IS NULL').get(u, food.id);
     if (existing) return res.json(parse(db.prepare('SELECT * FROM foods WHERE id = ?').get(existing.id)));
   }
+  // Deleted by its owner: nothing left to copy (said after who may read it,
+  // so a deleted private one doesn't tell anyone else it was there, and after
+  // the copy already made, so asking again after a lost answer finds it).
+  if (food.deleted_at) return res.status(404).json({ error: 'Not found' });
 
   const result = db.prepare(
-    `INSERT INTO foods (user_id, name, brand, nutrition, portion, unit, img_url, notes, category, barcode, visibility, source_id, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'private', ?, datetime('now'))`
+    `INSERT INTO foods (user_id, name, brand, nutrition, portion, unit, img_url, notes, category, categories, barcode, visibility, source_id, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'private', ?, datetime('now'))`
   ).run(u, food.name, food.brand, food.nutrition, food.portion, food.unit,
-    food.img_url, food.notes, food.category, food.barcode, food.id);
+    food.img_url, food.notes, food.category, food.categories, food.barcode, food.id);
   res.status(201).json(parse(db.prepare('SELECT * FROM foods WHERE id = ?').get(result.lastInsertRowid)));
 }));
 
@@ -395,8 +383,11 @@ function parse(row) {
   }
   return {
     ...row,
+    // When each field changed (sync's bookkeeping) stays on the server.
+    field_times: undefined,
     nutrition: JSON.parse(row.nutrition || '{}'),
     alt_units: altUnits,
+    categories: categoriesOut(row),
     _specific_users: row._specific_users || undefined,
   };
 }

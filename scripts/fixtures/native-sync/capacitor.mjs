@@ -1,15 +1,18 @@
 // The app's files directory, kept beside the phone's database (a copy of
 // the database alone is what a backup restore looks like: the install id
-// file isn't in a backup). Directory listings stay empty.
-import { mkdirSync, rmSync as _rm, existsSync } from 'node:fs';
+// file isn't in a backup).
+import { mkdirSync, rmSync as _rm, existsSync, readdirSync as _ls } from 'node:fs';
 import { dirname as _dirname, join as _join } from 'node:path';
-const _filePath = (directory, path) => (process.env.PHONE_DB ? _join(process.env.PHONE_DB + '.files', String(directory || 'DATA'), String(path)) : null);
+// A full file:// address is the file itself, as in the plugin; no encoding
+// means base64 both ways, as there.
+const _filePath = (directory, path) => (String(path).startsWith('file://') ? String(path).slice(7) : process.env.PHONE_DB ? _join(process.env.PHONE_DB + '.app', directory === 'CACHE' ? 'cache' : 'files', String(path)) : null);
 export const Filesystem = {
-  readdir: async () => ({ files: [] }),
+  readdir: async ({ path, directory }) => { const f = _filePath(directory, path); if (!f || !existsSync(f)) throw new Error('Folder does not exist'); return { files: _ls(f).map(name => ({ name })) }; },
   stat: async ({ path, directory }) => { const f = _filePath(directory, path); if (!f || !existsSync(f)) throw new Error('File does not exist'); return { type: 'file' }; },
-  readFile: async ({ path, directory }) => { const f = _filePath(directory, path); if (!f || !existsSync(f)) throw new Error('File does not exist'); return { data: readFileSync(f, 'utf8') }; },
-  writeFile: async ({ path, directory, data }) => { const f = _filePath(directory, path); if (f) { mkdirSync(_dirname(f), { recursive: true }); writeFileSync(f, String(data ?? '')); } return { uri: 'file://' + (f || path) }; },
+  readFile: async ({ path, directory, encoding }) => { const f = _filePath(directory, path); if (!f || !existsSync(f)) throw new Error('File does not exist'); return { data: readFileSync(f, encoding ? 'utf8' : 'base64') }; },
+  writeFile: async ({ path, directory, data, encoding }) => { const f = _filePath(directory, path); if (f) { mkdirSync(_dirname(f), { recursive: true }); writeFileSync(f, String(data ?? ''), encoding ? 'utf8' : 'base64'); } return { uri: 'file://' + (f || path) }; },
   mkdir: async () => ({}),
+  getUri: async ({ path, directory }) => ({ uri: 'file://' + _filePath(directory, path) }),
   deleteFile: async ({ path, directory }) => { const f = _filePath(directory, path); if (f) _rm(f, { force: true }); return {}; },
 };
 export const Directory = { Data: 'DATA', Cache: 'CACHE' };
@@ -32,7 +35,12 @@ async function http(method, o) {
   const headers = { ...(o.headers || {}) };
   const kept = readJar()[host];
   if (kept && Object.keys(kept).length) headers.Cookie = Object.entries(kept).map(([k, v]) => `${k}=${v}`).join('; ');
-  const body = o.data == null ? undefined : (typeof o.data === 'string' ? o.data : JSON.stringify(o.data));
+  // The body as Capacitor's Android HTTP sends it: none at all without a
+  // Content-Type, a string as it is, anything else as JSON
+  // (CapacitorHttpUrlConnection.setRequestBody).
+  const type = Object.entries(headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1];
+  const body = o.data == null || method === 'GET' || method === 'HEAD' || !type ? undefined
+    : (typeof o.data === 'string' ? o.data : JSON.stringify(o.data));
   const r = await fetch(o.url, { method, headers, body });
   const jar = readJar();
   for (const c of r.headers.getSetCookie?.() || []) {
@@ -69,4 +77,10 @@ export const CapacitorCookies = {
   _all: async () => readJar(),
 };
 export const App = { addListener() {} };
+// The phone's own notifications (lib/notifications.js), shown nowhere.
+export const LocalNotifications = {
+  schedule: async () => ({}), cancel: async () => {}, getPending: async () => ({ notifications: [] }),
+  checkPermissions: async () => ({ display: 'granted' }), requestPermissions: async () => ({ display: 'granted' }),
+  createChannel: async () => {}, addListener: async () => ({ remove() {} }),
+};
 export default {};

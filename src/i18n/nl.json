@@ -1,0 +1,54 @@
+{
+  "trace": {
+    "setup": {
+      "api_key_desc": "Voeg hier je AI API sleutel in Bij <strong>instellingen → AI Assistent</strong> om een chat te starten.",
+      "supported_providers": "Ondersteunt Anthropic Claude, OpenAI, and Google Gemini.",
+      "open_settings": "open instellingen"
+    }
+  },
+  "goals_page": {
+    "adaptive": {
+      "help_button": "hoe het werkt",
+      "confidence": "Zekerheidt",
+      "help_headline": "Hoe het werkt.",
+      "help_intro": "Adaptive TDEE leerd je dagelijkse energie verbuik, op basis van je gewicht trends van de afgelopen 35 dagen,gepaard met hoeveel daadwerkelijk je gegeten had. de som:",
+      "help_best_intro": "Voor de beste resultaten:",
+      "help_best_weigh": "<strong>weeg jezelf met regelmaat</strong>-dit dagelijks doen is het beste,elk andere dag is ook goed. sparse gewichten zijn geintepolerd."
+    }
+  },
+  "foods": {
+    "usda_key_refused": "USDA heefd de API sleutel geweigerd die opgeslagen is Bij Instellingen >Verbonden diensten.",
+    "off_country_dropped": "Open food facts kon niet de resultaate niet filteren bij jouw gekozen land, dus deze resultaaten zijn afkomstig van ieder land.",
+    "looking_up_barcode": "Zoek een Barcode op",
+    "detail": {
+      "edit": "Edit",
+      "add_to_diary": "Voeg toe aan dagboek",
+      "add_to_diary_aria": "Voeg toe aan dagboek",
+      "add_to_which_meal": "Voeg toe aan welke maaltijdt?",
+      "added_to": "Toegevoegd aan {meal}",
+      "delete_aria": "Verwijder eten",
+      "off_prepared_only": "open food facts voegd aleen dingend to \"als voorbereidt\" voor dit product. Tik edit aan om te,kieze/te zien of je het wil gebruiken",
+      "delete_confirm_title": "Verwijder dit type voedsel?",
+      "deleted": "Eten is Verwijdert",
+      "delete_meal_aria": "Verwijdert Eten",
+      "delete_meal_confirm_body": "\"{name}\" Zal verwijdert worden van je maaltijde. bestaande maaltijd entrees zullen behouden worden.",
+      "meal_deleted": "maaltijd verwijdert",
+      "delete_recipe_aria": "verwijder recept",
+      "delete_recipe_confirm_title": "Will je dit recept verwijderen?"
+    }
+  },
+  "trace_turn": {
+    "failed": "gefaald"
+  },
+  "trace_steps": {
+    "get_diary": "bekijk je dagboek",
+    "add_activity_entry": "log een activiteidt",
+    "get_diary_averages": "verneem je gemiddelde",
+    "get_logging_streak": "kijk  naar je langste logging streak",
+    "get_fasting_history": "bekijk hoe vaak je gevast heb",
+    "get_adaptive_tdee": "bekijk naar je adative TDEE",
+    "log_food": "gelogde voedsel/eten",
+    "log_quick_calories": "gelogde calorien",
+    "get_coaching_clients": "bekeek je clienten"
+  }
+}

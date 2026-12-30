@@ -16,7 +16,6 @@
       "network_error_upload": "Erro de rede no upload",
       "name_required": "Nome necessário"
     },
-    "experimental": "Experimental",
     "save": "Salvo",
     "delete": "Apagar"
   },
@@ -122,7 +121,7 @@
       "send_invite": "Enviar Convite",
       "generate_link": "Gerar Link de Convite",
       "invite_sent": "Convite enviado",
-      "invite_sent_to": "Convite enviado para {e-mail}",
+      "invite_sent_to": "Convite enviado para {email}",
       "user_fallback": "usuário",
       "share_link_intro": "Compartilhar link:",
       "copy": "Copiar",
@@ -196,10 +195,10 @@
     },
     "server": {
       "heading": "Servidor",
-      "headline": "Atualização do servidor {lasted} disponível",
-      "behind_desc": "Atualização disponível: {lasted}",
+      "headline": "Atualização do servidor {latest} disponível",
+      "behind_desc": "Atualização disponível: {latest}",
       "current_desc": "Você esta na ultima versão",
-      "versions": "Servidor na versão {current}. Ultima atualização: {lasted}.",
+      "versions": "Servidor na versão {current}. Última atualização: {latest}.",
       "available_chip": "Atualização Disponível",
       "copy_command": "Copiar comando",
       "copied": "Copiado para área de trabalho.",
@@ -366,5 +365,10 @@
       "mark_day_complete": "Marque o Dia como Completo",
       "unmark_day_complete": "Desmarque o Dia como Completo"
     }
+  },
+  "trace_reply": {
+    "stopped_length": "A resposta foi cortada antes do fim, então não foi utilizada. Tente novamente ou faça uma pergunta menor.",
+    "stopped_thinking": "O modelo concluiu o raciocínio, mas não deu uma resposta. Tente novamente ou reduza o nível de raciocínio.",
+    "stopped_empty": "O modelo retornou uma resposta vazia. O que o Trace já fez neste turno será mantido, então verifique antes de perguntar novamente."
   }
 }

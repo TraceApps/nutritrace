@@ -42,7 +42,9 @@ import fs from 'fs';
 import path from 'path';
 import { pipeline } from 'stream/promises';
 import { logger } from '../logger.js';
+import { redactUrl } from './redact-url.js';
 import { stripAccents } from './search-text.js';
+import { sqlCountryBarcodeRank, ranksOwnBarcodes } from '../../src/lib/gs1-country.js';
 
 // OFF removed their pre-built DuckDB snapshot from challenges.openfoodfacts.org
 // some time before rc.38 shipped (the URL now 302s back to the main site,
@@ -58,7 +60,9 @@ const DEFAULT_DOWNLOAD_URL = 'https://huggingface.co/datasets/openfoodfacts/prod
 let _conn = null;            // DuckDB connection — created lazily on first use
 let _instance = null;        // DuckDB instance — kept so we can close + reopen on swap
 let _initPromise = null;     // single-flight init guard
-let _disabled = false;       // permanent kill switch after init failure
+let _disabled = false;       // kill switch after init failure (cleared by a refresh or a new file)
+let _openError = '';         // why the file failed to open, for Settings
+let _failedMtime = null;     // the file's mtime when it failed: a new file is tried again
 let _dbPath = null;          // resolved path for log messages
 
 // A DuckDB connection runs one statement at a time. Two at once, a search and
@@ -70,6 +74,11 @@ function _query(conn, sql, params) {
   _queue = run.catch(() => {});
   return run;
 }
+// Searches waiting their turn. Each one scans the whole file, so past this
+// many a search is turned away (the app asks Open Food Facts, or, air-gapped,
+// shows the search as failed) instead of every search waiting behind a flood.
+export const MAX_WAITING_SEARCHES = 64;
+let _searchesWaiting = 0;
 let _isParquet = false;      // true when the mirror is the HF Parquet shape;
                              // controls which SQL + which JS adapter run
 // #186 — set when the parquet mirror carries the OFF popularity_key
@@ -77,10 +86,19 @@ let _isParquet = false;      // true when the mirror is the HF Parquet shape;
 // at init so searchByName can add it as a within-rank tiebreak
 // without binder-erroring on custom parquet files that lack it.
 let _hasPopularityKey = false;
+// #363: how the mirror holds the countries a product is sold in, so a name
+// search can keep to the Search Country: 'list' (the stock snapshot's
+// countries_tags VARCHAR[]), 'text' (a custom file with it as one string),
+// or null (no such column: the search can't keep to a country, and says so).
+let _countriesKind = null;
+// When the last refresh failed (ms), so the scheduler can wait before the
+// next try instead of downloading the whole dump again every hour.
+let _refreshLastFailedAt = 0;
+export function lastRefreshFailedAt() { return _refreshLastFailedAt; }
 
 // Refresh state — mirrored back to the client via /api/off-local/status.
 // Single in-flight refresh at a time (mutex via _refreshPromise).
-let _refreshState = 'idle';  // 'idle' | 'downloading' | 'failed'
+let _refreshState = 'idle';  // 'idle' | 'downloading' | 'filtering' (regional, #363) | 'failed'
 let _refreshProgress = 0;    // 0..1
 let _refreshBytesDone = 0;
 let _refreshBytesTotal = 0;
@@ -90,16 +108,60 @@ let _refreshLastError = '';
 let _refreshPromise = null;
 
 export function isLocalOffEnabled() {
-  return !!process.env.OFF_LOCAL_DB && !_disabled;
+  return !!process.env.OFF_LOCAL_DB && (!_disabled || _failedFileReplaced());
 }
 
+/** The file that failed to open has been replaced (by hand, or copied over),
+ *  so it is worth opening again. */
+function _failedFileReplaced() {
+  let mtime = null;
+  try { mtime = fs.statSync(process.env.OFF_LOCAL_DB || '').mtimeMs; } catch { /* gone */ }
+  return mtime != null && mtime !== _failedMtime;
+}
+
+/** OFF_LOCAL_ONLY as set: `1`, `true`, `yes` or anything else but empty,
+ *  `0`, `false`, `no` and `off` (any case) means air-gap. */
+export function airGapEnv() {
+  const v = String(process.env.OFF_LOCAL_ONLY ?? '').trim();
+  return !/^(?:|0|false|no|off)$/i.test(v);
+}
+
+/** Air-gap: OFF_LOCAL_ONLY is on. Read from that setting alone, not from
+ *  whether the mirror is set up or opened: a mirror that fails to open (a bad
+ *  file, a missing DuckDB binding) or an OFF_LOCAL_DB lost on the way into
+ *  the container must not quietly send lookups to the public service on an
+ *  air-gapped server. */
 export function isLocalOffOnly() {
-  return !!process.env.OFF_LOCAL_DB && !!process.env.OFF_LOCAL_ONLY && !_disabled;
+  return airGapEnv();
 }
 
 export function getDbPath() {
   return process.env.OFF_LOCAL_DB || null;
 }
+
+/**
+ * #363: the countries a regional mirror keeps (OFF_LOCAL_COUNTRIES), as Open
+ * Food Facts country tags: `en:united-states`, `united-states` or
+ * `United States`, comma-separated. Empty: the whole world, as before.
+ */
+export function getRegionalCountries() {
+  const out = [];
+  for (const raw of String(process.env.OFF_LOCAL_COUNTRIES || '').split(',')) {
+    const name = raw.trim();
+    if (!name) continue;
+    // Open Food Facts' tag for a name: unaccented, lowercase, words joined
+    // by hyphens ("Côte d'Ivoire" -> en:cote-d-ivoire).
+    const slug = stripAccents(name.toLowerCase().replace(/^en:/, ''))
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    if (slug) out.push(`en:${slug}`);
+    else if (!_warnedCountries.has(name)) {
+      _warnedCountries.add(name);
+      logger.warn(`[off-local] OFF_LOCAL_COUNTRIES: can't read "${name}" as a country; left out`);
+    }
+  }
+  return [...new Set(out)];
+}
+const _warnedCountries = new Set();
 
 export function getDownloadUrl() {
   return process.env.OFF_LOCAL_URL || DEFAULT_DOWNLOAD_URL;
@@ -110,7 +172,7 @@ export function getDownloadUrl() {
  *  refresh progress). */
 export function getStatus() {
   const enabled = !!process.env.OFF_LOCAL_DB;
-  const only    = !!process.env.OFF_LOCAL_ONLY;
+  const only    = isLocalOffOnly();
   const p       = getDbPath();
   let size_bytes = null;
   let mtime_ms   = null;
@@ -127,8 +189,14 @@ export function getStatus() {
     enabled,
     only,
     disabled: _disabled,
+    // Why the file failed to open; empty while it opens (or isn't there yet).
+    open_error: _disabled ? _openError : '',
     db_path: p,
-    download_url: getDownloadUrl(),
+    download_url: redactUrl(getDownloadUrl()),
+    // The countries the mirror file holds (null: every country), and the
+    // ones OFF_LOCAL_COUNTRIES asks for, which a refresh brings it to.
+    regional_countries: _heldCountries(p),
+    regional_wanted: getRegionalCountries(),
     size_bytes,
     mtime_ms,
     age_days,
@@ -146,7 +214,14 @@ export function getStatus() {
 
 async function _init() {
   if (_conn) return _conn;
-  if (_disabled) return null;
+  if (_disabled) {
+    // A file swapped in by hand (or copied over a bad one) is tried again;
+    // the same file that failed is not, until a refresh replaces it.
+    if (!_failedFileReplaced()) return null;
+    _disabled = false;
+    _openError = '';
+    _initPromise = null;
+  }
   if (_initPromise) return _initPromise;
   _initPromise = (async () => {
     _dbPath = process.env.OFF_LOCAL_DB;
@@ -195,11 +270,25 @@ async function _init() {
         );
         _hasPopularityKey = probe.getRowObjects().length > 0;
       } catch { _hasPopularityKey = false; }
-      logger.info(`[off-local] ready — mirror at ${_dbPath} (${_isParquet ? 'parquet via in-memory view' : 'native duckdb'})${_hasPopularityKey ? ', popularity_key present' : ''}${process.env.OFF_LOCAL_ONLY ? ' (air-gap mode, remote disabled)' : ''}`);
+      try {
+        const probe = await _conn.runAndReadAll(
+          `SELECT data_type FROM information_schema.columns WHERE table_name = 'products' AND column_name = 'countries_tags' LIMIT 1`
+        );
+        const type = String(probe.getRowObjects()[0]?.data_type || '');
+        _countriesKind = !type ? null : /\[\]$|^LIST/i.test(type) ? 'list' : /CHAR|TEXT|STRING/i.test(type) ? 'text' : null;
+      } catch { _countriesKind = null; }
+      logger.info(`[off-local] ready: mirror at ${_dbPath} (${_isParquet ? 'parquet via in-memory view' : 'native duckdb'})${_hasPopularityKey ? ', popularity_key present' : ''}${_countriesKind ? ', countries_tags present' : ', no countries_tags (Search Country not applied)'}${isLocalOffOnly() ? ' (air-gap mode, remote disabled)' : ''}`);
       return _conn;
     } catch (e) {
       _disabled = true;
-      logger.warn(`[off-local] init failed (${e.message}); falling back to remote OFF API for this process. Fix OFF_LOCAL_DB or restart to retry.`);
+      _openError = String(e.message || e).slice(0, 300);
+      try { _failedMtime = fs.statSync(_dbPath).mtimeMs; } catch { _failedMtime = null; }
+      try { _conn?.closeSync?.(); } catch {}
+      try { _instance?.closeSync?.(); } catch {}
+      _conn = null;
+      _instance = null;
+      _initPromise = null;
+      logger.warn(`[off-local] can't open the mirror at ${_dbPath} (${_openError}); ${isLocalOffOnly() ? 'air-gapped, so food lookups fail' : 'using the public Open Food Facts'} until a refresh or a new file replaces it.`);
       return null;
     }
   })();
@@ -224,6 +313,8 @@ async function _closeConnection() {
   _instance = null;
   _initPromise = null;
   _disabled = false;             // clear the kill switch — fresh file may work
+  _openError = '';
+  _failedMtime = null;
 }
 
 /** Force the next lookup to re-open the DuckDB file. Called after an atomic
@@ -261,6 +352,14 @@ export async function lookupByBarcode(code) {
         ['0' + safeCode]
       )).getRowObjects();
     }
+    // And the other way: an app that pads every UPC-A to 13 digits (as
+    // CookTrace's scanner does) still finds an older entry stored with 12.
+    if (!rows.length && /^0\d{12}$/.test(safeCode)) {
+      rows = (await _query(conn,
+        `SELECT * FROM products WHERE code = $1 LIMIT 1`,
+        [safeCode.slice(1)]
+      )).getRowObjects();
+    }
 
     if (!rows.length) {
       return { status: 0, status_verbose: 'product not found', code: safeCode };
@@ -278,11 +377,23 @@ export async function lookupByBarcode(code) {
 }
 
 /** Search by free-text against product_name + brands. */
+// The most a search answers at once, and the deepest page. The proxy passes
+// page and page_size from the request (anyone who can reach it, in
+// CookTrace before sign-in), so an unbounded size could load the whole file.
+export const MAX_PAGE_SIZE = 100;
+export const MAX_PAGE = 100;
+export const MAX_QUERY_WORDS = 8;
+
 export async function searchByName(query, { page = 1, pageSize = 20 } = {}) {
   const conn = await _init();
   if (!conn) return null;
+  pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, Math.floor(Number(pageSize)) || 20));
+  page = Math.max(1, Math.floor(Number(page)) || 1);
+  // Past the last page there is nothing more, rather than the last page
+  // again, so a list that keeps loading stops.
+  if (page > MAX_PAGE) return { hits: [], count: 0, page, page_size: pageSize };
   // The frontend now builds Lucene-syntax queries for search-a-licious
-  // ('foo bar +countries_tags:"en:norway"' + backslash-escapes on reserved
+  // ('foo bar +countries:"en:norway"' + backslash-escapes on reserved
   // chars like `+ - ! ( ) { } [ ] ^ " ~ * ? : \ / && ||`). The local mirror
   // does SQL LIKE matching, so Lucene syntax would never match. Strip:
   //   1. Trailing filter clauses of the form `+field:"value"` or `-field:value`
@@ -290,11 +401,15 @@ export async function searchByName(query, { page = 1, pageSize = 20 } = {}) {
   //      'Ben & Jerry\\'s' for the LIKE match.
   //   3. Leftover Lucene operators (`&&`, `||`, standalone `+`/`-` prefixes
   //      on unrelated tokens) that would still be baked into the pattern.
-  // Country filter is lost (mirror can't apply it without a countries_tags
-  // column on the DuckDB extract), which is acceptable since the mirror
-  // is already a coarse text-search fallback and the caller can still see
-  // the flag via the origins_tags field on each product.
+  // #363: the Search Country clause is read out first and applied as a
+  // filter on countries_tags (the stock snapshot has it), with the country's
+  // own barcodes first among equal matches (lib gs1-country.js). Both field
+  // names are read: `countries` (the app since #355) and `countries_tags`
+  // (an older app). A mirror without the column searches every country and
+  // says so (country_ignored), and the app shows that.
   const raw = String(query || '').trim();
+  const countryMatch = /\+countries(?:_tags)?:"(en:[a-z0-9-]+)"/i.exec(raw);
+  const country = countryMatch ? countryMatch[1].toLowerCase() : null;
   const q = raw
     .replace(/[+\-]\w+:"[^"]*"/g, '')   // +field:"value" and -field:"value"
     .replace(/[+\-]\w+:\S+/g, '')       // +field:value / -field:value (unquoted)
@@ -320,11 +435,13 @@ export async function searchByName(query, { page = 1, pageSize = 20 } = {}) {
   // strip_accents() drops combining marks only, so the needle is folded the
   // same way (stripAccents, not foldText).
   const _escLikeFolded = t => stripAccents(t).replace(/[%_]/g, c => '\\' + c);
-  const words = q.split(/\s+/).filter(Boolean);
+  // A name is a few words; a query of hundreds only makes the scan slower.
+  const words = q.split(/\s+/).filter(Boolean).slice(0, MAX_QUERY_WORDS).map(w => w.slice(0, 64));
   const toks = words.map(t => `%${_escLike(t)}%`);
   const toksFolded = words.map(t => `%${_escLikeFolded(t)}%`);
-  const startPattern = `${_escLike(q)}%`;
-  const startPatternFolded = `${_escLikeFolded(q)}%`;
+  const phrase = words.join(' ');
+  const startPattern = `${_escLike(phrase)}%`;
+  const startPatternFolded = `${_escLikeFolded(phrase)}%`;
   const offset = Math.max(0, (page - 1) * pageSize);
   try {
     // Two SQL shapes — Parquet's product_name is LIST<{lang,text}> so we
@@ -373,6 +490,14 @@ export async function searchByName(query, { page = 1, pageSize = 20 } = {}) {
              OR ${_txt('brands', folded)} LIKE $${i+1} ESCAPE '\\'
              OR code LIKE $${i+1} ESCAPE '\\')`
     ).join('\n         AND ');
+    // The country, inlined: it matched en:[a-z0-9-]+ above, so it can't
+    // carry anything but a tag.
+    const countryWhere = !country || !_countriesKind ? ''
+      : _countriesKind === 'list'
+        ? `\n         AND list_contains(countries_tags, '${country}')`
+        : `\n         AND regexp_matches(LOWER(COALESCE(countries_tags, '')), '(^|[^a-z0-9:-])${country}([^a-z0-9-]|$)')`;
+    const countryRank = country && ranksOwnBarcodes(country) ? sqlCountryBarcodeRank(country) : null;
+    const countryOrder = countryRank ? `${countryRank} ASC, ` : '';
     const startIdx = toks.length + 1;
     const pageIdx  = toks.length + 2;
     const offIdx   = toks.length + 3;
@@ -380,13 +505,13 @@ export async function searchByName(query, { page = 1, pageSize = 20 } = {}) {
       ? `SELECT *,
               CASE WHEN LEN(list_filter(product_name, x -> ${_txt('x.text', folded)} LIKE $${startIdx} ESCAPE '\\')) > 0 THEN 0 ELSE 1 END AS _rank
            FROM products
-          WHERE ${tokWhereParquetFor(folded)}
-          ORDER BY _rank ASC, ${parquetTiebreak}, code ASC
+          WHERE ${tokWhereParquetFor(folded)}${countryWhere}
+          ORDER BY _rank ASC, ${countryOrder}${parquetTiebreak}, code ASC
           LIMIT $${pageIdx} OFFSET $${offIdx}`
       : `SELECT *, CASE WHEN ${_txt('product_name', folded)} LIKE $${startIdx} ESCAPE '\\' THEN 0 ELSE 1 END AS _rank
            FROM products
-          WHERE ${tokWhereLegacyFor(folded)}
-          ORDER BY _rank ASC, LENGTH(COALESCE(product_name, '')) ASC, code ASC
+          WHERE ${tokWhereLegacyFor(folded)}${countryWhere}
+          ORDER BY _rank ASC, ${countryOrder}LENGTH(COALESCE(product_name, '')) ASC, code ASC
           LIMIT $${pageIdx} OFFSET $${offIdx}`;
     // #189 (@systems-monitor): return the real match total. The
     // envelope previously returned rows.length (page size), so the
@@ -407,15 +532,21 @@ export async function searchByName(query, { page = 1, pageSize = 20 } = {}) {
     // pick between them beats silently dropping one. The client's
     // defensive each-key handles the renderer crash separately.
     const countSqlFor = (folded) => _isParquet
-      ? `SELECT COUNT(*) AS n FROM products WHERE ${tokWhereParquetFor(folded)}`
-      : `SELECT COUNT(*) AS n FROM products WHERE ${tokWhereLegacyFor(folded)}`;
-    const _read = (folded) => {
+      ? `SELECT COUNT(*) AS n FROM products WHERE ${tokWhereParquetFor(folded)}${countryWhere}`
+      : `SELECT COUNT(*) AS n FROM products WHERE ${tokWhereLegacyFor(folded)}${countryWhere}`;
+    const _read = async (folded) => {
       const pats = folded ? toksFolded : toks;
       const start = folded ? startPatternFolded : startPattern;
-      return Promise.all([
-        _query(conn, sqlFor(folded),      [...pats, start, pageSize, offset]),
-        _query(conn, countSqlFor(folded), [...pats]),
-      ]);
+      if (_searchesWaiting >= MAX_WAITING_SEARCHES) throw new Error(`${_searchesWaiting} searches already waiting; turned away`);
+      _searchesWaiting++;
+      try {
+        return await Promise.all([
+          _query(conn, sqlFor(folded),      [...pats, start, pageSize, offset]),
+          _query(conn, countSqlFor(folded), [...pats]),
+        ]);
+      } finally {
+        _searchesWaiting--;
+      }
     };
     let [reader, countReader] = await _read(false);
     let rows = reader.getRowObjects();
@@ -431,10 +562,15 @@ export async function searchByName(query, { page = 1, pageSize = 20 } = {}) {
       total = Number(countReader.getRowObjects()[0]?.n ?? rows.length);
     }
     return {
-      hits: rows.map(_toOffProduct),
+      // The search's own relevance, as the public search sends it (_score):
+      // a name that starts with the query beats one that only contains it,
+      // and the app's quality and own-barcode order applies within each.
+      hits: rows.map(r => ({ ..._toOffProduct(r), _score: Number(r._rank) === 0 ? 2 : 1 })),
       count: total,
       page,
       page_size: pageSize,
+      // Asked for a country the mirror can't keep to (no countries_tags).
+      ...(country && !_countriesKind ? { country_ignored: true } : {}),
     };
   } catch (e) {
     logger.warn(`[off-local] search failed for "${q}": ${e.message}`);
@@ -470,15 +606,16 @@ async function _runRefresh(source) {
   _refreshBytesTotal = 0;
   _refreshStartedAt = Date.now();
   _refreshLastError = '';
-  logger.info(`[off-local] refresh started (${source}) — downloading ${url} → ${newPath}`);
+  logger.info(`[off-local] refresh started (${source}) — downloading ${redactUrl(url)} → ${newPath}`);
 
   try {
     // Ensure the parent directory exists so a first-time pull on a fresh
     // volume mount works without manual mkdir.
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 
-    // Clean up any stale .new from a previous failed run.
+    // Clean up any stale .new (and a regional copy) from a run that died.
     try { fs.unlinkSync(newPath); } catch {}
+    try { fs.unlinkSync(`${newPath}.regional`); } catch {}
 
     const res = await fetch(url, { redirect: 'follow' });
     if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
@@ -532,6 +669,22 @@ async function _runRefresh(source) {
       try { testInstance?.closeSync?.(); } catch {}
     }
 
+    // #363: a regional mirror keeps only the products sold in the countries
+    // OFF_LOCAL_COUNTRIES names: for one country, about a tenth of the file,
+    // and searches and scans about ten times faster. The whole download is
+    // filtered into a second file next to it, then takes its place.
+    const regional = getRegionalCountries();
+    let kept = null;
+    if (regional.length) {
+      if (!isParquet) {
+        logger.warn('[off-local] OFF_LOCAL_COUNTRIES is set but the download is not a parquet file; keeping every country');
+      } else {
+        _refreshState = 'filtering';
+        await _keepCountries(newPath, regional);
+        kept = regional;
+      }
+    }
+
     // Close the running connection so we can move the file in place on
     // platforms (looking at you, Windows) that refuse renames over an
     // open file. On Linux a rename over an open file is fine, but reopening
@@ -541,6 +694,12 @@ async function _runRefresh(source) {
     // Atomic swap. rename() is atomic on the same filesystem on both Linux
     // and Windows (per POSIX + Win32 MoveFileEx with REPLACE_EXISTING).
     fs.renameSync(newPath, dbPath);
+    // What the file now holds, for the Settings banner (not the setting,
+    // which only takes effect at a refresh).
+    try {
+      if (kept) fs.writeFileSync(`${dbPath}.countries.json`, JSON.stringify({ countries: kept }));
+      else fs.unlinkSync(`${dbPath}.countries.json`);
+    } catch { /* none to remove */ }
 
     // Reopen so subsequent lookups hit the fresh data.
     await _init();
@@ -552,6 +711,7 @@ async function _runRefresh(source) {
     return { ok: true, bytes: _refreshBytesDone };
   } catch (e) {
     _refreshState = 'failed';
+    _refreshLastFailedAt = Date.now();
     let msg = e.message || String(e);
     // Translate the most common self-host gotcha — a read-only bind mount —
     // into a clear pointer at the docker-compose fix. Otherwise users see a
@@ -567,13 +727,75 @@ async function _runRefresh(source) {
   }
 }
 
+/** The countries the mirror at `dbPath` was cut down to (its sidecar,
+ *  written with it), or null for a whole-world mirror. */
+function _heldCountries(dbPath) {
+  if (!dbPath) return null;
+  try {
+    const held = JSON.parse(fs.readFileSync(`${dbPath}.countries.json`, 'utf8'));
+    return Array.isArray(held?.countries) && held.countries.length ? held.countries : null;
+  } catch { return null; }
+}
+
+/** Rewrites the parquet at `filePath` to hold only the products tagged as
+ *  sold in one of `countries` (countries_tags). Refuses, leaving the file
+ *  as it was, when the file has no countries_tags list or nothing matches:
+ *  a mirror emptied by a misspelled country would answer every search with
+ *  nothing. */
+async function _keepCountries(filePath, countries) {
+  const { DuckDBInstance } = await import('@duckdb/node-api');
+  const outPath = `${filePath}.regional`;
+  try { fs.unlinkSync(outPath); } catch {}
+  const instance = await DuckDBInstance.create(':memory:');
+  const conn = await instance.connect();
+  const q = v => `'${String(v).replace(/'/g, "''")}'`;
+  const list = `[${countries.map(q).join(', ')}]`;
+  const named = countries.join(', ');
+  const spill = path.join(path.dirname(filePath), '.off-filter-tmp');
+  try {
+    // Order doesn't matter here, and not keeping it lets DuckDB stream the
+    // file with much less memory. Capped so it can't crowd out the running
+    // mirror (or a small host): a few threads, a memory ceiling, and spill
+    // files next to the mirror rather than in the app's folder.
+    await conn.run('SET preserve_insertion_order = false');
+    await conn.run('SET threads = 2');
+    await conn.run(`SET memory_limit = ${q(process.env.OFF_LOCAL_FILTER_MEMORY || '2GB')}`);
+    await conn.run(`SET temp_directory = ${q(spill)}`);
+    const src = `read_parquet(${q(filePath)})`;
+    const col = (await conn.runAndReadAll(
+      `SELECT column_type FROM (DESCRIBE SELECT * FROM ${src}) WHERE column_name = 'countries_tags'`
+    )).getRowObjects()[0]?.column_type;
+    if (!col || !/\[\]$|^LIST/i.test(String(col))) {
+      throw new Error('OFF_LOCAL_COUNTRIES is set, but the downloaded file has no countries_tags list to filter by');
+    }
+    await conn.run(`COPY (SELECT * FROM ${src} WHERE list_has_any(countries_tags, ${list})) TO ${q(outPath)} (FORMAT PARQUET, COMPRESSION ZSTD)`);
+    const kept = Number((await conn.runAndReadAll(`SELECT COUNT(*) AS n FROM read_parquet(${q(outPath)})`)).getRowObjects()[0]?.n ?? 0);
+    if (!kept) {
+      throw new Error(`OFF_LOCAL_COUNTRIES kept no products: check the country names (${named})`);
+    }
+    logger.info(`[off-local] regional mirror: kept ${kept} products sold in ${named}`);
+  } catch (e) {
+    try { fs.unlinkSync(outPath); } catch {}
+    throw e;
+  } finally {
+    try { conn.closeSync?.(); } catch {}
+    try { conn.disconnectSync?.(); } catch {}
+    try { instance.closeSync?.(); } catch {}
+    try { fs.rmSync(spill, { recursive: true, force: true }); } catch {}
+  }
+  fs.renameSync(outPath, filePath);
+}
+
 /** Called once at server startup. Kicks an initial download in the background
  *  if the feature is enabled and the file is missing. Never blocks startup. */
 export function primeFromStartup() {
-  if (!process.env.OFF_LOCAL_DB) return;
+  if (!process.env.OFF_LOCAL_DB) {
+    if (airGapEnv()) logger.warn('[off-local] OFF_LOCAL_ONLY is on without OFF_LOCAL_DB: nothing is asked of Open Food Facts or USDA, so food lookups fail until a mirror is set up');
+    return;
+  }
   const p = process.env.OFF_LOCAL_DB;
   if (!fs.existsSync(p)) {
-    logger.info(`[off-local] initial download — ${p} not present, fetching ${getDownloadUrl()}`);
+    logger.info(`[off-local] initial download — ${p} not present, fetching ${redactUrl(getDownloadUrl())}`);
     refreshNow({ source: 'initial' }).catch(e => {
       logger.warn(`[off-local] initial download failed: ${e.message}`);
     });
@@ -675,6 +897,40 @@ function _toOffProduct(row) {
   // the whole search (.split / .trim on a Uint8Array throws and the
   // client's .map(_mapOFFProduct) wraps the lot in [].
   const coerceList = v => Array.isArray(v) ? v.map(_coerceString).filter(Boolean) : [];
+  // Tag lists: under @duckdb/node-api ^1.4 a LIST arrives wrapped (#185),
+  // so unwrap before reading. Undefined when the file has no such column.
+  const tagsOf = k => {
+    const v = row[k];
+    if (v === undefined) return undefined;
+    const list = _asArray(v) || _maybeParseListString(v);
+    if (list) return coerceList(list);
+    // A text column ("en:france,en:united-states"), as older exports have.
+    const str = _coerceString(v);
+    return str ? str.split(',').map(t => t.trim()).filter(Boolean) : [];
+  };
+  // What the label says, for CookTrace's pantry (allergens, traces,
+  // NOVA, Nutri-Score, origin flag) and anyone else reading the full
+  // product: the same fields the live API returns.
+  const labelFields = () => {
+    const ing = row.ingredients_text;
+    const ingList = ing === undefined ? null : (_asArray(ing) || _maybeParseListString(ing));
+    const nova = row.nova_group == null ? NaN : Number(row.nova_group);
+    const grade = row.nutriscore_grade == null ? '' : _coerceString(row.nutriscore_grade);
+    return {
+      allergens_tags: tagsOf('allergens_tags'),
+      traces_tags: tagsOf('traces_tags'),
+      ingredients_tags: tagsOf('ingredients_tags'),
+      // Only entries with text: an all-empty list would otherwise spend the
+      // one-time warning _extractLocalized keeps for product names.
+      ingredients_text: ing === undefined ? undefined
+        : ingList ? _extractLocalized(ingList.filter(x => _coerceString(_readField(x, 'text')))) : _coerceString(ing),
+      origins_tags: tagsOf('origins_tags'),
+      manufacturing_places_tags: tagsOf('manufacturing_places_tags'),
+      countries_tags: tagsOf('countries_tags'),
+      nova_group: Number.isFinite(nova) ? nova : undefined,
+      nutriscore_grade: grade || undefined,
+    };
+  };
   // pnList resolves the LIST<STRUCT> from any of three shapes:
   //   1. Real Array — native parquet LIST → DuckDB Array
   //   2. Iterable list-like — older DuckDB Node API versions
@@ -699,9 +955,9 @@ function _toOffProduct(row) {
       code: _coerceString(row.code),
       product_name: _coerceString(name),
       brands: _coerceString(row.brands),
-      brands_tags: coerceList(row.brands_tags),
+      brands_tags: tagsOf('brands_tags') || [],
       categories: _coerceString(row.categories),
-      categories_tags: coerceList(row.categories_tags),
+      categories_tags: tagsOf('categories_tags') || [],
       ..._buildImageUrls(imgList || [], row.code, _coerceString(row.lang) || 'en'),
       serving_size: _coerceString(row.serving_size),
       serving_quantity: row.serving_quantity != null ? _coerceString(row.serving_quantity) : '',
@@ -715,6 +971,7 @@ function _toOffProduct(row) {
       // presence and absence; undefined here matches "column not in
       // this parquet".
       completeness: typeof row.completeness === 'number' ? row.completeness : undefined,
+      ...labelFields(),
     };
   }
   // Legacy native DuckDB shape (product_name is a plain string column)
@@ -723,9 +980,9 @@ function _toOffProduct(row) {
     code: _coerceString(row.code),
     product_name: _coerceString(row.product_name),
     brands: _coerceString(row.brands),
-    brands_tags: coerceList(row.brands_tags),
+    brands_tags: tagsOf('brands_tags') || [],
     categories: _coerceString(row.categories),
-    categories_tags: coerceList(row.categories_tags),
+    categories_tags: tagsOf('categories_tags') || [],
     image_url: _coerceString(row.image_url),
     image_small_url: _coerceString(row.image_small_url) || _coerceString(row.image_url),
     image_front_url: _coerceString(row.image_front_url) || _coerceString(row.image_url),
@@ -736,6 +993,7 @@ function _toOffProduct(row) {
     // Same #187 passthrough on the legacy .duckdb shape too — undefined
     // when the pre-rc.39 snapshot didn't carry the column.
     completeness: typeof row.completeness === 'number' ? row.completeness : undefined,
+    ...labelFields(),
   };
 }
 

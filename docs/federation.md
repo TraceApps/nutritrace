@@ -32,7 +32,7 @@ ignore unknown fields.
 ## Authentication
 
 Bearer token. Tokens are generated per-user in the NutriTrace UI
-(Settings → Admin → API Tokens), shown to the user once at creation,
+(Settings → API Tokens), shown to the user once at creation,
 and stored as a SHA-256 hash on the server.
 
 ```
@@ -54,6 +54,7 @@ return `403 Forbidden`. Available scopes:
 | Scope             | Grants                                                                           |
 |-------------------|----------------------------------------------------------------------------------|
 | `read:foods`      | List + read foods owned by the user. Used by CookTrace (in private development). |
+| `read:body-measurements` | Read the token owner's persisted weight and body-composition measurements. Used by LiftTrace federation. |
 | `write:workouts`  | Push completed workouts to the user's wellness data via `POST /api/v1/workouts`. Used by LiftTrace so its calorie estimates feed NutriTrace's dynamic-TDEE calculations. |
 | `write:body-measurements` | Push scale readings (weight, body composition) via `POST /api/v1/body-measurements`. Aimed at Home Assistant, Node-RED, Gadgetbridge and other headless integrations that pull data from BLE smart scales the phone can't see. |
 
@@ -211,12 +212,19 @@ included in server backups.
 **Where the values show up.** Every numeric metric writes to two
 places, matching the Withings sync pattern:
 
-- **`diary.body_stats`** — populates the Body Stats card on the diary
-  page for that date.
-- **`wellness_data`** with `source='federation'` — populates the
-  Wellness → Body tab (Weight, Body Fat, Muscle Mass, Bone Mass,
-  Body Water, Lean Mass, etc.) so all six standard metrics render
-  alongside anything synced from Withings / Fitbit / Health Connect.
+- **`wellness_data`** with `source='federation'`: the Wellness > Body
+  tab (Weight, Body Fat, Muscle Mass, Bone Mass, Body Water, Lean
+  Mass and so on), which shows once there are some, on the web and in
+  the Android app; Statistics' Weight, Body Fat, Body Water and Muscle
+  Mass charts; and the Goals page's weight and body fat goals. They
+  count as one more scale: a connected device's reading for the same
+  day wins (`GET /api/wellness/fitbit/data?sources=federation` returns
+  them alone).
+- **`diary.body_stats`** under the keys above (`weight_kg`,
+  `body_fat_pct`, ...), kept with the day. The Diary's Body Stats card
+  shows the weight only when **Settings > Wellness > Mirror wellness
+  weight to Body Stats** is on, which copies it into the day's own
+  `weight` (a weight typed in stays), as for Health Connect and Garmin.
 
 **Validation.** Each numeric field is range-checked against a
 sanity envelope (e.g. `weight` 10-500 kg, `body_fat` 1-80 %). Any
@@ -252,10 +260,42 @@ curl -X POST https://nutritrace.example.com/api/v1/body-measurements \
   }'
 ```
 
-**Reading data back.** `GET /api/v1/body-measurements` is not yet
-implemented — this phase is write-only, matching the "push from
-integration → NT is the source of truth" pattern. Read endpoints
-will be added on demand.
+### `GET /api/v1/body-measurements`
+
+**Requires scope:** `read:body-measurements`.
+
+Read the authenticated user's persisted weight and body-composition
+observations. The optional query parameters are `start`, `end`, and
+`source`, all using the inclusive `YYYY-MM-DD` date semantics of the
+shared body-composition read core. When both date bounds are omitted,
+the range defaults to the last 90 days ending today; a one-sided bound
+leaves the other side open.
+
+The response preserves each observation's exact `source`. If `source`
+is omitted, observations from different sources on the same date remain
+separate; consumers must not assume one observation per date. Sources
+are never merged or averaged. Only persisted body-composition metrics
+are returned, and a missing metric remains absent rather than being
+synthesized or converted to `null`. An empty result has
+`measurements: []` and `count: 0`.
+
+```json
+{
+  "start": "2026-07-25",
+  "end": "2026-07-25",
+  "measurements": [
+    {
+      "date": "2026-07-25",
+      "source": "health_connect",
+      "metrics": {
+        "weight_kg": 68.4,
+        "body_fat_pct": 15.2
+      }
+    }
+  ],
+  "count": 1
+}
+```
 
 ---
 
@@ -326,12 +366,18 @@ must ignore them.
 | `fiber`            | g             |
 | `sugars`           | g             |
 | `added-sugars`     | g             |
+| `starch`           | g             |
 | `proteins`         | g             |
 | `calcium`          | mg            |
 | `iron`             | mg            |
 | `magnesium`        | mg            |
 | `phosphorus`       | mg            |
 | `zinc`             | mg            |
+| `iodine`           | µg            |
+| `selenium`         | µg            |
+| `copper`           | mg            |
+| `manganese`        | mg            |
+| `choline`          | mg            |
 | `caffeine`         | mg            |
 | `alcohol`          | g             |
 | `vitamin-a`        | µg            |
@@ -339,7 +385,7 @@ must ignore them.
 | `vitamin-d`        | µg            |
 | `vitamin-e`        | mg            |
 | `vitamin-k`        | µg            |
-| `b1` ... `b12`     | mg / µg       |
+| `b1` ... `b12`, `b5` | mg / µg     |
 
 ---
 

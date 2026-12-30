@@ -20,17 +20,25 @@ import { registerListDiaryRange } from './list-diary-range.js';
 import { registerDailyTotals } from './daily-totals.js';
 import { registerDailyTotalsRange } from './daily-totals-range.js';
 import { registerSearchFoods } from './search-foods.js';
+import { registerSearchExternalFoods } from './search-external-foods.js';
 import { registerRecentFoods } from './recent-foods.js';
 import { registerSearchMeals } from './search-meals.js';
 import { registerRecentMeals } from './recent-meals.js';
 import { registerGetMealDetails } from './get-meal-details.js';
 import { registerLogFood } from './log-food.js';
+import { registerLogExternalFood } from './log-external-food.js';
 import { registerLogWater } from './log-water.js';
 import { registerLogMeal } from './log-meal.js';
 import { registerLogBodyStat } from './log-body-stat.js';
+import { registerLogDiaryBatch } from './log-diary-batch.js';
 import { registerDeleteDiaryEntry } from './delete-diary-entry.js';
 import { registerEditDiaryEntry } from './edit-diary-entry.js';
 import { registerCreateFood } from './create-food.js';
+import { registerCreateMeal } from './create-meal.js';
+import { registerUpdateMeal } from './update-meal.js';
+import { registerDeleteMeal } from './delete-meal.js';
+import { registerUpdateFood } from './update-food.js';
+import { registerDeleteFood } from './delete-food.js';
 
 export function registerReadTools(server, ctx) {
   registerGetGoals(server, ctx);
@@ -42,6 +50,7 @@ export function registerReadTools(server, ctx) {
   registerDailyTotals(server, ctx);
   registerDailyTotalsRange(server, ctx);
   registerSearchFoods(server, ctx);
+  registerSearchExternalFoods(server, ctx);
   registerRecentFoods(server, ctx);
   registerSearchMeals(server, ctx);
   registerRecentMeals(server, ctx);
@@ -50,13 +59,20 @@ export function registerReadTools(server, ctx) {
 
 export function registerWriteTools(server, ctx) {
   registerLogFood(server, ctx);
+  registerLogExternalFood(server, ctx);
   registerLogWater(server, ctx);
   registerLogMeal(server, ctx);
   registerLogBodyStat(server, ctx);
+  registerLogDiaryBatch(server, ctx);
 }
 
 export function registerDestroyTools(server, ctx) {
   registerDeleteDiaryEntry(server, ctx);
   registerEditDiaryEntry(server, ctx);
   registerCreateFood(server, ctx);
+  registerCreateMeal(server, ctx);
+  registerUpdateMeal(server, ctx);
+  registerDeleteMeal(server, ctx);
+  registerUpdateFood(server, ctx);
+  registerDeleteFood(server, ctx);
 }
