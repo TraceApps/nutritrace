@@ -7,14 +7,15 @@
  * agents that want to change the food itself should delete_diary_entry
  * + log_food a different food.
  *
- * Portion change re-scales nutrition proportionally, same math as
- * log_food. Unit change is refused (cross-unit converts are the food-
- * row editor's job).
+ * Portion change re-scales nutrition proportionally, by the rules in
+ * src/lib/diary-item-edit.js that Trace's edit_diary_entry shares. Unit
+ * change is refused (cross-unit converts are the food-row editor's job).
  */
 import { z } from 'zod';
 import db from '../../../db.js';
 import { DATE_RE, safeJson, todayLocal, toolResult, toolError, isCalendarDate } from '../_util.js';
 import { mutateDiaryDay, DiaryTombstonedError } from '../_diary-write.js';
+import { scaledToPortion } from '../../../../src/lib/diary-item-edit.js';
 
 export function registerEditDiaryEntry(server, { userId }) {
   server.registerTool(
@@ -71,18 +72,6 @@ export function registerEditDiaryEntry(server, { userId }) {
           if (patch.quantity !== undefined) merged.quantity = patch.quantity;
           if (patch.notes    !== undefined) merged.notes    = patch.notes;
           if (patch.portion  !== undefined) {
-            // Recipe-split items store their real nutrition in _splitItems;
-            // Nutrition.calculate short-circuits to sum(_splitItems) and
-            // ignores the top-level `nutrition` field entirely. Patching
-            // portion + top-level nutrition would leave totals unchanged
-            // and mislead the caller. Refuse.
-            if (Array.isArray(original._splitItems) && original._splitItems.length > 0) {
-              throw new RangeError(
-                'Entry is a recipe-split with per-ingredient nutrition; portion patch ' +
-                'would not affect daily totals. Edit the recipe in the app, or delete + ' +
-                're-log with the desired portion.'
-              );
-            }
             // Refuse portion patch when the source food has alt_units
             // defined — client-side portion math is nonlinear for those
             // (issues #69/#70) and a pure numeric rescale would silently
@@ -100,34 +89,13 @@ export function registerEditDiaryEntry(server, { userId }) {
                 );
               }
             }
-            // Nested `nutrition:{}` is the modern shape; legacy items
-            // stored their nutriments as flat top-level fields (calories,
-            // protein, ...). Refuse portion patch on legacy flat items —
-            // scaling only the (empty) nested object would leave the flat
-            // fields untouched and daily totals wrong.
-            const rawNutrition = original.nutrition && typeof original.nutrition === 'object'
-              ? original.nutrition
-              : null;
-            if (!rawNutrition || Object.keys(rawNutrition).length === 0) {
-              throw new RangeError(
-                'Entry has no nested nutrition object (legacy flat-fields shape). ' +
-                'Portion patch is unsafe here — delete + re-log to update the portion.'
-              );
-            }
-            const oldPortion = Number(original.portion) || null;
-            if (!oldPortion) {
-              throw new RangeError(
-                `Entry has no baseline portion, so a portion patch can't scale nutrition. ` +
-                'Delete + re-log with the desired portion instead.'
-              );
-            }
-            const factor = patch.portion / oldPortion;
+            // Split recipes, items with no nested nutrition and items with
+            // no portion refuse; the rest scale. Trace's edit_diary_entry
+            // uses the same rules (src/lib/diary-item-edit.js).
+            const scaled = scaledToPortion(original, patch.portion);
+            if (scaled.error) throw new RangeError(scaled.error);
             merged.portion = patch.portion;
-            merged.nutrition = Object.fromEntries(
-              Object.entries(rawNutrition).map(([k, v]) =>
-                [k, typeof v === 'number' ? Math.round(v * factor * 100) / 100 : v]
-              )
-            );
+            merged.nutrition = scaled.nutrition;
           }
 
           after = merged;

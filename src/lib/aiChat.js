@@ -112,7 +112,7 @@ export const TOOLS = [
   },
   {
     name: 'get_diary',
-    description: 'Get the food diary for one date, or for every day from `date` to `to` (up to 31 days a call; days with nothing logged are only counted, and next_from says where the rest starts). Use a range to go through days, such as "what did I eat last week" or "which days did I have pizza". Returns meals + food items (portions, quantities, brand, per-item notes), nutrition breakdown (calories, protein, carbs, fat), body stats (with explicit `weight_unit` / `length_unit` so you don\'t guess), water intake (ml), any free-text "day notes" the user wrote (sleep, energy, cravings, context), and any manually-logged activities for that day (name, kcal burned, duration, distance, source). DO NOT use this tool for streak questions, "how many days have I been logging", "when did I start tracking", consecutive-day counts, or any multi-day aggregate: for those use get_logging_streak (streak) or get_diary_averages (averages over a window). This tool is for reading what was logged on the days themselves.',
+    description: 'Get the food diary for one date, or for every day from `date` to `to` (up to 31 days a call; days with nothing logged are only counted, and next_from says where the rest starts). Use a range to go through days, such as "what did I eat last week" or "which days did I have pizza". Returns meals + food items (entry_id, portions, quantities, brand, per-item notes; entry_id is what edit_diary_entry and delete_diary_entry take), nutrition breakdown (calories, protein, carbs, fat), body stats (with explicit `weight_unit` / `length_unit` so you don\'t guess), water intake (ml), any free-text "day notes" the user wrote (sleep, energy, cravings, context), and any manually-logged activities for that day (name, kcal burned, duration, distance, source). DO NOT use this tool for streak questions, "how many days have I been logging", "when did I start tracking", consecutive-day counts, or any multi-day aggregate: for those use get_logging_streak (streak) or get_diary_averages (averages over a window). This tool is for reading what was logged on the days themselves.',
     parameters: {
       type: 'object',
       properties: {
@@ -305,6 +305,33 @@ export const TOOLS = [
         notes:     { type: 'string', description: 'OPTIONAL human-friendly serving descriptor saved to the food\'s Notes field (e.g. "14 chips", "1/4 cup uncooked", "1 medium slice", "approx 1 cup cooked"). Lets the user see what the per-portion weight actually corresponds to in everyday terms. Shown in the diary when "Show item notes" is enabled in Settings. Skip when the portion + unit already says everything that needs saying.' },
       },
       required: ['name', 'nutrition'],
+    },
+  },
+  {
+    name: 'edit_diary_entry',
+    description: 'Change one food entry already in the diary: its portion, its number of servings, or its meal. Use it to correct an entry that is wrong ("that should be 22 g, not 100 g", "it was two servings", "move it to lunch"), including one you logged yourself. Get entry_id from get_diary for that day first; never guess it. portion is one serving in the entry\'s own unit and scales its nutrition; quantity is the number of servings. For "it was one 22 g pack" on an entry logged as 100 g, set portion=22, not quantity. An entry with a null entry_id can\'t be changed here. To change which food it is, or a Quick Calories number, delete the entry and log the right one. ONLY call this when the user asked for the change or agreed to one you proposed; never to tidy up on your own. Returns {ok, before, after}: tell the user what changed using those numbers and meal_name. {error} means nothing changed: relay it.',
+    parameters: {
+      type: 'object',
+      properties: {
+        entry_id: { type: 'string', description: 'The entry_id of the entry, from get_diary for the same date.' },
+        date:     { type: 'string', description: 'The day the entry is on, YYYY-MM-DD; defaults to today.' },
+        portion:  { type: 'number', description: 'OPTIONAL new portion, in the entry\'s current unit (22 for 22 g when the entry is in g).' },
+        quantity: { type: 'number', description: 'OPTIONAL new number of servings (2, 0.5).' },
+        meal:     { type: 'number', description: 'OPTIONAL meal index per YOUR MEALS in the system prompt, to move the entry there.' },
+      },
+      required: ['entry_id'],
+    },
+  },
+  {
+    name: 'delete_diary_entry',
+    description: 'Remove one entry from the diary. Use it when the user asks to delete an entry, or agrees when you offer to remove one that was logged by mistake or twice. Get entry_id from get_diary for that day first; never guess it. ONLY call this when the user asked for it or agreed; never on your own. Returns {ok, deleted}: say what was removed. {error} means nothing was removed: relay it.',
+    parameters: {
+      type: 'object',
+      properties: {
+        entry_id: { type: 'string', description: 'The entry_id of the entry, from get_diary for the same date.' },
+        date:     { type: 'string', description: 'The day the entry is on, YYYY-MM-DD; defaults to today.' },
+      },
+      required: ['entry_id'],
     },
   },
   {

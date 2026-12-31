@@ -25,6 +25,7 @@
   import { callAI, callAIProxy, TOOLS, setToolHandler, setToolResultHook, historicalGoalsResult } from '../../lib/aiChat.js';
   import { splitPrintedCalls, stepFrom, toolWords, traceMarkdown } from '../../lib/trace-turn.js';
   import { nutritionForPortion } from '../../lib/units.js';
+  import { applyDiaryItemPatch, describeDiaryItem } from '../../lib/diary-item-edit.js';
   import { aiEnabled, aiEffectivelyEnabled, envLocks, aiKeyVerified, aiAssistantName, aiApiKey, aiProvider, aiModel, aiBaseUrl, goals, mealNames, energyUnit, dateFormat, timeFormat, tempUnit, quickLogEnabled, aiGoalInsights, healthConnectEnabled, smartLogVoiceLang, regionalSetting } from '../../stores/settings.js';
 
   // Resolve the configured voice-input language. Shared with SmartLogModal:
@@ -295,6 +296,8 @@
                 const mIdx = it.meal ?? 0;
                 const mName = names[mIdx] || `Meal ${mIdx + 1}`;
                 const row = {
+                  // entry_id: what edit_diary_entry / delete_diary_entry take.
+                  entry_id: it.uuid || null,
                   name: it.name, portion: it.portion, unit: it.unit, quantity: it.quantity,
                   calories: Math.round((it.nutrition?.calories || 0) * (it.quantity || 1)),
                 };
@@ -903,6 +906,30 @@
             no_match: true,
             suggestion: `No local food and no Open Food Facts match for "${foodQuery}". Tell the user, and offer to estimate it on a review card (propose_food) or to add it via the Foods tab (scan a barcode or tap "+" to enter it manually).`,
           };
+        }
+        case 'edit_diary_entry':
+        case 'delete_diary_entry': {
+          // Fixes an entry already logged: found by its uuid on the day read
+          // again (diary.js), so another device's changes since can't shift
+          // it onto the wrong item.
+          const date = (typeof args?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(args.date)) ? args.date : localDateStr();
+          const uuid = typeof args?.entry_id === 'string' ? args.entry_id.trim() : '';
+          if (!uuid) return { error: 'This entry has no entry_id, so it can\'t be changed here. Ask the user to change it in the Diary. If you have not read the day yet, call get_diary first.' };
+          const mNames = mealNames.get() || ['Breakfast','Lunch','Dinner','Snacks'];
+          try {
+            const { editDiaryItemByUuid, deleteDiaryItemByUuid } = await import('../../stores/diary.js');
+            if (name === 'delete_diary_entry') {
+              const res = await deleteDiaryItemByUuid(date, uuid);
+              if (res.error) return { error: res.error };
+              return { ok: true, date, deleted: describeDiaryItem(res.removed, mNames) };
+            }
+            const patch = { portion: args?.portion, quantity: args?.quantity, meal: args?.meal };
+            const res = await editDiaryItemByUuid(date, uuid, (item) => applyDiaryItemPatch(item, patch, mNames.length));
+            if (res.error) return { error: res.error };
+            return { ok: true, date, before: describeDiaryItem(res.before, mNames), after: describeDiaryItem(res.after, mNames) };
+          } catch (e) {
+            return { error: 'Failed to change the entry: ' + (e?.message || String(e)) };
+          }
         }
         case 'log_quick_calories': {
           // Permission gate — same shape as add_activity_entry: feature must
@@ -1853,6 +1880,13 @@ LOGGING A REAL FOOD — When the user wants to add a NAMED food to their diary (
 - DO NOT use log_quick_calories when the user names a food. log_quick_calories is ONLY for kcal-number asks.
 - When the tool returns ok:true, confirm using the \`meal_name\` and \`food_name\` from the tool result — do not assume the meal name from the index you passed. This is how you avoid telling the user "I added X to snacks" when it actually went to a different meal.
 - MANUAL ESTIMATE PATH: if the user EXPLICITLY asks you to estimate ("don't search, just estimate it", "skip the database, estimate it yourself", "you estimate it and log it"), skip log_food and use propose_food instead. Pass a full nutrition estimate you're confident about. The user gets a review card and picks the meal and Save & Add to Diary, and the full nutrition is kept. Use propose_quick_calories only when they ask for quick calories. This is the ONLY sanctioned bypass — do not use it when the user hasn't explicitly opted out of the search.
+
+FIXING A LOGGED ENTRY — When an entry in the diary is wrong (wrong portion, wrong number of servings, wrong meal, logged twice), you can fix it with edit_diary_entry or remove it with delete_diary_entry. Rules:
+- Only change or delete an entry when the user asked you to, or agreed when you offered. If you notice a mistake yourself, including one you made, say what is wrong and offer the fix; don't make it unasked.
+- Call get_diary for that day first and pass the entry's entry_id. Never guess an entry_id. An entry whose entry_id is null can't be changed here: tell the user to change it in the Diary.
+- portion is the amount of one serving, in the entry's own unit; quantity is how many servings. When the user says the entry was one pack, piece or bottle of a known weight ("it was one 22 g pack" for an entry logged as 100 g), set portion to that weight (portion=22) and leave quantity at 1. Change quantity only when the user ate more or fewer of the same serving ("I had two of those").
+- To make it a different food, or to change a Quick Calories number, delete the entry and log the right one.
+- Confirm from the tool result's before and after (or deleted), using their meal_name, not from what you asked for. If it returns error, nothing changed: say so.
 
 LOGGING QUICK CALORIES — When the user gives a kcal number WITH NO FOOD NAME ("log 200 calories for lunch", "punch in 1200 kJ for dinner", "add 350 quick calories"), use log_quick_calories. This is the Fitbit-style quick-add path; no food row is created. Rules:
 - If the user gave kJ, convert to kcal yourself: kcal = kj / 4.184. Pass the kcal number.

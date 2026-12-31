@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Trace fixes or removes a diary entry when you ask.** Tell Trace an entry is wrong ("that was one 22 g pack, not 100 g", "move it to lunch", "delete the second coffee") and it changes the portion, servings or meal, or removes the entry, then says what changed. It only changes an entry you asked about or agreed to, and a new portion scales the nutrition by the same rules as the MCP tools.
+
 ---
 
 ## [1.5.0] - 2026-12-30
