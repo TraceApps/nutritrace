@@ -481,7 +481,7 @@ export async function searchByName(query, { page = 1, pageSize = 20 } = {}) {
     // columns. `code` is digits, so it never needs folding.
     const _txt = (expr, folded) => folded ? `strip_accents(LOWER(${expr}))` : `LOWER(${expr})`;
     const tokWhereParquetFor = (folded) => toks.map((_, i) =>
-      `(LEN(list_filter(product_name, x -> ${_txt('x.text', folded)} LIKE $${i+1} ESCAPE '\\')) > 0
+      `(LEN(list_filter(product_name, lambda x: ${_txt('x.text', folded)} LIKE $${i+1} ESCAPE '\\')) > 0
              OR ${_txt('brands', folded)} LIKE $${i+1} ESCAPE '\\'
              OR code LIKE $${i+1} ESCAPE '\\')`
     ).join('\n         AND ');
@@ -503,7 +503,7 @@ export async function searchByName(query, { page = 1, pageSize = 20 } = {}) {
     const offIdx   = toks.length + 3;
     const sqlFor = (folded) => _isParquet
       ? `SELECT *,
-              CASE WHEN LEN(list_filter(product_name, x -> ${_txt('x.text', folded)} LIKE $${startIdx} ESCAPE '\\')) > 0 THEN 0 ELSE 1 END AS _rank
+              CASE WHEN LEN(list_filter(product_name, lambda x: ${_txt('x.text', folded)} LIKE $${startIdx} ESCAPE '\\')) > 0 THEN 0 ELSE 1 END AS _rank
            FROM products
           WHERE ${tokWhereParquetFor(folded)}${countryWhere}
           ORDER BY _rank ASC, ${countryOrder}${parquetTiebreak}, code ASC
