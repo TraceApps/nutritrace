@@ -151,6 +151,7 @@ export function pickIdentity(p) {
   if (!p || typeof p !== 'object') return null;
   if (p.source_app && p.source_external_id) return `${p.source_app}:${p.source_external_id}`;
   if (p._mealieSlug) return `mealie:${p._mealieSlug}`;
+  if (p._tandoorId != null) return `tandoor:${p._tandoorId}`;
   if (!String(p.name || '').trim()) return null;
   if (p.barcode) return `barcode:${p.barcode}`;
   // Any other prefill with a name: its name and brand, so a different

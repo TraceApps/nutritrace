@@ -65,6 +65,7 @@ export const USER_PREFS = new Set([
   'aiEnabled','aiProvider','aiApiKey','aiModel','aiBaseUrl','aiAssistantName','aiKeyVerified','quickLogEnabled','aiGoalInsights','smartLogVoiceLang',
   'usdaEnabled','usdaApiKey','offUsername','offPassword',
   'mealieEnabled','mealieBaseUrl','mealieApiToken',
+  'tandoorEnabled','tandoorBaseUrl','tandoorApiToken',
   'cooktraceEnabled','cooktraceBaseUrl','cooktraceApiToken',
   'wellnessEnabled','fitbitEnabled','googleHealthEnabled','healthConnectEnabled','wellnessMetrics','workoutsEnabled',
   'mirrorWellnessWeight',
