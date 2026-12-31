@@ -1,6 +1,6 @@
 <script>
   import { closeOnBack } from '../lib/back-stack.js';
-  import { push } from 'svelte-spa-router';
+  import { replace } from 'svelte-spa-router';
   import { _ } from 'svelte-i18n';
   import { fly, fade } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
@@ -329,7 +329,7 @@
     // Don't allow skip until account is created when forced
     if (_forceAccountCreation && !$userMgmtActive) return;
     bulkSet({ setupComplete: true, bannerStyle: 'gradient' });
-    push('/');
+    replace('/');   // Back leaves the app, not setup again
   }
 
   async function _saveIntegrations() {
@@ -465,7 +465,7 @@
     // Honors prefers-reduced-motion (confetti hidden, icon static).
     // TraceApps parity port from LiftTrace's GA polish pass (LT 452a3ad).
     wizardDone = true;
-    setTimeout(() => push('/'), 1800);
+    setTimeout(() => replace('/'), 1800);   // Back leaves the app, not setup again
   }
 
   let wizardDone = false;

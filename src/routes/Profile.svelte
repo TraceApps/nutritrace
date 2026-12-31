@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
-  import { pop, location } from 'svelte-spa-router';
+  import { pop } from 'svelte-spa-router';
+  import { location } from '../lib/router.js';
 
   // Embedded mode: when the Profile view is rendered inside the
   // Settings shell — either as the /settings/profile section OR

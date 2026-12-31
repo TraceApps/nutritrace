@@ -5,7 +5,8 @@
   import { initFold } from './lib/fold.js';
   import { isPullSyncExempt } from './lib/pull-sync.js';
   import { handleBack } from './lib/back-stack.js';
-  import Router, { location, replace } from 'svelte-spa-router';
+  import Router, { replace } from 'svelte-spa-router';
+  import { location } from './lib/router.js';
   import { HOME_TAB, isHomeTab, trackTabDepth } from './lib/tab-nav.js';
 
   import BottomNav from './components/layout/BottomNav.svelte';

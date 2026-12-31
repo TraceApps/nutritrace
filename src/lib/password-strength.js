@@ -19,18 +19,18 @@ async function _load() {
   if (_zxcvbn) return _zxcvbn;
   if (!_ready) {
     _ready = (async () => {
-      const [{ zxcvbnOptions, zxcvbn }, common, en] = await Promise.all([
+      const [{ ZxcvbnFactory }, common, en] = await Promise.all([
         import('@zxcvbn-ts/core'),
         import('@zxcvbn-ts/language-common'),
         import('@zxcvbn-ts/language-en'),
       ]);
-      zxcvbnOptions.setOptions({
+      const checker = new ZxcvbnFactory({
         translations: en.translations,
         dictionary: { ...common.dictionary, ...en.dictionary },
         graphs: common.adjacencyGraphs,
       });
-      _zxcvbn = zxcvbn;
-      return zxcvbn;
+      _zxcvbn = (password, userInputs) => checker.check(password, userInputs);
+      return _zxcvbn;
     })();
   }
   return _ready;

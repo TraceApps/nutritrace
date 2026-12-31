@@ -62,9 +62,21 @@ function createTransport(overrides) {
   });
 }
 
+/**
+ * The From setting as nodemailer takes it. `Food @ Home <food@example.com>`
+ * goes over as a name and an address: as text, nodemailer refuses names with
+ * characters such as @, and email would stop for a server that has one.
+ */
+export function senderOf(from) {
+  const named = /^(.*)<([^<>]+)>[\s;]*$/s.exec(from);
+  if (!named) return from.trim().replace(/^"([^"\s]+@[^"\s]+)"$/, '$1');
+  const name = named[1].trim().replace(/^"(.*)"$/s, '$1').replace(/\\(.)/g, '$1');
+  return { name, address: named[2].replace(/\s+/g, '') };
+}
+
 export async function sendMail({ to, subject, html, text }) {
   const cfg = getSmtpConfig();
-  const from = cfg.smtp_from || cfg.smtp_user || 'NutriTrace <noreply@nutritrace.app>';
+  const from = senderOf(cfg.smtp_from || cfg.smtp_user || 'NutriTrace <noreply@nutritrace.app>');
   const transport = createTransport();
   await transport.sendMail({ from, to, subject, html, text });
 }
@@ -76,8 +88,9 @@ export async function sendMail({ to, subject, html, text }) {
  *  email was actually sent to so the UI can show it. */
 export async function testSmtp({ overrides, to, origin, recipientName } = {}) {
   const cfg = _mergedCfg(overrides);
-  const from = cfg.smtp_from || cfg.smtp_user || 'NutriTrace <noreply@nutritrace.app>';
-  const recipient = to || cfg.smtp_from || cfg.smtp_user;
+  const from = senderOf(cfg.smtp_from || cfg.smtp_user || 'NutriTrace <noreply@nutritrace.app>');
+  const own = senderOf(cfg.smtp_from || cfg.smtp_user || '');
+  const recipient = to || own.address || own;
   if (!recipient) throw new Error('No recipient. Fill in a From address (or make sure your account has an email set).');
   const transport = createTransport(overrides);
   const body = _testEmailBody(recipientName);

@@ -33,4 +33,10 @@ export default {
     compatibility: { componentApi: 4 },
     warningFilter: warning => !SVELTE4_SYNTAX_NOTICES.has(warning.code),
   },
+  vitePlugin: {
+    // The router is written with runes.
+    dynamicCompileOptions({ filename }) {
+      if (filename.includes('/node_modules/svelte-spa-router/')) return { runes: true };
+    },
+  },
 };

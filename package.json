@@ -37,15 +37,15 @@
     "@capacitor/share": "^8.0.1",
     "@capacitor/splash-screen": "^8.0.1",
     "@devmaxime/capacitor-health-connect": "^1.1.0",
-    "@zxcvbn-ts/core": "^3.0.4",
-    "@zxcvbn-ts/language-common": "^3.0.4",
-    "@zxcvbn-ts/language-en": "^3.0.2",
+    "@zxcvbn-ts/core": "^4.3.0",
+    "@zxcvbn-ts/language-common": "^4.2.0",
+    "@zxcvbn-ts/language-en": "^4.1.2",
     "chart.js": "^4.6.4",
     "emoji-picker-element": "^1.30.2",
     "jszip": "^3.10.2",
     "markdown-it": "^15.3.0",
     "svelte-i18n": "^4.0.1",
-    "svelte-spa-router": "^4.0.1"
+    "svelte-spa-router": "^5.1.1"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.7.2",

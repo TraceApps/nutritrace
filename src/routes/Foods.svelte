@@ -1,6 +1,7 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte';
-  import { push, replace, location } from 'svelte-spa-router';
+  import { push, replace } from 'svelte-spa-router';
+  import { location } from '../lib/router.js';
   import { _, locale } from 'svelte-i18n';
   import { closeOnBack } from '../lib/back-stack.js';
   import { fuzzyMatchFood as _fuzzyMatch } from '../lib/food-search-match.js';

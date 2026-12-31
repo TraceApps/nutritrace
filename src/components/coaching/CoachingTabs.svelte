@@ -2,7 +2,8 @@
   // Goals | Coach | Clients, for people in coaching only. Everyone else gets
   // nothing here, so Goals looks exactly as it did.
   import { _ } from 'svelte-i18n';
-  import { location, push } from 'svelte-spa-router';
+  import { push } from 'svelte-spa-router';
+  import { location } from '../../lib/router.js';
   import { coachTab, clientsTab, inCoaching, coachUnread, clientsUnread } from '../../stores/coaching.js';
 
   // Shown on the Coach and Clients pages even while the state is still

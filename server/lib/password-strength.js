@@ -9,11 +9,11 @@
  * Policy 'strong' enforces score >= STRONG_MIN_SCORE (3).
  */
 
-import { zxcvbnOptions, zxcvbn } from '@zxcvbn-ts/core';
+import { ZxcvbnFactory } from '@zxcvbn-ts/core';
 import * as common from '@zxcvbn-ts/language-common';
 import * as en from '@zxcvbn-ts/language-en';
 
-zxcvbnOptions.setOptions({
+const checker = new ZxcvbnFactory({
   translations: en.translations,
   dictionary: { ...common.dictionary, ...en.dictionary },
   graphs: common.adjacencyGraphs,
@@ -28,5 +28,5 @@ export const STRONG_MIN_SCORE = 3;
  */
 export function estimate(password, userInputs = []) {
   if (!password) return { score: 0, feedback: { warning: '', suggestions: [] } };
-  return zxcvbn(password, userInputs);
+  return checker.check(password, userInputs);
 }

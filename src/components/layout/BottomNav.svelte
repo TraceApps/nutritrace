@@ -1,5 +1,5 @@
 <script>
-  import { location } from 'svelte-spa-router';
+  import { location } from '../../lib/router.js';
   import { goTab } from '../../lib/tab-nav.js';
   import { _ } from 'svelte-i18n';
   import { wellnessEnabled, fitbitEnabled, withingsEnabled, garminEnabled, googleHealthEnabled, healthConnectEnabled } from '../../stores/settings.js';

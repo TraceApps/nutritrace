@@ -2,7 +2,8 @@
   import { closeOnBack } from '../lib/back-stack.js';
   import { onMount, onDestroy, tick } from 'svelte';
   import { fold } from '../lib/fold.js';
-  import { push, replace, querystring } from 'svelte-spa-router';
+  import { push, replace } from 'svelte-spa-router';
+  import { querystring } from '../lib/router.js';
   import { _, locale } from 'svelte-i18n';
   import { tr } from '../lib/i18n-label.js';
   import DatePicker from '../components/ui/DatePicker.svelte';

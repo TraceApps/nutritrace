@@ -14,12 +14,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed
 
 - **All stays selected when you switch to Meals or Recipes** ([#369](https://github.com/TraceApps/nutritrace/pull/369), thanks @erahhal). It shows your own list until you type a search.
-- **The web app and server run on current versions of their main components**, including Svelte 5.64, Vite 8, Chart.js, Express, SQLite and DuckDB (the local Open Food Facts mirror). The browsers and Android versions NutriTrace opens in stay the same.
+- **The web app and server run on current versions of their main components**, including Svelte 5.64, Vite 8, Chart.js, Express, SQLite, DuckDB (the local Open Food Facts mirror), the page router and email. The browsers and Android versions NutriTrace opens in stay the same.
 
 ### Fixed
 
 - **Pictures of CookTrace and Mealie items sent by the Android app are kept.** When that app is on your home network, an account other than the owner's could end up with a picture that only opened at home.
 - **The Android app shows what an imported recipe came without**, as the browser does.
+- **Back after first setup no longer reopens the setup wizard.** Finishing or skipping setup leaves it behind, so Back goes where you were before.
 
 ---
 

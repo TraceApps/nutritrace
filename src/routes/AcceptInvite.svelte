@@ -1,7 +1,8 @@
 <script>
   import { escapeHtml } from '../lib/escape-html.js';
   import { onMount } from 'svelte';
-  import { push, querystring } from 'svelte-spa-router';
+  import { push } from 'svelte-spa-router';
+  import { querystring } from '../lib/router.js';
   import { _ } from 'svelte-i18n';
   import { currentUser } from '../stores/auth.js';
   import { loadServerSettings } from '../stores/settings.js';

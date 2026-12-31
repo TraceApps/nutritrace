@@ -20,7 +20,8 @@
   import { onMount, tick, afterUpdate, onDestroy } from 'svelte';
   import { fold } from '../lib/fold.js';
   import { HIDDEN_SETTINGS, HIDDEN_SETTINGS_NOTE } from '../lib/hidden-settings.js';
-  import { push, querystring } from 'svelte-spa-router';
+  import { push } from 'svelte-spa-router';
+  import { querystring } from '../lib/router.js';
   import { _, locale } from 'svelte-i18n';
   import { slide, fade } from 'svelte/transition';
 
