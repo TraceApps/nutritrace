@@ -1,4 +1,4 @@
-// The paths NutriTrace's CookTrace and Mealie proxies forward: only the
+// The paths NutriTrace's CookTrace, Mealie and Tandoor proxies forward: only the
 // parts of each API the app reads, and nothing that climbs out of them.
 
 /**
@@ -24,5 +24,4 @@ export function apiPathFor(prefixes, path) {
 
 export const COOKTRACE_API = ['/api/v1/recipes', '/api/v1/pantry', '/api/v1/me'];
 export const MEALIE_API = ['/api/recipes'];
-// Tandoor: recipe search and detail, and the nutrient each property type is.
-export const TANDOOR_API = ['/api/recipe', '/api/property-type'];
+export const TANDOOR_API = ['/api/recipe'];

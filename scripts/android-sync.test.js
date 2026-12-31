@@ -2854,6 +2854,24 @@ test("a CookTrace recipe already on the server, which the phone hasn't heard of,
   assert.deepEqual(q(`SELECT id, name FROM meals WHERE name IN ('Edited on the web', 'From CookTrace') AND deleted_at IS NULL`), [{ id: web.id, name: 'Edited on the web' }]);
 });
 
+test('what an import came without is kept on the phone and the server, and follows the next import', async (t) => {
+  if (skip(t)) return;
+  const td = `{ name: 'TD Stew', is_recipe: true, portion: 200, unit: 'g', servings: 2, items: [], nutrition: { calories: 300 },
+    source_app: 'tandoor', source_external_id: 'recipe:73' }`;
+  const r = phone('td-recipe', A, `
+    await p.sync();
+    const said = async () => (await p.api.getRecipes()).find(x => x.source_external_id === 'recipe:73').import_warnings ?? null;
+    const out = [];
+    for (const w of [['No calories for: Egg'], undefined, ['No calories for: Leek']]) {
+      await p.api.createMeal({ ...${td}, import_warnings: w });
+      await p.sync();
+      out.push(await said());
+    }
+    p.done(out);`);
+  assert.deepEqual(r, [['No calories for: Egg'], null, ['No calories for: Leek']]);
+  assert.deepEqual(q(`SELECT import_warnings AS w FROM meals WHERE source_external_id = 'recipe:73' AND deleted_at IS NULL`), [{ w: '["No calories for: Leek"]' }]);
+});
+
 // Filling in a link (an ingredient's food, a diary item's food, now it has a
 // server id) is not a change anyone makes, so it can't be stamped as one made
 // now. The server judges a pushed row by its edit time: a link made now

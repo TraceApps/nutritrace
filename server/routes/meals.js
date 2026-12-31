@@ -10,6 +10,7 @@ import { localizeImage, isExternalUrl } from '../lib/image-localizer.js';
 import { sendMealShared, isEmailConfigured } from '../email.js';
 import { logger } from '../logger.js';
 import { ownerOrOptIn } from '../lib/outbound-policy.js';
+import { trustedOriginsForSource } from '../lib/source-origins.js';
 import { cleanCreateKey, findByCreateKey } from '../lib/create-keys.js';
 import { categoriesOut } from '../lib/categories.js';
 
@@ -71,21 +72,10 @@ router.post('/', wrap(async (req, res) => {
   if (made) return res.status(200).json(parse(made));
   const cleanSourceApp = source_app ? String(source_app).slice(0, 40) : null;
   // For federation imports, trust the user's own saved integration base
-  // URL for image fetches so a LAN CT/Mealie origin does not get blocked
+  // URL for image fetches so a LAN CookTrace, Mealie or Tandoor origin does not get blocked
   // by the SSRF guard (and the "From CookTrace" recipe silently ends up
   // with no thumbnail).
-  const _trustedImgOrigins = (() => {
-    if (!cleanSourceApp) return [];
-    const key = cleanSourceApp === 'cooktrace' ? 'cooktraceBaseUrl'
-              : cleanSourceApp === 'mealie'    ? 'mealieBaseUrl'
-              : null;
-    if (!key) return [];
-    const row = u == null
-      ? db.prepare(`SELECT value FROM user_settings WHERE key = ? AND deleted_at IS NULL LIMIT 1`).get(key)
-      : db.prepare(`SELECT value FROM user_settings WHERE user_id = ? AND key = ? AND deleted_at IS NULL`).get(u, key);
-    const v = (row?.value || '').replace(/^"|"$/g, '');
-    return v ? [v] : [];
-  })();
+  const _trustedImgOrigins = trustedOriginsForSource(u, cleanSourceApp);
   // isExternalUrl treats any URL containing "/uploads/" as already-local;
   // for federation-sourced meals the CT origin's own /uploads/ path would
   // pass through unlocalized. Override that for source-stamped imports.

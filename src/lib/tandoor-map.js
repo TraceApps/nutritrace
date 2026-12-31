@@ -55,122 +55,126 @@ export function tandoorTypeKey(type) {
   return NAME_KEYS[String(type.name || '').trim().toLowerCase()] || null;
 }
 
+const _isKj = type => Number(type.fdc_id) === USDA_KJ_ID || String(type.unit || '').trim().toLowerCase() === 'kj';
+
 /** An amount in the type's unit, in NutriTrace's unit for that nutrient. */
 function _convert(amount, type, key) {
+  if (key === 'calories') return _isKj(type) ? amount / 4.184 : amount;
   const from = String(type.unit || '').trim().toLowerCase();
-  if (key === 'calories') {
-    const kj = Number(type.fdc_id) === USDA_KJ_ID || from === 'kj';
-    return kj ? amount / 4.184 : amount;
-  }
   const to = (UNIT_OF[key] || 'g').toLowerCase();
   if (MASS[from] && MASS[to]) return amount * MASS[from] / MASS[to];
   return amount;
 }
 
+// Which of two types for the same nutrient is used: one matched by its
+// FoodData Central id before one matched by name, and energy in kcal before
+// energy in kJ (kcal ids in the order the USDA source takes them).
+function _rank(type, key) {
+  const fdc = Number(type.fdc_id);
+  if (key !== 'calories') return USDA_NUTRIENT_MAP[fdc] || FDC_EXTRA[fdc] ? 0 : 1;
+  if (_isKj(type)) return 9;
+  const i = USDA_ENERGY_IDS.indexOf(fdc);
+  return i >= 0 ? i : 8;
+}
+
 /**
- * { nutrition, basis, incomplete } for a full recipe from GET /api/recipe/<id>/.
- * `propertyTypes` (GET /api/property-type/) gives food_properties their
- * fdc_id, which those entries do not carry. basis is 'food', 'recipe',
- * 'legacy' or null (no nutrition at all); incomplete is true when some
- * ingredient's food has no value (Tandoor shows the same warning).
+ * NutriTrace's nutrients from [{ type, amount }]. A space can have two types
+ * for one nutrient (energy in kcal and in kJ): they say the same thing
+ * twice, so one is used, never their sum. A value above zero goes before a
+ * zero, which may only mean nobody filled that type in.
  */
-export function tandoorNutrition(recipe, propertyTypes = []) {
+function _nutrients(values) {
+  const best = {};
+  for (const { type, amount } of values) {
+    const key = tandoorTypeKey(type);
+    if (!key || !Number.isFinite(amount)) continue;
+    const rank = _rank(type, key) + (amount > 0 ? 0 : 100);
+    if (!best[key] || rank < best[key].rank) best[key] = { type, amount, rank };
+  }
+  const nutrition = Object.fromEntries(Object.entries(best)
+    .map(([key, { type, amount }]) => [key, _round(_convert(amount, type, key))]));
+  // Net carbs, as NutriTrace stores them (mapUsdaFood does the same for 1005).
+  if (Number(best.carbohydrates?.type.fdc_id) === FDC_CARBS_BY_DIFFERENCE && nutrition.fiber != null) {
+    nutrition.carbohydrates = _round(Math.max(nutrition.carbohydrates - nutrition.fiber, nutrition.sugars || 0));
+  }
+  return nutrition;
+}
+
+/**
+ * { nutrition, basis, missing } for a full recipe from GET /api/recipe/<id>/:
+ * nutrition per serving; basis 'food', 'recipe', 'legacy' or null (none at
+ * all); missing, for 'food', the names of the ingredients Tandoor has no
+ * calories for, which the total is therefore short of.
+ */
+export function tandoorNutrition(recipe) {
   const servings = _num(recipe?.servings) > 0 ? _num(recipe.servings) : 1;
-  const types = new Map((propertyTypes || []).map(t => [Number(t.id), t]));
   const food = Object.values(recipe?.food_properties || {});
   const own = Array.isArray(recipe?.properties) ? recipe.properties : [];
   const foodHasValues = food.some(p => _num(p.total_value) > 0);
-  const foodMissing = food.some(p => p.missing_value);
-  const useOwn = own.length > 0 && (!foodHasValues || foodMissing);
-
   const nutrition = {};
-  let carbsByDifference = false;
-  const add = (type, amount) => {
-    const key = tandoorTypeKey(type);
-    if (!key || !Number.isFinite(amount)) return;
-    nutrition[key] = _round((nutrition[key] || 0) + _convert(amount, type, key));
-    if (key === 'carbohydrates' && Number(type.fdc_id) === FDC_CARBS_BY_DIFFERENCE) carbsByDifference = true;
-  };
 
-  let basis = null;
-  if (useOwn) {
-    basis = 'recipe';
-    for (const p of own) add(p.property_type, _num(p.property_amount));
-  } else if (foodHasValues) {
-    basis = 'food';
-    for (const p of food) {
-      const type = { ...(types.get(Number(p.id)) || {}), name: p.name, unit: p.unit };
-      add(type, _num(p.total_value) / servings);
-    }
-  } else if (recipe?.nutrition) {
-    const n = recipe.nutrition;
-    const legacy = { calories: n.calories, proteins: n.proteins, fat: n.fats, carbohydrates: n.carbohydrates };
-    for (const [key, v] of Object.entries(legacy)) {
-      if (Number.isFinite(_num(v))) nutrition[key] = _round(_num(v));
-    }
-    if (Object.keys(nutrition).length) basis = 'legacy';
+  if (own.length > 0 && (!foodHasValues || food.some(p => p.missing_value))) {
+    const values = own.map(p => ({ type: p.property_type, amount: _num(p.property_amount) }));
+    return { nutrition: _nutrients(values), basis: 'recipe', missing: [] };
   }
-
-  _netCarbs(nutrition, carbsByDifference);
-  return { nutrition, basis, incomplete: basis === 'food' && foodMissing };
-}
-
-// Net carbs, as NutriTrace stores them (mapUsdaFood does the same for 1005).
-function _netCarbs(nutrition, carbsByDifference) {
-  if (carbsByDifference && nutrition.fiber != null && nutrition.carbohydrates != null) {
-    const net = Math.max(nutrition.carbohydrates - nutrition.fiber, nutrition.sugars || 0);
-    nutrition.carbohydrates = _round(net);
+  if (foodHasValues) {
+    const missing = new Set();
+    for (const ing of _lines(recipe)) {
+      const values = _ingredientNutrition(ing);
+      for (const [key, v] of Object.entries(values)) nutrition[key] = (nutrition[key] || 0) + v;
+      if (values.calories == null && _counted(ing) && ing.food.name) missing.add(ing.food.name);
+    }
+    for (const key of Object.keys(nutrition)) nutrition[key] = _round(nutrition[key] / servings);
+    return { nutrition, basis: 'food', missing: [...missing] };
   }
+  const n = recipe?.nutrition || {};
+  for (const [key, v] of Object.entries({ calories: n.calories, proteins: n.proteins, fat: n.fats, carbohydrates: n.carbohydrates })) {
+    if (Number.isFinite(_num(v))) nutrition[key] = _round(_num(v));
+  }
+  return { nutrition, basis: Object.keys(nutrition).length ? 'legacy' : null, missing: [] };
 }
 
 const _byOrder = (a, b) => (_num(a?.order) || 0) - (_num(b?.order) || 0);
 
+/** The recipe's ingredients in order, without headings and lines with no food. */
+function _lines(recipe) {
+  return [...(recipe?.steps || [])].sort(_byOrder)
+    .flatMap(step => [...(step?.ingredients || [])].sort(_byOrder))
+    .filter(ing => ing?.food && !ing.is_header);
+}
+
+const _counted = ing => !ing.no_amount && _num(ing.amount) > 0;
+
+/**
+ * An ingredient's nutrition for its own amount, worked out as Tandoor works
+ * out food_properties (cookbook/helper/property_helper.py): a food has its
+ * values per properties_food_amount of properties_food_unit, and the
+ * conversions Tandoor sends with each ingredient give the ingredient's
+ * amount in that unit. food_values cannot be used here: they are per food,
+ * summed over every ingredient using it. A value Tandoor cannot work out (no
+ * conversion to the food's unit, or the food has none) is left out, as
+ * Tandoor leaves it out of its total.
+ */
+function _ingredientNutrition({ food, conversions }) {
+  const unit = food.properties_food_unit?.name;
+  const per = _num(food.properties_food_amount);
+  const conv = unit && (conversions || []).find(c => c?.unit === unit && Number.isFinite(_num(c.amount)));
+  if (!conv || !(per > 0)) return {};
+  return _nutrients((food.properties || []).map(p => ({
+    type: p?.property_type, amount: _num(conv.amount) / per * _num(p?.property_amount),
+  })));
+}
+
 /**
  * The recipe's ingredients as NutriTrace ingredient rows ({ name, portion,
- * unit, quantity: 1, nutrition }), each with the nutrition of its
- * own amount. Worked out as Tandoor works out food_properties
- * (cookbook/helper/property_helper.py): a food has its values per
- * properties_food_amount of properties_food_unit, and the conversions
- * Tandoor sends with each ingredient give the ingredient's amount in that
- * unit. food_values cannot be used here: they are per food, summed over
- * every ingredient using it. A value Tandoor cannot work out (no conversion
- * to the food's unit, or the food has none) is left out, as Tandoor leaves
- * it out of its total. Headings and lines with no food are skipped.
+ * unit, quantity: 1, nutrition }), each with the nutrition of its own amount.
  */
 export function tandoorIngredients(recipe) {
-  const rows = [];
-  for (const step of [...(recipe?.steps || [])].sort(_byOrder)) {
-    for (const ing of [...(step?.ingredients || [])].sort(_byOrder)) {
-      const food = ing?.food;
-      if (!food || ing.is_header) continue;
-      const basisUnit = food.properties_food_unit?.name;
-      const basisAmount = _num(food.properties_food_amount);
-      const conv = basisUnit
-        ? (ing.conversions || []).find(c => c?.unit === basisUnit && Number.isFinite(_num(c.amount)))
-        : null;
-      const nutrition = {};
-      let carbsByDifference = false;
-      if (conv && basisAmount > 0) {
-        for (const p of food.properties || []) {
-          const type = p?.property_type;
-          const key = tandoorTypeKey(type);
-          const value = _num(p?.property_amount);
-          if (!key || !Number.isFinite(value)) continue;
-          nutrition[key] = _round((nutrition[key] || 0) + _convert(_num(conv.amount) / basisAmount * value, type, key));
-          if (key === 'carbohydrates' && Number(type.fdc_id) === FDC_CARBS_BY_DIFFERENCE) carbsByDifference = true;
-        }
-        _netCarbs(nutrition, carbsByDifference);
-      }
-      const amount = _num(ing.amount);
-      const counted = !ing.no_amount && amount > 0;
-      rows.push({
-        name: String(food.name || ing.original_text || '').slice(0, 200),
-        portion: counted ? Math.round(amount * 1000) / 1000 : 1,
-        unit: counted ? String(ing.unit?.name || '').slice(0, 16) : '',
-        quantity: 1,
-        nutrition,
-      });
-    }
-  }
-  return rows;
+  return _lines(recipe).map(ing => ({
+    name: String(ing.food.name || ing.original_text || '').slice(0, 200),
+    portion: _counted(ing) ? Math.round(_num(ing.amount) * 1000) / 1000 : 1,
+    unit: _counted(ing) ? String(ing.unit?.name || '').slice(0, 16) : '',
+    quantity: 1,
+    nutrition: _ingredientNutrition(ing),
+  }));
 }

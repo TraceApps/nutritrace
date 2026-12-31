@@ -9,9 +9,9 @@ const router = Router();
 router.use(requireAuth);
 
 // Tandoor usually lives on the home network, so that's allowed for every
-// account, but only for the parts of its API this app reads (recipe search
-// and detail, property types), with GET, and no redirect to another server
-// (the request carries the account's token). Same posture as mealie.js.
+// account, but only for the part of its API this app reads (recipe search
+// and detail), with GET, and no redirect to another server (the request
+// carries the account's token). Same posture as mealie.js.
 const _apiPath = path => apiPathFor(TANDOOR_API, path);
 
 function _normalizeUrl(s) {
@@ -56,7 +56,7 @@ router.post('/proxy', wrap(async (req, res) => {
   if (userMgmtActive()) {
     const allowedBase = _getStoredTandoorUrl(req.user?.id);
     if (!allowedBase) {
-      return res.status(400).json({ error: 'No Tandoor URL configured. Set it in Settings → Connected Services first.' });
+      return res.status(400).json({ error: 'No Tandoor URL configured. Set it in Settings → Food Sources first.' });
     }
     if (allowedBase !== requestedBase) {
       return res.status(403).json({ error: 'Tandoor URL must match the one saved in Settings.' });

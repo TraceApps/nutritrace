@@ -11,44 +11,44 @@ const fx = JSON.parse(readFileSync(new URL('./fixtures/tandoor-2.7.9.json', impo
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-3, `${a} is not ${b}`);
 
 test('nutrition worked out from the foods is for the whole recipe: divided by its servings', () => {
-  const { nutrition, basis, incomplete } = tandoorNutrition(fx.recipes.food, fx.property_types);
+  const { nutrition, basis, missing } = tandoorNutrition(fx.recipes.food);
   assert.equal(basis, 'food');
   // 400 g tofu (144 kcal/100 g) + 30 g soy sauce (53 kcal/100 g) = 591.9 kcal, 2 servings.
   near(nutrition.calories, 295.95);
   near(nutrition.proteins, (69.2 + 2.43) / 2);
   near(nutrition.sodium, (56 + 1647.9) / 2);   // mg, as Tandoor and NutriTrace both keep it
-  // Soy sauce has no fat value: Tandoor flags it, and so does the result.
-  assert.equal(incomplete, true);
+  // Soy sauce has no fat value, but it has calories: nothing to name.
+  assert.deepEqual(missing, []);
 });
 
 test('carbohydrate by difference (FDC 1005) becomes net carbs, as the USDA source does', () => {
-  const { nutrition } = tandoorNutrition(fx.recipes.food, fx.property_types);
+  const { nutrition } = tandoorNutrition(fx.recipes.food);
   // (11.2 + 1.47) / 2 total, less (9.2 / 2) fiber.
   near(nutrition.carbohydrates, (11.2 + 1.47) / 2 - 9.2 / 2);
 });
 
 test('nutrition typed onto the recipe is per serving already', () => {
-  const { nutrition, basis, incomplete } = tandoorNutrition(fx.recipes.recipe, fx.property_types);
+  const { nutrition, basis, missing } = tandoorNutrition(fx.recipes.recipe);
   assert.equal(basis, 'recipe');
   assert.equal(nutrition.calories, 210);
   assert.equal(nutrition.sugars, 25);          // Tandoor's sugar type is FDC 1063
   assert.equal(nutrition.carbohydrates, 31);   // 38 less 7 fiber
-  assert.equal(incomplete, false);
+  assert.deepEqual(missing, []);
 });
 
 test('the recipe\'s own values win when an ingredient lacks one, as on Tandoor\'s page', () => {
   const both = { ...fx.recipes.food, properties: fx.recipes.recipe.properties };
-  assert.equal(tandoorNutrition(both, fx.property_types).basis, 'recipe');
+  assert.equal(tandoorNutrition(both).basis, 'recipe');
   const complete = {
     ...both,
     food_properties: Object.fromEntries(Object.entries(fx.recipes.food.food_properties)
       .map(([k, v]) => [k, { ...v, missing_value: false }])),
   };
-  assert.equal(tandoorNutrition(complete, fx.property_types).basis, 'food');
+  assert.equal(tandoorNutrition(complete).basis, 'food');
 });
 
 test('a recipe with no nutrition at all gives none', () => {
-  assert.deepEqual(tandoorNutrition(fx.recipes.none, fx.property_types), { nutrition: {}, basis: null, incomplete: false });
+  assert.deepEqual(tandoorNutrition(fx.recipes.none), { nutrition: {}, basis: null, missing: [] });
 });
 
 test('Tandoor\'s older nutrition block is read when nothing else is there', () => {
@@ -107,4 +107,29 @@ test('an amount Tandoor cannot convert to the food\'s unit gives no values, and 
   assert.deepEqual(row.nutrition, {});
   assert.equal(row.portion, 1);
   assert.equal(row.unit, '');
+});
+
+test('energy kept in both kcal and kJ counts once, on a food and on a recipe', () => {
+  const kcal = { name: 'Calories', unit: 'kcal', fdc_id: 1008 };
+  const kj = { name: 'Energy', unit: 'kJ', fdc_id: 1062 };
+  const recipe = structuredClone(fx.recipes.food);
+  for (const ing of recipe.steps[0].ingredients) {
+    const own = ing.food?.properties?.find(p => p.property_type.fdc_id === 1008);
+    if (own) ing.food.properties.unshift({ property_amount: own.property_amount * 4.184, property_type: kj });
+  }
+  near(tandoorIngredients(recipe)[0].nutrition.calories, 576);
+  near(tandoorNutrition(recipe).nutrition.calories, 295.95);
+  const typed = (...properties) => tandoorNutrition({ servings: 1, food_properties: {}, properties }).nutrition.calories;
+  assert.equal(typed({ property_amount: 836.8, property_type: kj }, { property_amount: 200, property_type: kcal }), 200);
+  // A kcal type nobody filled in doesn't hide the kJ value.
+  near(typed({ property_amount: 0, property_type: kcal }, { property_amount: 836.8, property_type: kj }), 200);
+});
+
+test('ingredients Tandoor has no calories for are named, once each; one with no amount is not', () => {
+  const recipe = structuredClone(fx.recipes.food);
+  const egg = extra => ({ food: { name: 'Egg', properties: [] }, amount: 1, unit: null, conversions: [], order: 9, ...extra });
+  recipe.steps[0].ingredients.push(egg(), egg(), egg({ food: { name: 'Salt', properties: [] }, no_amount: true, amount: 0 }));
+  const { missing, nutrition } = tandoorNutrition(recipe);
+  assert.deepEqual(missing, ['Egg']);
+  near(nutrition.calories, 295.95);
 });

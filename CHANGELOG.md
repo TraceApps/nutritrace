@@ -7,6 +7,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Tandoor as a recipe source** ([#369](https://github.com/TraceApps/nutritrace/pull/369), thanks @erahhal). Turn it on in Settings > Food Sources with your Tandoor address and API token, then search it on the Recipes tab. A recipe comes in with its ingredients, each with its own nutrition, and a note names any ingredient Tandoor has no calories for. From the diary it's saved and logged in one go.
+
+### Changed
+
+- **All stays selected when you switch to Meals or Recipes** ([#369](https://github.com/TraceApps/nutritrace/pull/369), thanks @erahhal). It shows your own list until you type a search.
+
+### Fixed
+
+- **Pictures of CookTrace and Mealie items sent by the Android app are kept.** When that app is on your home network, an account other than the owner's could end up with a picture that only opened at home.
+- **The Android app shows what an imported recipe came without**, as the browser does.
+
 ---
 
 ## [1.5.0] - 2026-12-30

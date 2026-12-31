@@ -37,10 +37,6 @@ async function _proxy(path) {
   return res.json();
 }
 
-// The space's property types change rarely; one fetch per session.
-let _typesFor = null;
-let _types = null;
-
 const Tandoor = {
   isConfigured() {
     const { baseUrl, token } = _cfg();
@@ -79,28 +75,6 @@ const Tandoor = {
     }
   },
 
-  /** The space's property types, for the FoodData Central id each one is. */
-  async propertyTypes() {
-    const { baseUrl } = _cfg();
-    if (_types && _typesFor === baseUrl) return _types;
-    const types = [];
-    let page = 1;
-    try {
-      while (page <= 5) {
-        const data = await _proxy(`/api/property-type/?page=${page}&page_size=100`);
-        if (!data) break;
-        types.push(...(Array.isArray(data.results) ? data.results : []));
-        if (!data.next) break;
-        page++;
-      }
-    } catch(e) {
-      console.error('[Tandoor] property types failed:', e);
-    }
-    _types = types;
-    _typesFor = baseUrl;
-    return types;
-  },
-
   /** Test the connection — true if the server can reach Tandoor with the token. */
   async testConnection() {
     try {
@@ -129,12 +103,14 @@ const Tandoor = {
    * onto the recipe, which are per serving (tandoorNutrition chooses as
    * Tandoor's own page does). source_app/source_external_id make a second
    * import update the first; source_url opens the recipe in Tandoor.
+   * _missing names the ingredients the total is short of, for the caller
+   * to say so.
    */
-  mapRecipe(recipe, propertyTypes = []) {
+  mapRecipe(recipe) {
     const items = tandoorIngredients(recipe)
       .map(it => ({ ...it, nutrition: Nutrition.deriveSodiumSalt(it.nutrition) }));
     const servings = Number(recipe.servings) > 0 ? Number(recipe.servings) : 1;
-    const { nutrition: perServing, basis } = tandoorNutrition(recipe, propertyTypes);
+    const { nutrition: perServing, basis, missing } = tandoorNutrition(recipe);
     const whole = basis === 'food'
       ? Nutrition.sum(items.map(it => Nutrition.calculate(it)))
       : Object.fromEntries(Object.entries(perServing).map(([k, v]) => [k, v * servings]));
@@ -151,6 +127,7 @@ const Tandoor = {
       source_external_id: `recipe:${recipe.id}`,
       source_url: baseUrl && recipe.id != null ? `${baseUrl}/recipe/${recipe.id}` : null,
       _source:   'tandoor',
+      _missing:  missing,
     };
   },
 };

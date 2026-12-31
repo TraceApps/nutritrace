@@ -1124,7 +1124,8 @@
     },
     "tandoor": {
       "load_failed": "Could not load the recipe from Tandoor",
-      "import_failed": "Failed to import from Tandoor"
+      "import_failed": "Failed to import from Tandoor",
+      "no_calories": "Tandoor had no calories for: {names}. The total doesn't include them."
     },
     "all_mode": {
       "search_hint": "Search across all your enabled sources",

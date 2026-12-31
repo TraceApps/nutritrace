@@ -34,6 +34,6 @@ test('All lists a recipe imported before once, as the copy', () => {
 });
 
 test('Tandoor\'s recipes are picked the same way', () => {
-  assert.match(src, /await _pickExternalRecipe\(Tandoor\.mapRecipe\(full, types\)\);/);
+  assert.match(src, /const \{ _missing, \.\.\.mapped \} = Tandoor\.mapRecipe\(full\);[\s\S]{0,600}await _pickExternalRecipe\(mapped\);/);
   assert.match(src, /\(tandoorResults \|\| \[\]\)\.filter\(item => !_importedKeys\.has\(`tandoor:recipe:\$\{item\.id\}`\)\)/);
 });

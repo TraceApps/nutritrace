@@ -29,6 +29,7 @@ import { GOAL_HISTORY_FIELDS, GOAL_HISTORY_FIELD_OF_SETTING, GOAL_HISTORY_SETTIN
 import { cleanCreateKey, findByCreateKey, setCreateKey } from '../lib/create-keys.js';
 import { clientClock, parseUtc, editMs, resolveNote, sqlTime, onServerClock } from '../lib/sync-clock.js';
 import { repairItemImages } from '../lib/meal-item-images.js';
+import { importWarningsJson } from '../lib/meal-save.js';
 import { mergeEdit, deleteLoses, editRevives, rowTimes, readTimes, instantMs, stampTimes, createdTimes, isoTime, valueKey, laterThan } from '../lib/field-sync.js';
 import { writeSetting } from '../lib/setting-merge.js';
 import { SYNC_FIELDS, SYNC_GROUPS, SYNC_JSON } from '../lib/sync-fields.js';
@@ -48,6 +49,23 @@ import { linkBase } from '../lib/public-url.js';
 async function _localizeIfNeeded(url, allowPrivate = false) {
   if (!url) return null;
   return isExternalUrl(url) ? await localizeImage(url, { allowPrivate }) : url;
+}
+
+// A new row imported from an app on the home network: its picture is fetched
+// from the address saved in Settings, as the direct routes do (CookTrace's
+// own are under /uploads/ too). A bulk import can push hundreds of rows and
+// the phone gives up on a push after 30 s, so all of them together get
+// SOURCE_PICTURES_MS; one there's no time left for keeps its link. A row the
+// server already has (a retry) is skipped. Null when this isn't such a row.
+const SOURCE_PICTURES_MS = 8000;
+async function _localizeFromSource(table, row, u, until) {
+  const trustedOrigins = row.server_id || row.deleted_at ? [] : trustedOriginsForSource(u, row.source_app);
+  if (!trustedOrigins.some(o => { try { return new URL(row.img_url).origin === new URL(o).origin; } catch { return false; } })) return null;
+  const left = until - Date.now();
+  if (left < 250 || findByCreateKey(table, u, cleanCreateKey(row.client_key))) return row.img_url;
+  if (row.source_external_id && db.prepare(`SELECT 1 FROM ${table} WHERE user_id IS ? AND source_app = ? AND source_external_id = ? AND deleted_at IS NULL`)
+    .get(u ?? null, row.source_app, row.source_external_id)) return row.img_url;
+  return localizeImage(row.img_url, { trustedOrigins, timeoutMs: left });
 }
 
 const router = Router();
@@ -82,6 +100,7 @@ import { mergeEntries } from '../lib/diary-merge.js';
 import { fromEmptyDay, dropMarksBeforeDelete, parseSlotArray } from '../lib/diary-revive.js';
 import { categoriesFromSave, cleanCategories } from '../lib/categories.js';
 import { ownerOrOptIn } from '../lib/outbound-policy.js';
+import { trustedOriginsForSource } from '../lib/source-origins.js';
 import { clientSettingRaw, settingToStore } from '../lib/secret-settings.js';
 
 // Issues #69 + #70: normalize alt_units before storing. Accepts null /
@@ -433,11 +452,11 @@ router.post('/push', wrap(async (req, res) => {
   // amplified across every referencing diary row by freshenItemImages.
   // Runs outside the transaction because localizeImage does file IO
   // and db.transaction() is sync-only.
-  for (const f of foods) {
-    if (f.img_url) f.img_url = await _localizeIfNeeded(f.img_url, ownerOrOptIn(req, 'ALLOW_PRIVATE_IMAGE_URLS'));
-  }
-  for (const m of meals) {
-    if (m.img_url) m.img_url = await _localizeIfNeeded(m.img_url, ownerOrOptIn(req, 'ALLOW_PRIVATE_IMAGE_URLS'));
+  const picturesUntil = Date.now() + SOURCE_PICTURES_MS;
+  for (const [table, rows] of [['foods', foods], ['meals', meals]]) {
+    for (const r of rows) {
+      if (r.img_url) r.img_url = await _localizeFromSource(table, r, uid(req), picturesUntil) ?? await _localizeIfNeeded(r.img_url, ownerOrOptIn(req, 'ALLOW_PRIVATE_IMAGE_URLS'));
+    }
   }
 
   // The newer edit of each field wins, on the server's clock. A row's
@@ -549,8 +568,9 @@ router.post('/push', wrap(async (req, res) => {
         const at = editAt(m.updated_at, existing);
         if (_ownsRow(existing, u) && Number.isFinite(at)) {
           const { back } = _pushEdit('meals', m, existing, at, {
-            sql: `, usage_count = MAX(usage_count, ?), last_used_at = MAX(COALESCE(last_used_at, ''), COALESCE(?, ''))`,
-            args: [m.usage_count || 0, m.last_used_at || null],
+            sql: `, usage_count = MAX(usage_count, ?), last_used_at = MAX(COALESCE(last_used_at, ''), COALESCE(?, ''))${_has(m, 'import_warnings') ? ', import_warnings = ?' : ''}`,
+            // Imported again on the phone: what it came without this time.
+            args: [m.usage_count || 0, m.last_used_at || null, ...(_has(m, 'import_warnings') ? [importWarningsJson(m.import_warnings)] : [])],
           }, editsAt(m.field_edits, existing));
           result.meals.push({ client_id: m.client_id, server_id: m.server_id, ...(back ? { row: _out(winner('meals', m.server_id)) } : {}) });
         } else if (_ownsRow(existing, u)) {
@@ -573,13 +593,13 @@ router.post('/push', wrap(async (req, res) => {
         }
         const vis = resolveNewItemVisibility(u);
         const r = db.prepare(
-          `INSERT INTO meals (user_id, name, nutrition, items, img_url, notes, categories, is_recipe, portion, unit, servings, favorite, usage_count, last_used_at, source_app, source_external_id, source_url, visibility, field_times, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+          `INSERT INTO meals (user_id, name, nutrition, items, img_url, notes, categories, is_recipe, portion, unit, servings, favorite, usage_count, last_used_at, source_app, source_external_id, source_url, import_warnings, visibility, field_times, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
         ).run(u, m.name, JSON.stringify(m.nutrition || {}), JSON.stringify(m.items || []),
           m.img_url || null, m.notes || null, PUSH_VALUES.meals.categories(m), m.is_recipe ? 1 : 0, m.portion ?? 100, m.unit || 'g',
           Math.max(1, parseInt(m.servings) || 1),
           m.favorite ? 1 : 0, m.usage_count || 0, m.last_used_at || null,
-          m.source_app || null, m.source_external_id || null, m.source_url || null,
+          m.source_app || null, m.source_external_id || null, m.source_url || null, importWarningsJson(m.import_warnings),
           vis, madeTimes(m.updated_at));
         setCreateKey('meals', r.lastInsertRowid, mKey);
         result.meals.push({ client_id: m.client_id, server_id: r.lastInsertRowid });

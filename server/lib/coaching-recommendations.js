@@ -14,6 +14,7 @@ import crypto from 'crypto';
 import db from '../db.js';
 import { logger } from '../logger.js';
 import { personName } from './coaching.js';
+import { trustedOriginsForSource } from './source-origins.js';
 import { pushNotifyDefaultOn } from './push-notify.js';
 import { cleanTargetsPayload } from '../../src/lib/coach-targets.js';
 import { cleanPlanPayload, cleanPlanDates, loggedMeals, ingredientFoodId } from '../../src/lib/coach-plans.js';
@@ -116,13 +117,12 @@ const _num = (v, d = null) => (Number.isFinite(Number(v)) && v !== null && v !==
  * on Accept.
  */
 const _LOCAL_IMG = /^\/uploads\/[\w.-]+$/;
-const _SOURCE_ORIGIN_KEY = new Map([['cooktrace', 'cooktraceBaseUrl'], ['mealie', 'mealieBaseUrl']]);
 // The app waits 15 s for an answer: the picture gets at most 5 of them.
 const _SEND_IMAGE_TIMEOUT_MS = 5000;
 
 /**
  * The picture a sent meal carries: its own upload, or an image it links to
- * elsewhere (an import from CookTrace or Mealie) downloaded first through
+ * elsewhere (an import from CookTrace, Mealie or Tandoor) downloaded first through
  * the server's image download (the address checks, images only, the size
  * limit), as saving a meal with that link does. None if that fails.
  */
@@ -131,10 +131,7 @@ async function _sentImage(meal, coachId, { allowPrivate = false } = {}) {
   if (!url) return null;
   if (_LOCAL_IMG.test(url)) return url;
   if (!/^https?:\/\//i.test(url)) return null;
-  const key = _SOURCE_ORIGIN_KEY.get(meal.source_app);
-  const saved = key ? db.prepare(`SELECT value FROM user_settings WHERE user_id = ? AND key = ? AND deleted_at IS NULL`).get(coachId, key) : null;
-  const origin = (saved?.value || '').replace(/^"|"$/g, '');
-  const local = await localizeImage(url, { trustedOrigins: origin ? [origin] : [], allowPrivate, timeoutMs: _SEND_IMAGE_TIMEOUT_MS });
+  const local = await localizeImage(url, { trustedOrigins: trustedOriginsForSource(coachId, meal.source_app), allowPrivate, timeoutMs: _SEND_IMAGE_TIMEOUT_MS });
   if (typeof local !== 'string' || !_LOCAL_IMG.test(local)) return null;
   // The coach's meal keeps the downloaded picture, as saving it would (so
   // the next send doesn't download it again).

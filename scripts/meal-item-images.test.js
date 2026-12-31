@@ -63,7 +63,7 @@ test('a meal saved through the API (an app not yet updated) is stored repaired',
 
 test('the sync push repairs a pushed meal the same way', () => {
   const sync = readFileSync(new URL('../server/routes/sync.js', import.meta.url), 'utf8');
-  const loop = sync.slice(sync.indexOf('// ── Meals', sync.indexOf('for (const m of meals) {')));
+  const loop = sync.slice(sync.indexOf('for (const m of meals) {'));
   assert.match(loop.slice(0, 400), /if \(Array\.isArray\(m\.items\)\) m\.items = repairItemImages\(m\.items, u\);/);
 });
 

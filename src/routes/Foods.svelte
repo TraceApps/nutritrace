@@ -86,7 +86,12 @@
     // A source the new tab doesn't offer (OFF on Meals, Tandoor on Foods)
     // falls back to Local, silently; one it does offer is kept, All
     // included, so a default of All still means All on the Recipes tab.
-    if (!availableSources.some(o => o.value === searchSource)) searchSource = 'local';
+    // So do sources pinned together (long-press) when it lacks one of them.
+    const _offered = v => availableSources.some(o => o.value === v);
+    if (!_offered(searchSource) || ![...pinnedSources].every(_offered)) {
+      pinnedSources = new Set();
+      searchSource = 'local';
+    }
     if (searchSource === 'shared' && !_tabHasShared) searchSource = 'local';
   }
 
@@ -644,6 +649,9 @@
   $: _ownList = activeTab === 0 ? localFoods : activeTab === 1 ? localMeals : localRecipes;
   $: _groupList = activeTab === 0 ? groupFoods : activeTab === 1 ? groupMeals : groupRecipes;
   $: displayList = searchSource === 'shared' ? _groupList : _ownList;
+  // All with nothing typed: Meals and Recipes show your own list, as they
+  // do under Local, not a hint to search. Foods keeps the hint.
+  $: _allBrowse = searchSource === 'all' && activeTab !== 0 && !search.trim();
   $: { if (searchSource === 'shared' && _tabHasShared && !groupFoods.length && !groupMeals.length && !groupRecipes.length) loadGroupCatalogue(); }
   // 'all' mode (#96) needs the shared catalogue loaded too so shared items can
   // participate in the merged results without the user having to first flip
@@ -1103,13 +1111,20 @@
   // A Tandoor recipe is picked like a CookTrace one (_pickExternalRecipe):
   // added in the diary, imported anywhere else, as an is_recipe=1 meal with
   // its ingredients, each with the nutrition Tandoor's properties give its
-  // amount, matched to nutrients through the space's property types
-  // (lib/tandoor-map.js).
+  // amount (lib/tandoor-map.js), and a note naming those without calories.
   async function pickTandoorRecipe(summary) {
     try {
-      const [full, types] = await Promise.all([Tandoor.getRecipe(summary.id), Tandoor.propertyTypes()]);
+      const full = await Tandoor.getRecipe(summary.id);
       if (!full) { showError($_('foods.tandoor.load_failed')); return; }
-      await _pickExternalRecipe(Tandoor.mapRecipe(full, types));
+      const { _missing, ...mapped } = Tandoor.mapRecipe(full);
+      if (_missing.length) {
+        // A few names to a line: the server keeps 400 characters of each.
+        mapped.import_warnings = [];
+        for (let i = 0; i < _missing.length; i += 5) {
+          mapped.import_warnings.push($_('foods.tandoor.no_calories', { values: { names: _missing.slice(i, i + 5).map(n => n.slice(0, 60)).join(', ') } }));
+        }
+      }
+      await _pickExternalRecipe(mapped);
     } catch(e) {
       showError(_sourcesOffline ? $_('foods.offline.import') : $_('foods.tandoor.import_failed'));
     }
@@ -1168,7 +1183,8 @@
   // Country change is rare in practice (setting lives in Settings) but keeping
   // the reactive means switching either one takes effect immediately without
   // needing to retype the query.
-  $: { search; searchSource; $offSearchCountry; $offSearchLanguage; onSearch(); }
+  // A tab has its own sources, so All searches again when it changes.
+  $: { search; searchSource; activeTab; $offSearchCountry; $offSearchLanguage; onSearch(); }
 
   function _saveScrollState() {
     editorState.foodsScrollY   = pageScrollTop(_foodsBodyEl);
@@ -2452,7 +2468,7 @@
   {/if}
 
   <div class="page-content">
-    {#if searchSource === 'all'}
+    {#if searchSource === 'all' && !_allBrowse}
       <!-- ── All: merged results from every enabled source ─────────────────── -->
       {#if !search.trim()}
         <div class="empty-state">
@@ -2628,7 +2644,7 @@
         {/if}
       {/if}
 
-    {:else if searchSource === 'local' || searchSource === 'shared' || !availableSources.some(o => o.value === searchSource)}
+    {:else if _allBrowse || searchSource === 'local' || searchSource === 'shared' || !availableSources.some(o => o.value === searchSource)}
       <!-- Local or shared, or a source this tab doesn't offer (an older
            selection). An external source the tab offers (CookTrace and
            Tandoor on Recipes) gets its results in the branch below. -->

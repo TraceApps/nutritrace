@@ -42,6 +42,7 @@ NutriTrace connects to the following external services **only when you explicitl
 - **Open Food Facts.** Food product lookups by barcode or name. Subject to [OFF privacy policy](https://world.openfoodfacts.org/privacy). See [LICENSES.md](LICENSES.md) for ODbL attribution notes (including the opt-in local mirror obligations for multi-user operators). **Share to OFF** sends a food, its photo, and your own Open Food Facts username and password to Open Food Facts, through your NutriTrace server (the Android app with no server sends them directly); the server passes the password on and does not log it.
 - **USDA FoodData Central.** Food nutrition lookups. Subject to [USDA privacy policy](https://www.usda.gov/privacy-policy).
 - **Mealie** (per user). Live queries against the user's own Mealie instance for recipe import. User provides URL + API token.
+- **Tandoor** (per user). The same, against the user's own Tandoor instance.
 - **Google Health (Fitbit and Google-Health-native sources).** Wellness data sync via Google Cloud OAuth. This is the current path for Fitbit data (Fitbit's own Web API was retired). Subject to [Google Health privacy policy](https://policies.google.com/privacy). OAuth client id + secret are configured via env vars; tokens are AES-encrypted at rest with the deploy's `JWT_SECRET`.
 - **Withings.** Body composition data via OAuth. Subject to [Withings privacy policy](https://www.withings.com/privacy).
 - **Garmin.** Activity data via OAuth (experimental). Subject to [Garmin privacy policy](https://www.garmin.com/privacy).

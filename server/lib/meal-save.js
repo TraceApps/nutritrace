@@ -17,6 +17,13 @@ import { repairItemImages } from './meal-item-images.js';
 
 const _has = (o, k) => o != null && Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined;
 
+/** What an import came without, as stored: a JSON list of short lines, or null. */
+export function importWarningsJson(warnings) {
+  return Array.isArray(warnings) && warnings.length
+    ? JSON.stringify(warnings.map(w => String(w || '').slice(0, 400)).filter(Boolean).slice(0, 20))
+    : null;
+}
+
 /**
  * Save a new meal or recipe for user `u` (null in single-user mode) from a
  * POST body. `img` is the image URL to store. Returns `{ status, row }`:
@@ -37,9 +44,7 @@ export function createMeal(u, body, img) {
   const cleanSourceApp = source_app ? String(source_app).slice(0, 40) : null;
   const cleanSourceExtId = source_external_id ? String(source_external_id).slice(0, 128) : null;
   const cleanSourceUrl = source_url ? String(source_url).slice(0, 2048) : null;
-  const warningsCol = Array.isArray(import_warnings) && import_warnings.length
-    ? JSON.stringify(import_warnings.map(w => String(w || '').slice(0, 400)).filter(Boolean).slice(0, 20))
-    : null;
+  const warningsCol = importWarningsJson(import_warnings);
 
   // Upsert on re-import: a save with the same (user, source_app, source_external_id)
   // as an existing row updates that row in place. This is how the CookTrace pull

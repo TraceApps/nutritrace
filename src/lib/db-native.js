@@ -1002,6 +1002,8 @@ export async function dbGetMeal(id) {
   return row ? _parseMealRow(row) : null;
 }
 
+const _warningsJson = data => (data.import_warnings?.length ? JSON.stringify(data.import_warnings) : null);
+
 export async function dbCreateMeal(data) {
   const db = await getDb();
   // Imported again from the same source (a CookTrace recipe): that copy is
@@ -1012,13 +1014,14 @@ export async function dbCreateMeal(data) {
       [LOCAL_USER_ID, data.source_app, data.source_external_id]));
     if (had) {
       const { categories } = await dbGetMeal(had.id);
-      const { _changed, ...row } = await dbUpdateMeal(had.id, { ...data, categories });
-      return row;
+      await dbUpdateMeal(had.id, { ...data, categories });
+      await db.run('UPDATE meals SET import_warnings = ? WHERE id = ?', [_warningsJson(data), had.id]);
+      return dbGetMeal(had.id);
     }
   }
   const r = await db.run(
-    `INSERT INTO meals (user_id, name, nutrition, items, img_url, notes, categories, is_recipe, portion, unit, servings, source_app, source_external_id, source_url, updated_at, sync_status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+    `INSERT INTO meals (user_id, name, nutrition, items, img_url, notes, categories, is_recipe, portion, unit, servings, source_app, source_external_id, source_url, import_warnings, updated_at, sync_status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
     [
       LOCAL_USER_ID,
       data.name,
@@ -1031,10 +1034,11 @@ export async function dbCreateMeal(data) {
       data.portion ?? 100,
       data.unit || 'g',
       data.servings != null ? Math.max(1, parseInt(data.servings) || 1) : null,
-      // Where it came from (a CookTrace recipe).
+      // Where it came from (a CookTrace recipe), and what it came without.
       data.source_app || null,
       data.source_external_id || null,
       data.source_url || null,
+      _warningsJson(data),
       _editNow(),
     ]
   );
@@ -1102,6 +1106,7 @@ function _parseMealRow(row) {
     items:     _parseJson(row.items, []),
     imgUrl: row.img_url || '',
     categories: storedCategories(row),
+    import_warnings: _parseJson(row.import_warnings, null) || undefined,
   };
 }
 
