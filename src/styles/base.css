@@ -77,8 +77,8 @@ input, select, textarea { font-family: inherit; }
   font-feature-settings: 'liga';
   -webkit-font-smoothing: antialiased;
   font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
-  user-select: none;
   -webkit-user-select: none;
+  user-select: none;
   vertical-align: middle;
 }
 
@@ -112,8 +112,8 @@ input, select, textarea { font-family: inherit; }
   top: 0;
   z-index: 10;
   background: var(--glass-surface);
-  backdrop-filter: blur(20px) saturate(180%);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -161,8 +161,8 @@ input, select, textarea { font-family: inherit; }
       color-mix(in srgb, var(--accent)   65%, transparent) 0%,
       color-mix(in srgb, var(--accent-2) 55%, transparent) 100%),
     var(--glass-surface);
-  backdrop-filter: blur(8px) saturate(140%);
   -webkit-backdrop-filter: blur(8px) saturate(140%);
+  backdrop-filter: blur(8px) saturate(140%);
 }
 .page-header.banner-gradient h1 {
   background: none;
@@ -190,8 +190,8 @@ input, select, textarea { font-family: inherit; }
       color-mix(in srgb, var(--accent)   65%, transparent) 0%,
       color-mix(in srgb, var(--accent-2) 55%, transparent) 100%),
     var(--glass-surface);
-  backdrop-filter: blur(8px) saturate(140%);
   -webkit-backdrop-filter: blur(8px) saturate(140%);
+  backdrop-filter: blur(8px) saturate(140%);
   /* Intentionally NOT setting position here — base .page-header handles
      standalone routes, sticky-top wrappers force the inner header static.
      A nested sticky here breaks the wrapper's pin. */
@@ -407,8 +407,8 @@ html.banner-animated-mode .wl-topbar-actions .wl-sync-icon-btn .material-symbols
 .backdrop {
   position: fixed; inset: 0;
   background: var(--overlay);
-  backdrop-filter: var(--backdrop-blur);
   -webkit-backdrop-filter: var(--backdrop-blur);
+  backdrop-filter: var(--backdrop-blur);
   z-index: 100;
 }
 

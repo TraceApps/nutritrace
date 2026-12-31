@@ -52,8 +52,8 @@
     font-weight: 500;
     color: var(--text-1);
     overflow-wrap: anywhere;
-    backdrop-filter: var(--backdrop-blur);
     -webkit-backdrop-filter: var(--backdrop-blur);
+    backdrop-filter: var(--backdrop-blur);
   }
   .toast--success { border-color: rgba(79,255,176,0.25); }
   .toast--error   { border-color: rgba(255,92,92,0.25); }

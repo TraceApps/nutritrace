@@ -16,10 +16,21 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 //
 // To migrate a single component to runes later, add
 // `<svelte:options runes />` to that file.
+// Svelte 5.64 started marking Svelte 4 syntax as deprecated, one notice per
+// `on:click`, `class:` and `use:` in the app (about 2,000 a build). They say
+// nothing is wrong, only that this syntax will go one day, and they bury the
+// warnings that matter. Listed by name so a new kind still shows up.
+const SVELTE4_SYNTAX_NOTICES = new Set([
+  'legacy_mode_deprecated', 'options_deprecated_component_api', 'event_directive_deprecated',
+  'class_directive_deprecated', 'action_deprecated', 'slot_element_deprecated', 'slot_attribute_deprecated',
+  'svelte_fragment_deprecated', 'svelte_component_deprecated', 'script_context_deprecated',
+]);
+
 export default {
   preprocess: vitePreprocess(),
   compilerOptions: {
     runes: false,
     compatibility: { componentApi: 4 },
+    warningFilter: warning => !SVELTE4_SYNTAX_NOTICES.has(warning.code),
   },
 };

@@ -17,8 +17,8 @@
               background var(--dur-fast) var(--ease-out);
   cursor: pointer;
   white-space: nowrap;
-  user-select: none;
   -webkit-user-select: none;
+  user-select: none;
 }
 .btn:active { transform: scale(0.96); }
 .btn:disabled { opacity: 0.4; pointer-events: none; }

@@ -3593,8 +3593,8 @@
     top: calc(var(--page-top, var(--safe-top)) + 60px + var(--hamburger-row, 0px));
     z-index: 20;
     background: var(--glass-surface);
-    backdrop-filter: blur(20px) saturate(180%);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
     border-bottom: 1px solid var(--border);
   }
   /* With banner: pad-bot is 72 → 122 + hamburger-row */
@@ -3925,8 +3925,8 @@
     /* Suppress the Android WebView text-selection popup that fires on
        long-press. Same treatment as action-sheet items — see memory
        note feedback_android_long_press.md. */
-    user-select: none;
     -webkit-user-select: none;
+    user-select: none;
     -webkit-touch-callout: none;
   }
   .source-chip:hover { background: var(--surface-2); }

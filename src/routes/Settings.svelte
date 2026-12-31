@@ -1111,8 +1111,8 @@
     gap: 8px;
     padding: 8px var(--page-px, 16px) 12px;
     background: var(--glass-surface);
-    backdrop-filter: blur(20px) saturate(180%);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
     border-bottom: 1px solid var(--border);
   }
   .settings-search-icon { font-size: 20px; color: var(--text-3); flex-shrink: 0; }

@@ -1127,8 +1127,8 @@
     align-items: center;
   }
   .um-role-styled-select {
-    appearance: none;
     -webkit-appearance: none;
+    appearance: none;
     background: var(--surface-2);
     border: 1px solid var(--border);
     color: var(--text-1);

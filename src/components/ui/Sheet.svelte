@@ -80,8 +80,8 @@
   .sheet-backdrop {
     position: fixed; inset: 0;
     background: var(--overlay);
-    backdrop-filter: var(--backdrop-blur);
     -webkit-backdrop-filter: var(--backdrop-blur);
+    backdrop-filter: var(--backdrop-blur);
     z-index: 100;
     display: flex;
     align-items: flex-end;

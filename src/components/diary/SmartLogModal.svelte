@@ -450,8 +450,8 @@
   .ql-backdrop {
     position: fixed; inset: 0;
     background: rgba(0,0,0,0.55);
-    backdrop-filter: blur(16px) saturate(180%);
     -webkit-backdrop-filter: blur(16px) saturate(180%);
+    backdrop-filter: blur(16px) saturate(180%);
     z-index: 600;
   }
   .ql-sheet {

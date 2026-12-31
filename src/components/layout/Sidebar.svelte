@@ -200,8 +200,8 @@
        content reads as background texture rather than competing with
        the sidebar nav items. */
     background: rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(28px) saturate(180%);
     -webkit-backdrop-filter: blur(28px) saturate(180%);
+    backdrop-filter: blur(28px) saturate(180%);
     z-index: 100;
   }
 

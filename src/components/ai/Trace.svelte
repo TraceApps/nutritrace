@@ -2722,8 +2722,8 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
     background-size: 300% 300%;
     color: var(--accent-text);
     border: 1px solid rgba(255,255,255,0.25);
-    backdrop-filter: blur(12px) saturate(180%);
     -webkit-backdrop-filter: blur(12px) saturate(180%);
+    backdrop-filter: blur(12px) saturate(180%);
     cursor: pointer;
     /* Below the lowest sheet (90) and above the bottom bar (50), so the
        button never draws over an open sheet or dialog (#233). */
@@ -2740,8 +2740,8 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
       ring-pulse 2.6s ease-out infinite;
     transition: transform 0.18s ease, box-shadow 0.18s ease;
     touch-action: none;
-    user-select: none;
     -webkit-user-select: none;
+    user-select: none;
     overflow: visible;
   }
   /* Inner glass highlight overlay */
@@ -2846,8 +2846,8 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
     padding: 8px 16px;
     border-radius: 16px;
     background: rgba(0, 0, 0, 0.82);
-    backdrop-filter: blur(10px) saturate(180%);
     -webkit-backdrop-filter: blur(10px) saturate(180%);
+    backdrop-filter: blur(10px) saturate(180%);
     border: 1px solid rgba(255, 255, 255, 0.18);
     font-size: 13px;
     font-weight: 600;
@@ -2933,8 +2933,8 @@ Diary logging streak: ${ctx.streakText || '(unknown)'}`
   .ai-backdrop {
     position: fixed; inset: 0;
     background: var(--overlay);
-    backdrop-filter: var(--backdrop-blur);
     -webkit-backdrop-filter: var(--backdrop-blur);
+    backdrop-filter: var(--backdrop-blur);
     z-index: 440;
   }
   @media (min-width: 769px) {

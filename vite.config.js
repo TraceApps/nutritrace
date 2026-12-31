@@ -16,12 +16,15 @@ export default defineConfig({
     }
   },
   build: {
-    rollupOptions: {
+    // The oldest browsers and Android WebViews NutriTrace opens in. Set here so
+    // a Vite update can't raise it on its own (Vite 7 and 8 both did).
+    target: ['es2020', 'chrome87', 'edge88', 'firefox78', 'safari14'],
+    rolldownOptions: {
       output: {
-        manualChunks: {
-          'charts':  ['chart.js'],
-          'jszip':   ['jszip'],
-          'emoji':   ['emoji-picker-element'],
+        manualChunks(id) {
+          if (/node_modules\/(chart\.js|@kurkle)\//.test(id)) return 'charts';
+          if (id.includes('node_modules/jszip/')) return 'jszip';
+          if (id.includes('node_modules/emoji-picker-element/')) return 'emoji';
         }
       }
     }

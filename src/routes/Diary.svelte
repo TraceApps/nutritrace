@@ -3757,8 +3757,8 @@
     right: 0;
     z-index: 39;
     background: var(--glass-surface);
-    backdrop-filter: blur(20px) saturate(180%);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
     border-bottom: 1px solid var(--border);
   }
   :global(body > .diary-day-status) {
@@ -3783,8 +3783,8 @@
     font-size: 13px;
     line-height: 1.15;
     color: var(--text-1);
-    backdrop-filter: blur(20px) saturate(180%);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
     transition: background 200ms, border-color 200ms;
   }
   /* Content beneath the fixed bar needs top padding that clears the bar
@@ -3926,8 +3926,8 @@
   }
   .diary-date-bar {
     background: var(--glass-surface);
-    backdrop-filter: blur(20px) saturate(180%);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
     border-bottom: 1px solid var(--border);
     display: flex;
     align-items: center;
@@ -4865,8 +4865,8 @@
   .copy-to-backdrop {
     position: fixed; inset: 0; z-index: 90;
     background: var(--overlay);
-    backdrop-filter: var(--backdrop-blur);
     -webkit-backdrop-filter: var(--backdrop-blur);
+    backdrop-filter: var(--backdrop-blur);
     display: flex; align-items: flex-end; justify-content: center;
   }
   /* When the DateInput calendar opens from within the copy sheet, push
@@ -5094,8 +5094,8 @@
     /* Lives in App's bottom dock, stacked directly on the tab bar. */
     position: relative;
     background: var(--glass-surface);
-    backdrop-filter: blur(24px) saturate(180%);
     -webkit-backdrop-filter: blur(24px) saturate(180%);
+    backdrop-filter: blur(24px) saturate(180%);
     border-top: 1px solid var(--border);
     box-shadow: 0 -4px 16px rgba(0,0,0,0.12);
   }

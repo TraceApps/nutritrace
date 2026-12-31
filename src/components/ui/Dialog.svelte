@@ -69,8 +69,8 @@
   .dialog-backdrop {
     position: fixed; inset: 0;
     background: var(--overlay);
-    backdrop-filter: var(--backdrop-blur);
     -webkit-backdrop-filter: var(--backdrop-blur);
+    backdrop-filter: var(--backdrop-blur);
     z-index: 600; /* above floating overlays that can trigger confirms: Trace panel (450) */
     display: flex;
     align-items: center;

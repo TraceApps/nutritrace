@@ -1180,8 +1180,8 @@
     /* Translucent backdrop-blur pill so the button reads cleanly over the
        banner image AND over plain page background (when banners are off). */
     background: rgba(0, 0, 0, 0.35);
-    backdrop-filter: blur(10px) saturate(160%);
     -webkit-backdrop-filter: blur(10px) saturate(160%);
+    backdrop-filter: blur(10px) saturate(160%);
     border: 1px solid rgba(255, 255, 255, 0.18);
     display: flex; align-items: center; justify-content: center;
     cursor: pointer;

@@ -7,7 +7,7 @@ house conventions that aren't obvious from reading the source.
 ## Stack
 
 - **Frontend:** Svelte 5 in compatibility mode (`runes: false`, so components
-  keep Svelte 4 syntax), svelte-spa-router v4 (hash routing), Vite 6
+  keep Svelte 4 syntax), svelte-spa-router v4 (hash routing), Vite 8
 - **Server:** Node + Express, better-sqlite3
 - **Mobile:** PWA + Capacitor 8 (Android)
 - **Deploy:** `docker compose up -d`, serves on port 3001

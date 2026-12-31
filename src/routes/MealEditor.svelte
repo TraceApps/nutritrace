@@ -1786,7 +1786,7 @@
   .ingredient-row.drag-over { background: var(--accent-dim); border-radius: var(--radius-sm); }
   .drag-handle {
     font-size: 20px; color: var(--text-3); cursor: grab; flex-shrink: 0;
-    touch-action: none; user-select: none; -webkit-user-select: none;
+    touch-action: none; -webkit-user-select: none; user-select: none;
   }
   .drag-handle:active { cursor: grabbing; }
   .ing-thumb { width: 52px; height: 52px; border-radius: var(--radius-md); object-fit: cover; flex-shrink: 0; }

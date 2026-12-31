@@ -34,7 +34,7 @@ export function copyWithSelection(value) {
   holder.textContent = value;
   holder.setAttribute('aria-hidden', 'true');
   holder.style.cssText = 'position:fixed;top:0;left:-9999px;white-space:pre;' +
-    'user-select:text;-webkit-user-select:text;opacity:0;pointer-events:none;';
+    '-webkit-user-select:text;user-select:text;opacity:0;pointer-events:none;';
   document.body.appendChild(holder);
 
   const selection = document.getSelection();

@@ -2817,8 +2817,8 @@
     top: calc(var(--page-top, var(--safe-top)) + 60px + var(--hamburger-row, 0px));
     z-index: 9;
     background: var(--glass-surface);
-    backdrop-filter: blur(20px) saturate(180%);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
     border-bottom: 1px solid var(--border);
     display: flex;
     align-items: center;
@@ -2967,8 +2967,8 @@
     top: calc(var(--page-top, var(--safe-top)) + 60px + var(--hamburger-row, 0px) + 52px);
     z-index: 8;
     background: var(--glass-surface);
-    backdrop-filter: blur(20px) saturate(180%);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
     border-bottom: 1px solid var(--border);
     margin: -12px calc(-1 * var(--page-px, 16px)) 0;
     padding: 12px var(--page-px, 16px) 12px;
@@ -3813,8 +3813,8 @@
          .wl-main column they add a visible box behind the pills
          even though I already stripped .tab-bar's own bg. */
       background: transparent;
-      backdrop-filter: none;
       -webkit-backdrop-filter: none;
+      backdrop-filter: none;
       border-bottom: none;
       padding-top: 0;
       padding-bottom: 8px;
