@@ -60,6 +60,33 @@ test('reads back every stat log_body_stat can write', async () => {
   });
 });
 
+test('body water typed on the Diary page is returned, alone or with a weight', async () => {
+  save(me, '2026-03-01', { body_water: 55 });
+  save(me, '2026-03-02', { weight: 80, weight_unit: 'kg', body_water: '54.5' });
+  const { entries } = await read({ start: '2026-03-01', end: '2026-03-02' });
+  assert.deepEqual(entries, [
+    { date: '2026-03-01', stats: { body_water: 55 } },
+    { date: '2026-03-02', stats: { weight: 80, body_water: 54.5 } },
+  ]);
+});
+
+test('a weight or length of 0 counts as none, a percentage of 0 does not', async () => {
+  save(me, '2026-03-03', { weight: 0, weight_unit: 'kg', waist: 0, lengths_unit: 'cm' });
+  save(me, '2026-03-04', { weight: 0, weight_unit: 'kg', body_fat: 0 });
+  const { entries } = await read({ start: '2026-03-03', end: '2026-03-04' });
+  assert.deepEqual(entries, [{ date: '2026-03-04', stats: { body_fat: 0 } }]);
+});
+
+test('a range with more than 366 days of values asks for a narrower one', async () => {
+  const at = (n) => new Date(Date.UTC(2020, 0, 1 + n)).toISOString().slice(0, 10);
+  // Days without a value don't count towards the limit.
+  db.transaction(() => { for (let n = 0; n < 400; n++) save(me, at(n), n < 367 ? { body_fat: 20 } : {}); })();
+  assert.equal((await read({ start: at(1), end: at(399) })).count, 366);
+  const over = await server.call('get_body_stats', { end: at(399) });
+  assert.equal(over.isError, true);
+  assert.match(over.content[0].text, /367 days.*limit is 366/);
+});
+
 test('values entered in lb and in come back in kg and cm', async () => {
   save(me, '2026-01-02', { weight: 180, weight_unit: 'lb', waist: '36', lengths_unit: 'in', body_fat: 20 });
   const { entries } = await read({ start: '2026-01-02', end: '2026-01-02' });

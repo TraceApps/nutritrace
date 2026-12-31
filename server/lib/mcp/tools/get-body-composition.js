@@ -101,7 +101,8 @@ export function registerGetBodyComposition(server, { userId }) {
         'Return persisted body-composition and scale observations from wellness data in an inclusive ' +
         'YYYY-MM-DD range. When both bounds are omitted, the range defaults to the last 90 days ' +
         "ending today in the server's timezone; a supplied bound leaves the other side open. " +
-        'Rows are grouped by date and exact source, without merging, averaging, summing, or filling missing values.',
+        'Rows are grouped by date and exact source, without merging, averaging, summing, or filling missing values. ' +
+        'Weight and measurements typed in the diary are not included: use get_body_stats for those.',
       inputSchema: {
         start: z.string().regex(DATE_RE, 'YYYY-MM-DD').optional(),
         end: z.string().regex(DATE_RE, 'YYYY-MM-DD').optional(),
