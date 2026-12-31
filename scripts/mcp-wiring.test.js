@@ -84,6 +84,7 @@ test('MCP transport is stateless (no session id generator)', () => {
 test('All Phase 1 read tools are registered', () => {
   const expected = [
     'registerGetGoals',
+    'registerGetBodyStats',
     'registerListDiary',
     'registerListDiaryRange',
     'registerDailyTotals',
@@ -167,6 +168,7 @@ test('MCP tool DB queries scope on user_id — no cross-user access', () => {
   // If a future tool forgets, this test surfaces it before merge.
   const toolFiles = [
     'goals.js',
+    'get-body-stats.js',
     'list-diary.js',
     'daily-totals.js',
     'list-diary-range.js',

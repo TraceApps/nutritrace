@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Your own weigh-ins and measurements through MCP** ([#353](https://github.com/TraceApps/nutritrace/issues/353), thanks @duplaja for the report). A `get_body_stats` read tool returns the weight, body fat and measurements saved in your diary over a date range, in kg and cm. `get_body_composition` still returns scale and wearable readings.
+
 ---
 
 ## [1.5.0] - 2026-12-30

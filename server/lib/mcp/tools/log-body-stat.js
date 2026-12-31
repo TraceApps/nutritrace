@@ -45,7 +45,8 @@ const STAT_RANGES = {
   thighs:   { min: 20,  max: 150, kind: 'length' },
   calves:   { min: 15,  max: 100, kind: 'length' },
 };
-const ALLOWED_STATS = new Set(Object.keys(STAT_RANGES));
+export const BODY_STAT_KEYS = Object.freeze(Object.keys(STAT_RANGES));
+const ALLOWED_STATS = new Set(BODY_STAT_KEYS);
 
 /**
  * Core write, shared by the MCP tool below and the public REST API at
