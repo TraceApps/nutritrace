@@ -67,6 +67,8 @@ COPY src/lib/coach-targets.js /src/lib/coach-targets.js
 COPY src/lib/coach-plans.js /src/lib/coach-plans.js
 # The weekly summary covers a week the way the app counts one (#232).
 COPY src/lib/week.js /src/lib/week.js
+# MCP's edit_diary_entry scales a portion by the same rules as Trace's.
+COPY src/lib/diary-item-edit.js /src/lib/diary-item-edit.js
 # The MCP food tools search and map Open Food Facts and USDA with the app's
 # own code, so an assistant gets the numbers the Foods page shows (#314).
 COPY src/lib/off-map.js /src/lib/off-map.js

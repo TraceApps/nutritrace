@@ -24,6 +24,8 @@
     "log_quick_calories": "Logged quick calories",
     "propose_quick_calories": "Drafted quick calories",
     "propose_food": "Drafted a food",
+    "edit_diary_entry": "Changed a diary entry",
+    "delete_diary_entry": "Removed a diary entry",
     "get_activity_log": "Looked at your activity log",
     "get_coaching_clients": "Looked at your clients",
     "get_client_summary": "Looked at a client's summary",

@@ -499,6 +499,58 @@ export async function updateDiaryItem(index, changes) {
 }
 
 /**
+ * Trace's edit_diary_entry and delete_diary_entry: change or remove one item
+ * on any day, found by its uuid. Unlike the index-based helpers above these
+ * read the day again first (_refetchAndSave: from the server, or this
+ * device's own copy when offline or on Android), which is safe here because
+ * the uuid still finds the right item when another device has added or
+ * removed others since.
+ */
+async function _changeItemByUuid(date, uuid, change) {
+  if (!uuid) return { error: 'entry_id required' };
+  let result = null;
+  await _refetchAndSave(date, (entry) => {
+    const items = entry.items || [];
+    const i = items.findIndex(it => it?.uuid === uuid);
+    if (i < 0) { result = { error: 'No entry with that entry_id on that day. Read the day again with get_diary.' }; return null; }
+    const changed = change(entry, items, i);
+    result = changed.result;
+    return changed.entry;
+  });
+  return result;
+}
+
+/** `patch(item)` returns { item } or { error }. Returns { before, after } or { error }. */
+export function editDiaryItemByUuid(date, uuid, patch) {
+  return _changeItemByUuid(date, uuid, (entry, items, i) => {
+    const res = patch(items[i]);
+    if (res?.error) return { result: { error: res.error }, entry: null };
+    const after = { ...res.item, updatedAt: new Date().toISOString() };
+    return {
+      result: { before: items[i], after },
+      entry: { ...entry, items: items.map((it, j) => j === i ? after : it) },
+    };
+  });
+}
+
+/** Returns { removed } or { error }. */
+export function deleteDiaryItemByUuid(date, uuid) {
+  return _changeItemByUuid(date, uuid, (entry, items, i) => {
+    // Named in deleted_uuids, as removeDiaryItem does: an item only left out
+    // of the list is kept by the server's merge.
+    const prior = entry._pendingDeletions || { items: [], water: [] };
+    return {
+      result: { removed: items[i] },
+      entry: {
+        ...entry,
+        items: items.filter((_, j) => j !== i),
+        _pendingDeletions: { items: [...(prior.items || []), uuid], water: prior.water || [] },
+      },
+    };
+  });
+}
+
+/**
  * Split a single recipe diary item into its constituent ingredients while
  * preserving the recipe identity. The recipe row stays as a single line in
  * the diary (with its name + image) but gets a `_splitItems` array of
