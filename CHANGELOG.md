@@ -11,6 +11,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **Dependency updates:** `glob` 15.0.21, a tool used only while building the app (two advisories, low and moderate; the server and the Android app don't include it). `npm audit` reports 0 for the app and the server.
 
+### Security
+
+- **Signing out ends that session on the server too.** Sign Out used to clear the session on your device only, so a copy of it kept working until it ran out. The server now refuses a signed-out session right away, from the web app, the Android app and Disconnect alike.
+- **Importing a food log refuses files too large to handle.** A small ZIP could unpack to gigabytes and exhaust the server's memory. A ZIP whose CSV unpacks past 25 MB, or a CSV of more than 250,000 rows, is now refused with a clear message before anything is unpacked. Thanks @dpfkdlemtp for the report.
+
 ---
 
 ## [1.5.1] - 2027-01-01

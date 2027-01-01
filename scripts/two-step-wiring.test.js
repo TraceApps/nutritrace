@@ -43,8 +43,8 @@ test('a pending token is never a session: its own key, and typed tokens refused'
   const mw = read('../server/middleware/auth.js');
   assert.match(mw, /if \(!\(payload && typeof payload === 'object' && payload\.typ == null\)\) return null;/);
   assert.match(mw, /const \{ session, ended \} = checkSession\(payload\);/);
-  assert.match(mw, /req\.user = _session\(jwt\.verify\(cookie, JWT_SECRET\)\)/);
-  assert.match(mw, /return \{ user: _session\(jwt\.verify\(token, JWT_SECRET\)\) \}/);
+  assert.match(mw, /req\.user = _session\(jwt\.verify\(cookie, JWT_SECRET\), cookie\)/);
+  assert.match(mw, /return \{ user: _session\(jwt\.verify\(token, JWT_SECRET\), token\) \}/);
 });
 
 test('every password sign-in screen shows the second step', () => {
