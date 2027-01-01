@@ -2828,8 +2828,6 @@
     },
     "email": {
       "title": "Neue E-Mail-Adresse bestätigen",
-      "explain": "Gib dein Passwort ein, um die Adresse zu bestätigen. Bis dahin gehen E-Mails zum Zurücksetzen des Passworts an deine bisherige Adresse, und Single Sign-On wird nicht über diese verknüpft.",
-      "explain_sso": "Bestätige die Adresse innerhalb von 15 Minuten nach der Anmeldung. Bis dahin gehen E-Mails zum Zurücksetzen des Passworts an deine bisherige Adresse, und Single Sign-On wird nicht über diese verknüpft. Wenn es länger her ist, melde dich zuerst ab und wieder an.",
       "confirm": "E-Mail bestätigen",
       "confirmed": "E-Mail bestätigt"
     },
