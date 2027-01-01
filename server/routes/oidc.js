@@ -99,7 +99,7 @@ router.get('/login/:providerId', wrap(async (req, res) => {
     return res.status(502).send('Could not reach identity provider');
   }
 
-  const checks = generateAuthChecks();
+  const checks = await generateAuthChecks();
   const linkMode = !!linkTo;
   let binding = null;
   if (linkMode) {
@@ -124,7 +124,7 @@ router.get('/login/:providerId', wrap(async (req, res) => {
     appChallenge,
   });
 
-  const url = client.authorizationUrl({
+  const url = await client.authorizationUrl({
     redirect_uri: redirectUri,
     scope: provider.scope,
     state: checks.state,
@@ -171,8 +171,7 @@ async function handleCallback(req, res) {
   let tokenSet, claims;
   try {
     const client = await getClient(provider.id);
-    const callbackParams = client.callbackParams(req);
-    tokenSet = await client.callback(stored.redirectUri, callbackParams, {
+    tokenSet = await client.callback(stored.redirectUri, params, {
       state,
       nonce: stored.nonce,
       code_verifier: stored.codeVerifier,

@@ -4,7 +4,7 @@
  * Which algorithm an SSO provider's ID tokens are signed with
  * (TraceApps/notetrace#47).
  *
- * openid-client refuses any ID token signed with something other than the
+ * The sign-in client refuses any ID token signed with something other than the
  * algorithm it is given, and every provider row defaults to RS256 (the
  * column default, providers set up from the environment, the admin screen,
  * restored backups). Some issuers never use RS256: Kanidm signs with ES256
@@ -23,12 +23,12 @@
 
 export const DEFAULT_ID_TOKEN_ALG = 'RS256';
 
-// Signing algorithms openid-client can check an ID token with. 'none' is left
+// Signing algorithms oidc-client.js can check an ID token with. 'none' is left
 // out on purpose: an unsigned ID token is never accepted.
 export const ID_TOKEN_ALGS = [
   'RS256', 'RS384', 'RS512',
   'PS256', 'PS384', 'PS512',
-  'ES256', 'ES384', 'ES512', 'ES256K',
+  'ES256', 'ES384', 'ES512',
   'EdDSA',
   'HS256', 'HS384', 'HS512',
 ];

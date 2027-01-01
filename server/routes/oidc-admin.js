@@ -4,7 +4,6 @@
  * Mounted at /api/admin/oidc. All endpoints gated by requireAdmin.
  */
 import { Router } from 'express';
-import { Issuer } from 'openid-client';
 import db from '../db.js';
 import { wrap, logger } from '../logger.js';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
@@ -13,6 +12,7 @@ import {
   encryptClientSecret, invalidateDiscovery,
   isPasswordLoginEnabled, setPasswordLoginEnabled,
 } from '../lib/oidc.js';
+import { discover } from '../lib/oidc-client.js';
 import { parseIdTokenAlg, resolveIdTokenAlg, DEFAULT_ID_TOKEN_ALG } from '../lib/oidc-alg.js';
 import { isProviderEnvLocked, getEnvLockedProviderIds, isPasswordLoginEnvLocked } from '../lib/oidc-env.js';
 
@@ -200,8 +200,7 @@ router.post('/providers/:id/test', wrap(async (req, res) => {
   const provider = getProvider(req.params.id);
   if (!provider) return res.status(404).json({ error: 'Provider not found' });
   try {
-    const issuer = await Issuer.discover(provider.issuer_url);
-    const md = issuer.metadata || {};
+    const md = await discover(provider.issuer_url);
     res.json({
       ok: true,
       issuer: md.issuer,

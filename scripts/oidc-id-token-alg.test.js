@@ -4,7 +4,7 @@
  *
  * Every provider row was stored with RS256 (the column default, providers
  * set up from the environment, the admin screen, restored backups), and
- * openid-client refuses any other algorithm, so issuers that sign with ES256
+ * openid-client refused any other algorithm, so issuers that sign with ES256
  * (Kanidm's default) or EdDSA failed at the callback with "unexpected JWT alg
  * received, expected RS256, got: ES256". Now a stored RS256 means "RS256 when
  * the issuer offers it, else the issuer's own", and
@@ -52,6 +52,7 @@ const ISSUERS = {
   restored: ['ES256'],
   restoredrs: ['RS256'],
 };
+let nextIdToken = null;   // what the token endpoint answers with
 const issuerServer = http.createServer((req, res) => {
   const [, name, ...rest] = req.url.split('/');
   const base = `http://127.0.0.1:${issuerServer.address().port}/${name}`;
@@ -68,6 +69,7 @@ const issuerServer = http.createServer((req, res) => {
       ...(ISSUERS[name] ? { id_token_signing_alg_values_supported: ISSUERS[name] } : {}),
     }));
   }
+  if (rest.join('/') === 'token') return res.end(JSON.stringify({ access_token: 'at', token_type: 'Bearer', id_token: nextIdToken }));
   if (rest.join('/') === 'jwks') return res.end(JSON.stringify({ keys: Object.keys(KEYS).map(jwk) }));
   res.writeHead(404); res.end();
 });
@@ -118,13 +120,14 @@ function seedEnvProvider(n, name, alg, { unnumbered = false } = {}) {
   clearEnv();
   return db.prepare('SELECT * FROM oidc_providers WHERE issuer_url = ? AND client_id = ?').get(issuerUrl(name), `client-${name}`);
 }
-/** Signs an ID token the way the issuer would, and checks it through the app's client. */
+/** Signs an ID token the way the issuer would, and signs in with it through the app's client. */
 async function signIn(row, alg) {
   const client = await oidc.getClient(row.id);
   const now = Math.floor(Date.now() / 1000);
-  const idToken = sign(alg, { iss: issuerUrl(new URL(row.issuer_url).pathname.slice(1)), aud: row.client_id, sub: 'rig', iat: now, exp: now + 300 });
-  await client.validateIdToken(idToken, undefined, 'token');
-  return client.id_token_signed_response_alg;
+  nextIdToken = sign(alg, { iss: row.issuer_url, aud: row.client_id, sub: 'rig', nonce: 'n', iat: now, exp: now + 300 });
+  const tokenSet = await client.callback('http://127.0.0.1/cb', { code: 'c', state: 's' }, { state: 's', nonce: 'n', code_verifier: 'v'.repeat(43) });
+  assert.equal(tokenSet.claims().sub, 'rig');
+  return JSON.parse(Buffer.from(tokenSet.id_token.split('.')[0], 'base64url')).alg;
 }
 
 test('the algorithm comes from the issuer unless one was chosen', () => {
@@ -168,7 +171,7 @@ test('RS256 still works, and stays the choice when the issuer offers it', async 
   if (!db) return t.skip('better-sqlite3 is not built for this Node');
   const row = seedEnvProvider(3, 'both');
   assert.equal(await signIn(row, 'RS256'), 'RS256');
-  await assert.rejects(signIn(row, 'ES256'), /unexpected JWT alg received, expected RS256, got: ES256/);
+  await assert.rejects(signIn(row, 'ES256'), /^Error: unexpected JWT alg received, expected RS256, got: ES256$/);
   assert.equal(await signIn(seedEnvProvider(4, 'unlisted'), 'RS256'), 'RS256');
 });
 
