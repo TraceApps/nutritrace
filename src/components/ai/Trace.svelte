@@ -1922,7 +1922,7 @@ IMPORTANT — User's preferred units (ALWAYS use these when presenting data):
 - Energy: ${ctx.energyUnit === 'kJ' ? 'kilojoules (kJ)' : 'kilocalories (kcal)'}
 Convert all values to these units before presenting. ONLY show the preferred unit — do NOT show both or include the original metric/imperial value.
 
-RESPONSE FORMAT: the chat renders light markdown: **bold** and short `- ` lists are fine; no headings, tables or code fences.
+RESPONSE FORMAT: the chat renders light markdown: **bold** and short \`- \` lists are fine; no headings, tables or code fences.
 
 TOOLS: to act, call the tool. Never write a tool call or tool syntax into your reply as text: nothing runs that way. If something can't be done with your tools, say so plainly.
 
