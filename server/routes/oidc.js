@@ -19,7 +19,7 @@ import {
 } from '../lib/oidc.js';
 import db from '../db.js';
 import { oidcReturnHash } from '../lib/oidc-return.js';
-import { rememberAppLink, recentAppLink, sendAppLinkPage } from '../lib/oidc-app-link.js';
+import { rememberAppLink, recentAppLink, sendAppLinkPage, newStarter, starterCookieName, isStarter } from '../lib/oidc-app-link.js';
 
 const router = Router();
 
@@ -33,6 +33,16 @@ const COOKIE_OPTS = {
 const LOGOUT_COOKIE = 'nt_oidc_logout';
 // The browser a link was started in (lib/link-grant.js): only it finishes the link.
 const LINK_COOKIE = 'nt_oidc_link';
+// How long the browser a sign-in started in keeps its mark: the state's own
+// ten minutes, plus the two its link is offered again for.
+const STARTER_COOKIE_MS = 12 * 60 * 1000;
+const MAX_STARTER_COOKIES = 8;
+// Whether this request came over HTTPS, whatever INSECURE_COOKIES says: a
+// server that allows plain HTTP at home is often reached over HTTPS too, and
+// there the cookie gets the __Host- name no other site can plant.
+const _overHttps = (req) => COOKIE_OPTS.secure
+  || String(req.headers['x-forwarded-proto'] || req.protocol || '').split(',')[0].trim().toLowerCase() === 'https';
+const _starterCookieOpts = (secure) => ({ ...COOKIE_OPTS, secure, path: '/' });
 
 /** Choose a redirect URI for this provider that matches one of the configured ones. */
 function _resolveRedirectUri(provider, req) {
@@ -111,6 +121,16 @@ router.get('/login/:providerId', wrap(async (req, res) => {
   // carry a single-use code instead of the session token (see /handoff).
   const appChallenge = isMobile && isValidAppChallenge(req.query.app_challenge) ? req.query.app_challenge : null;
   const returnPath = typeof req.query.return === 'string' ? req.query.return.slice(0, 256) : '';
+  // Marks this browser as the one the app's sign-in started in: only it is
+  // offered the link back to the app a second time (lib/oidc-app-link.js).
+  const starter = isMobile ? newStarter(checks.state, _overHttps(req)) : null;
+  if (starter) {
+    // Sign-ins started and never finished leave theirs behind for a few
+    // minutes: past a handful, they go, so they can't pile up.
+    const old = Object.keys(req.cookies || {}).filter((n) => /^(__Host-)?oidc_start_[A-Za-z0-9_-]{16}$/.test(n));
+    if (old.length >= MAX_STARTER_COOKIES) for (const n of old) res.clearCookie(n, _starterCookieOpts(n.startsWith('__Host-')));
+    res.cookie(starter.name, starter.value, { ..._starterCookieOpts(_overHttps(req)), maxAge: STARTER_COOKIE_MS });
+  }
   persistState({
     providerId: provider.id,
     redirectUri,
@@ -122,6 +142,7 @@ router.get('/login/:providerId', wrap(async (req, res) => {
     linkUserId: linkMode ? linkTo.id : null,
     linkBinding: binding ? binding.hash : null,
     appChallenge,
+    starter: starter ? starter.hash : null,
   });
 
   const url = await client.authorizationUrl({
@@ -155,12 +176,16 @@ async function handleCallback(req, res) {
     // The same callback again: a browser that didn't follow the redirect to
     // the app loads it a second time (Brave, #364). Offer the link it was
     // sent as a button instead of a dead end.
-    const again = recentAppLink(state);
+    // Only for the browser that started it: the state alone shows nothing.
+    const again = recentAppLink(state, req.cookies?.[starterCookieName(state, _overHttps(req))]);
     if (again) return sendAppLinkPage(res, again, 'NutriTrace');
     return res.status(400).send('Invalid or expired state');
   }
-  // Back to the app, kept for that second load (lib/oidc-app-link.js).
-  const toApp = (link) => { rememberAppLink(state, link); return res.redirect(link); };
+  // Back to the app, kept for that second load by the browser the sign-in
+  // started in (lib/oidc-app-link.js). Finished in another browser, it goes
+  // through the once and nothing is kept.
+  const fromStarter = isStarter(req.cookies?.[starterCookieName(state, _overHttps(req))], stored.starter);
+  const toApp = (link) => { if (fromStarter) rememberAppLink(state, link, stored.starter); return res.redirect(link); };
   const providerId = req.params.providerId ?? stored.providerId;
   if (Number(stored.providerId) !== Number(providerId)) {
     return res.status(400).send('State / provider mismatch');

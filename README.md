@@ -103,7 +103,8 @@ services:
     environment:
       - DB_PATH=/data/db/nutritrace.db
       - UPLOADS_PATH=/data/uploads
-      - JWT_SECRET=change-me-to-a-long-random-string
+      # Optional: your own session secret (openssl rand -base64 48). Unset, NutriTrace makes and keeps one.
+      # - JWT_SECRET=
       # OIDC_ISSUER=https://auth.example.com  # optional single-provider SSO
     restart: unless-stopped
 ```
@@ -132,7 +133,7 @@ Pre-release testers can grab the rolling `dev-latest` APK; occasional milestone 
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `JWT_SECRET` | If using users |  | Signing key for auth tokens. Long random string. |
+| `JWT_SECRET` | Recommended | a generated `session-secret.key` next to the database | Secret that sessions are signed with. A long random string (`openssl rand -base64 48`). |
 | `DB_PATH` | Yes | `/data/db/nutritrace.db` | SQLite database file inside the container. |
 | `UPLOADS_PATH` | Yes | `/data/uploads` | Upload directory inside the container. |
 | `PORT` | No | `3001` | Container-side port the server listens on. |

@@ -36,6 +36,7 @@ import { base32Encode, newSecret, otpauthUri, verifyTotp, cleanCode } from './to
 import { sealSecret, openSecret, keyAvailable } from './two-step-key.js';
 import { emailUnconfirmed } from './link-grant.js';
 import { sessionVersion, bumpSessionVersion } from './session-version.js';
+import { isWeakRecoveryToken } from './session-secret.js';
 
 export const APP_NAME = 'NutriTrace';
 export const RECOVERY_CODE_COUNT = 10;
@@ -368,6 +369,11 @@ export function checkRecoveryToken(provided, { ip = null } = {}) {
   if (_recoverFails.count >= RECOVER_GLOBAL_MAX) return 'limited';
   const token = process.env.RECOVERY_TOKEN || '';
   if (!token) return 'unset';
+  // A value from the examples is one anyone can read: as good as none.
+  if (isWeakRecoveryToken(token)) {
+    logger.warn('[recover] RECOVERY_TOKEN is set to a value from the examples, which anyone can read, so it is not used. Set your own (openssl rand -base64 32).');
+    return 'unset';
+  }
   const a = crypto.createHash('sha256').update(token, 'utf8').digest();
   const b = crypto.createHash('sha256').update(typeof provided === 'string' ? provided : '', 'utf8').digest();
   if (!crypto.timingSafeEqual(a, b)) {

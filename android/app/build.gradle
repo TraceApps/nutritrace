@@ -18,8 +18,8 @@ android {
         applicationId "com.nutritrace.app"
         minSdk = rootProject.ext.minSdkVersion
         targetSdk = rootProject.ext.targetSdkVersion
-        versionCode 177
-        versionName "1.5.0"
+        versionCode 178
+        versionName "1.5.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         androidResources {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

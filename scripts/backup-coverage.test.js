@@ -101,6 +101,9 @@ test('a backup or export gets every fast, not the newest 365', async () => {
 test('a full backup keeps an email changed and not yet confirmed', async () => {
   const uid = Number(db.prepare(`INSERT INTO users (username, password_hash, role, email) VALUES ('owner', 'x', 'admin', 'old@example.com')`).run().lastInsertRowid);
   db.prepare(`INSERT INTO user_email_changes (user_id, email, previous_email, changed_at) VALUES (?, 'new@example.com', 'old@example.com', ?)`).run(uid, Date.now());
+  // One it has confirmed is kept too, as confirmed: it is still the account's own word for its email.
+  const uid2 = Number(db.prepare(`INSERT INTO users (username, password_hash, role, email) VALUES ('kim', 'x', 'user', 'kim-new@example.com')`).run().lastInsertRowid);
+  db.prepare(`INSERT INTO user_email_changes (user_id, email, previous_email, changed_at, confirmed_at, confirmed_email) VALUES (?, 'kim-new@example.com', 'kim@example.com', ?, 1700000000000, 'kim-new@example.com')`).run(uid2, Date.now());
   const { filename: name } = fb.createBackup();
   db.prepare('DELETE FROM user_email_changes').run(); // gone meanwhile; the restore brings it back
   const layer = fb.default.stack.find(l => l.route && l.route.path === '/:name/restore');
@@ -110,11 +113,12 @@ test('a full backup keeps an email changed and not yet confirmed', async () => {
     handle({ params: { name }, user: { id: uid, role: 'admin' }, headers: {}, get: () => undefined }, res);
   });
   assert.equal(out.code, 200, JSON.stringify(out.body));
-  assert.deepEqual(db.prepare('SELECT user_id, email, previous_email FROM user_email_changes').all(),
-    [{ user_id: uid, email: 'new@example.com', previous_email: 'old@example.com' }]);
+  assert.deepEqual(db.prepare('SELECT user_id, email, previous_email, confirmed_at, confirmed_email FROM user_email_changes ORDER BY user_id').all(),
+    [{ user_id: uid, email: 'new@example.com', previous_email: 'old@example.com', confirmed_at: null, confirmed_email: null },
+     { user_id: uid2, email: 'kim-new@example.com', previous_email: 'kim@example.com', confirmed_at: 1700000000000, confirmed_email: 'kim-new@example.com' }]);
   // One bad row in the archive doesn't stop the rest.
   const src = read('server/routes/full-backup.js');
-  assert.match(src, /try \{ insEmailChange\.run\(\{ email: null, previous_email: null, \.\.\.c, changed_at: c\.changed_at \?\? Date\.now\(\) \}\); \} catch/);
+  assert.match(src, /try \{ insEmailChange\.run\(\{ email: null, previous_email: null, confirmed_at: null, confirmed_email: null, \.\.\.c, changed_at: c\.changed_at \?\? Date\.now\(\) \}\); \} catch/);
 });
 
 // Its fasts, finished and running, and imports: scripts/local-backup.test.js.

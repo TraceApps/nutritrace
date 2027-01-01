@@ -194,5 +194,5 @@ test('a backup restore, the server readers and the phone sync all go through the
 // NoteTrace); each app's keys are its own (secret-setting-keys.js).
 test('secret-settings.js matches the hash every Trace app pins', () => {
   const src = readFileSync(new URL('../server/lib/secret-settings.js', import.meta.url));
-  assert.equal(createHash('sha256').update(src).digest('hex'), 'b9186d99e01bcef9c7fc18e396db77756c6b36f0bec28d8ac00b8122728cb5b8');
+  assert.equal(createHash('sha256').update(src).digest('hex'), '8351393e2a09d2aebea4ec0caefa14036fdf4557cb20668e7c4a769ce36c61c7');
 });
