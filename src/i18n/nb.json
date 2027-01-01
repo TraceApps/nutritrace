@@ -3191,8 +3191,6 @@
     },
     "email": {
       "title": "Bekreft din nye e-post",
-      "explain": "Skriv inn passordet ditt for å bekrefte det. Fram til det, vil tilbakestilling av passord gå til din tidligere e-post, og enkelpålogging kobles ikke til kontoen din via denne.",
-      "explain_sso": "Bekreft det før 15 minutter etter at du har logget inn. fram til det, vil tilbakestilling av passord gå til din tidligere e-post, og enkelpålogging kobles ikke til kontoen din via denne. Hvis det har gått lengre tid, logg ut og logg inn igjen først.",
       "confirm": "Bekreft e-post",
       "confirmed": "E-post bekreftet"
     }
