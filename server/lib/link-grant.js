@@ -110,52 +110,116 @@ export function linkBindingMatches(value, hash) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-// ── An email changed with a session alone ────────────────────────────────
+// ── An email the account set itself ──────────────────────────────────────
+// An email changed in Profile is the account's own word. Two things follow:
+//   - Until the account confirms the change with a fresh check (its
+//     password), password resets keep going to the address it had before: a
+//     stolen session can't move them.
+//   - Confirmed or not, single sign-on never links to the account by it. The
+//     check proves who holds the account, not who reads mail at the address,
+//     so an account could otherwise name someone else's address and receive
+//     that person's first single sign-on. The person links a provider
+//     themselves (Profile, Linked Accounts). An admin can still invite the
+//     address: an account that only named it doesn't stand in the way.
+//   - When two accounts hold one address, the one that didn't set it itself
+//     is the one single sign-on and password resets mean.
+// user_email_changes keeps one row per account whose email is its own word:
+// email (the one it set), previous_email (the last one it didn't set
+// itself), confirmed_at (null until confirmed), confirmed_email (the last one
+// it did confirm: where resets go while a newer one waits). No row: the email came with
+// the account (an admin, an invitation, an identity provider that vouched
+// for it).
 const _norm = (email) => (email ? String(email).trim().toLowerCase() : null);
 
+if (!db.prepare('PRAGMA table_info(user_email_changes)').all().some((c) => c.name === 'confirmed_at')) {
+  db.exec('ALTER TABLE user_email_changes ADD COLUMN confirmed_at INTEGER');
+}
+if (!db.prepare('PRAGMA table_info(user_email_changes)').all().some((c) => c.name === 'confirmed_email')) {
+  db.exec('ALTER TABLE user_email_changes ADD COLUMN confirmed_email TEXT');
+}
+
 /**
- * The account's email changed through Profile: unconfirmed until
- * confirmEmail(). The address before the first unconfirmed change is kept,
- * for password resets meanwhile. Changing it back is no change.
+ * The account's email changed through Profile: its own word, and unconfirmed
+ * until confirmEmail(). Changing it back to the one it had before is no
+ * change.
  */
 export function noteEmailChange(userId, previousEmail, email) {
   const prev = _norm(previousEmail), next = _norm(email);
   if (prev === next) return;
   const row = db.prepare('SELECT * FROM user_email_changes WHERE user_id = ?').get(userId);
-  const confirmed = row ? row.previous_email : prev;
-  if (next === confirmed) { db.prepare('DELETE FROM user_email_changes WHERE user_id = ?').run(userId); return; }
-  db.prepare(`INSERT INTO user_email_changes (user_id, email, previous_email, changed_at) VALUES (?, ?, ?, ?)
-              ON CONFLICT(user_id) DO UPDATE SET email = excluded.email, changed_at = excluded.changed_at`)
-    .run(userId, next, confirmed, Date.now());
+  const given = row ? row.previous_email : prev;
+  if (next === given) { db.prepare('DELETE FROM user_email_changes WHERE user_id = ?').run(userId); return; }
+  // Back to one it had confirmed: confirmed still.
+  if (row && next && next === row.confirmed_email) {
+    db.prepare('UPDATE user_email_changes SET email = ?, changed_at = ?, confirmed_at = ? WHERE user_id = ?').run(next, Date.now(), Date.now(), userId);
+    return;
+  }
+  db.prepare(`INSERT INTO user_email_changes (user_id, email, previous_email, changed_at, confirmed_at) VALUES (?, ?, ?, ?, NULL)
+              ON CONFLICT(user_id) DO UPDATE SET email = excluded.email, changed_at = excluded.changed_at, confirmed_at = NULL`)
+    .run(userId, next, given, Date.now());
 }
+
+const _ownWord = (user) => {
+  if (!user?.email) return null;
+  const row = db.prepare('SELECT email, confirmed_at FROM user_email_changes WHERE user_id = ?').get(user.id);
+  return row && row.email === _norm(user.email) ? row : null;
+};
 
 /** Whether this account's email is one it hasn't confirmed yet. */
 export function emailUnconfirmed(user) {
-  if (!user?.email) return false;
-  const row = db.prepare('SELECT email FROM user_email_changes WHERE user_id = ?').get(user.id);
-  return !!row && row.email === _norm(user.email);
+  const row = _ownWord(user);
+  return !!row && row.confirmed_at == null;
 }
 
-/** The account confirmed its email (or an admin set it). */
-export function confirmEmail(userId) {
+/** Whether this account's email is one it set itself, confirmed or not. */
+export function emailSetByAccount(user) {
+  return !!_ownWord(user);
+}
+
+/** An admin set the account's email: no longer the account's own word. */
+export function noteEmailGiven(userId) {
   db.prepare('DELETE FROM user_email_changes WHERE user_id = ?').run(userId);
 }
 
 /**
+ * A new account's email that nobody vouched for (an identity provider that
+ * didn't say it was verified): kept, and treated as the account's own word,
+ * so a later sign-in that does prove the address isn't linked to it.
+ */
+export function noteUnvouchedEmail(userId, email) {
+  const e = _norm(email);
+  if (!e) return;
+  db.prepare(`INSERT INTO user_email_changes (user_id, email, previous_email, changed_at, confirmed_at, confirmed_email) VALUES (?, ?, NULL, ?, ?, ?)
+              ON CONFLICT(user_id) DO UPDATE SET email = excluded.email, changed_at = excluded.changed_at, confirmed_at = excluded.confirmed_at, confirmed_email = excluded.confirmed_email`)
+    .run(userId, e, Date.now(), Date.now(), e);
+}
+
+/** The account confirmed its email with a fresh check. Still its own word. */
+export function confirmEmail(userId) {
+  db.prepare('UPDATE user_email_changes SET confirmed_at = ?, confirmed_email = email WHERE user_id = ? AND confirmed_at IS NULL').run(Date.now(), userId);
+}
+
+/**
  * Who a password reset for this email is for, and where it goes: { user,
- * to } or null. An unconfirmed email gets nothing; the address the account
- * had before it (typed or not) gets the reset.
+ * to } or null. An unconfirmed email gets nothing; the last address the
+ * account confirmed, or else the one it had before it set any (typed or
+ * not), gets the reset. Among accounts holding one address, the one that
+ * didn't set it itself is meant.
  */
 export function resetRecipient(email) {
   const e = _norm(email);
   if (!e) return null;
-  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(e);
+  const all = db.prepare('SELECT * FROM users WHERE email = ? ORDER BY id').all(e);
+  const user = all.find((u) => !emailSetByAccount(u)) || all.find((u) => !emailUnconfirmed(u)) || all[0];
   if (user && !emailUnconfirmed(user)) return { user, to: user.email };
-  const row = user
-    ? db.prepare('SELECT * FROM user_email_changes WHERE user_id = ?').get(user.id)
-    : db.prepare('SELECT * FROM user_email_changes WHERE previous_email = ?').get(e);
-  if (!row?.previous_email) return null;
-  const owner = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
-  if (!owner || !emailUnconfirmed(owner)) return null;
-  return { user: owner, to: row.previous_email };
+  const rows = user
+    ? db.prepare('SELECT * FROM user_email_changes WHERE user_id = ?').all(user.id)
+    : db.prepare('SELECT * FROM user_email_changes WHERE confirmed_at IS NULL AND COALESCE(confirmed_email, previous_email) = ? ORDER BY user_id').all(e);
+  for (const row of rows) {
+    const to = row.confirmed_email ?? row.previous_email;
+    if (!to) continue;
+    const owner = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
+    if (owner && emailUnconfirmed(owner)) return { user: owner, to };
+  }
+  return null;
 }

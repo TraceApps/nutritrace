@@ -2,16 +2,34 @@ import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import db from '../db.js';
 import { sessionVersion, checkSession } from '../lib/session-version.js';
+import { resolveSessionSecret, isWeakTokenKey, isWeakRecoveryToken } from '../lib/session-secret.js';
 
-// In production, refuse to start without an explicit JWT_SECRET — silently falling
-// back to a known default would mean every deploy ships forgeable tokens.
+// In production, refuse to start without an explicit JWT_SECRET.
 if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
   console.error('[FATAL] JWT_SECRET is required in production. Generate one with: openssl rand -base64 48');
   process.exit(1);
 }
-export const JWT_SECRET = process.env.JWT_SECRET || 'nutritrace-dev-secret-change-in-production';
-if (!process.env.JWT_SECRET) {
-  console.warn('[WARN] JWT_SECRET not set — using insecure dev default. Set JWT_SECRET in your environment for production.');
+// The secret sessions are signed with: JWT_SECRET, or one of this server's
+// own kept next to the database. Never a value anyone can read in the source
+// code or the docs (lib/session-secret.js).
+export const SESSION_SECRET = resolveSessionSecret();
+export const JWT_SECRET = SESSION_SECRET.secret;
+if (SESSION_SECRET.replaced) {
+  console.warn('[WARN] JWT_SECRET is set to a value from the examples, which anyone can read, so it is not used. Set your own (openssl rand -base64 48).');
+}
+if (SESSION_SECRET.source === 'env' && JWT_SECRET.trim().length < 32) {
+  console.warn('[WARN] JWT_SECRET is short, so it could be guessed. Use a long random one (openssl rand -base64 48).');
+}
+if (isWeakTokenKey(process.env.TOKEN_ENC_KEY)) {
+  console.warn('[WARN] TOKEN_ENC_KEY is set to a value from the examples, which anyone can read, so it is not used. Set your own (openssl rand -base64 48) or remove it.');
+}
+if (isWeakRecoveryToken(process.env.RECOVERY_TOKEN)) {
+  console.warn('[WARN] RECOVERY_TOKEN is set to a value from the examples, which anyone can read, so Locked Out? is off. Set your own (openssl rand -base64 32).');
+}
+if (SESSION_SECRET.source === 'file') {
+  console.warn(`[WARN] JWT_SECRET is not set: sessions are signed with this server's own secret, kept in ${SESSION_SECRET.file}. Sessions signed before it existed no longer work, so people sign in once more.`);
+} else if (SESSION_SECRET.source === 'memory') {
+  console.warn(`[WARN] JWT_SECRET is not set and ${SESSION_SECRET.file} can't be read or written: sessions last until the server restarts, and keys or tokens saved meanwhile won't open after it. Make the data folder writable, or set JWT_SECRET (openssl rand -base64 48).`);
 }
 
 /** Returns true if user management is active (at least one user exists) */

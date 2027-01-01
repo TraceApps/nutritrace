@@ -101,9 +101,9 @@ test('the shared two-step files match the hashes every Trace app pins', () => {
   for (const [f, hash] of [
     ['../server/lib/totp.js', '7565c13ec8c6b2f8fb8aeb815a42f4c26886f59163631a1ec875c6d337cf93ba'],
     ['../server/routes/two-step.js', '6b05f0bb9dd16371a995a8b4a043473037c1376c97a475565e2f8e0d3df85fd5'],
-    ['../server/lib/link-grant.js', 'b33e14b1c4bb7726c4773c26fae810471ea440437cc4f91bd4f4737057fcd986'],
+    ['../server/lib/link-grant.js', '940cff72e1146b361394ceadde3ddb9bab2db414ac2a0c54b120d3212f4c6ad8'],
     ['../server/lib/session-version.js', '09f0b15aff11da19cf5fdd3765ed87ae05437fd3137860d2872068145959f270'],
-    ['../src/components/two-step/EmailConfirm.svelte', '530420b52e3e9be6e551bb64a8a15154545573eb94343f4ce8bbedcf7233d2b2'],
+    ['../src/components/two-step/EmailConfirm.svelte', '06e19f405b386df1a955a545bcdb342b85a000783446f085c649b16eca965a07'],
     ['../src/components/two-step/LinkConfirm.svelte', '4ea6c0ee13b3c89bdb375d1575a24397f542f85d791ad2ee70e8bca549707f2b'],
     ['../src/components/two-step/FreshCheck.svelte', '1faf8eb4e24bddc70bb220da17f73a136dc0665c0fdb9958caf53a984703cbb8'],
     ['../src/components/two-step/TwoStepChallenge.svelte', '8a8d46ed4962ec41542b4f3a76b212094c0deeb68f203ed40cfcf479f556e77e'],
@@ -113,7 +113,7 @@ test('the shared two-step files match the hashes every Trace app pins', () => {
   // The rest differ by name only in the other apps; NutriTrace is the reference.
   const asNutriTrace = (text) => text;
   for (const [f, hash] of [
-    ['../server/lib/two-step.js', 'cd610317cd253a8b8e6ce6fc26b19e25cb42aecfa33ecf90b9cb11274dfe90ed'],
+    ['../server/lib/two-step.js', '687edb8b75339702ad95262c0026cb322e1727c9dc3859f738ca69004c34bd6f'],
     ['../server/lib/two-step-key.js', 'ccc31ba25a22f235b2bbbc58ae88e6abc12717a3f1ca1594a023d3c3c6f3071f'],
     // NutriTrace's copy before it read the server's .env had 4ce44b47...
     ['../server/scripts/reset-2fa.js', '24bb0ec5ba0af9431645a15f6bba785e4892963ca3517c25aa7ec8d778a890ae'],

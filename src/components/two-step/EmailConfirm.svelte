@@ -53,7 +53,7 @@
       <span class="material-symbols-rounded" aria-hidden="true">mark_email_unread</span>
       <strong>{$_('two_step.email.title')}</strong>
     </div>
-    <p class="ec-text">{hasPassword ? $_('two_step.email.explain') : $_('two_step.email.explain_sso')}</p>
+    <p class="ec-text">{hasPassword ? $_('two_step.email.explain_resets') : $_('two_step.email.explain_resets_sso')}</p>
     {#if hasPassword}
       <label class="form-label" for="ec-pw">{$_('two_step.link.password_label')}</label>
       <input id="ec-pw" class="input" type="password" autocomplete="current-password" bind:value={password}

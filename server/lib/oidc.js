@@ -11,7 +11,7 @@
  */
 import { Issuer, generators, custom } from 'openid-client';
 import { isEnabled as twoStepEnabled, isRequired as twoStepRequired } from './two-step.js';
-import { emailUnconfirmed } from './link-grant.js';
+import { emailSetByAccount, noteUnvouchedEmail } from './link-grant.js';
 import crypto from 'crypto';
 import db from '../db.js';
 import { encrypt, decrypt } from './token-crypto.js';
@@ -127,13 +127,14 @@ export function invalidateDiscovery(providerId) {
 
 // ── PKCE / state persistence (reuses oauth_state) ─────────────────────────
 
-export function persistState({ providerId, redirectUri, returnPath, codeVerifier, state, nonce, mobile, linkUserId, linkBinding, appChallenge }) {
+export function persistState({ providerId, redirectUri, returnPath, codeVerifier, state, nonce, mobile, linkUserId, linkBinding, appChallenge, starter }) {
   const expiresAt = new Date(Date.now() + STATE_TTL_MS).toISOString();
   const data = { providerId, redirectUri, returnPath, codeVerifier, nonce };
   if (mobile)      data.mobile = true;
   if (linkUserId)  data.linkUserId = linkUserId;
   if (linkBinding) data.linkBinding = linkBinding;
   if (appChallenge) data.appChallenge = appChallenge;
+  if (starter)     data.starter = starter;   // the browser it started in (lib/oidc-app-link.js)
   db.prepare(
     `INSERT OR REPLACE INTO oauth_state (state, user_id, provider, data, expires_at)
      VALUES (?, ?, ?, ?, ?)`
@@ -271,7 +272,11 @@ export function resolveUser(provider, claims) {
 
   // 2. Verified-email auto-link to existing local user
   if (email && emailVerified && autoLink) {
-    const localByEmail = db.prepare(`SELECT * FROM users WHERE email = ?`).get(email);
+    // Among accounts with this email, one that didn't set it itself comes
+    // first: an account naming someone else's address never stands in the
+    // way of the account the address belongs to.
+    const withEmail = db.prepare(`SELECT * FROM users WHERE email = ? ORDER BY id`).all(email);
+    const localByEmail = withEmail.find((u) => !emailSetByAccount(u)) || withEmail[0];
     // An account with two-step sign-in on is never linked by email alone:
     // whoever holds that email at the identity provider would skip the
     // password and the code (#222). The person links it themselves.
@@ -280,10 +285,11 @@ export function resolveUser(provider, claims) {
     if (localByEmail && (twoStepEnabled(localByEmail.id) || (twoStepRequired() && localByEmail.password_hash))) {
       throw new Error(`Your ${provider.display_name || 'OIDC'} account matches a NutriTrace account that uses two-step sign-in. Sign in with your password and code once, then link this provider from Profile, Linked Accounts.`);
     }
-    // An email changed with a session alone, not confirmed since, links
-    // nothing: a stolen session could set its own email (#222).
-    if (localByEmail && emailUnconfirmed(localByEmail)) {
-      throw new Error(`Your ${provider.display_name || 'OIDC'} account matches a NutriTrace account whose email was changed and not confirmed yet. Sign in with your password and confirm the email in Profile, or link this provider from Profile, Linked Accounts.`);
+    // An email the account set itself links nothing, confirmed or not: the
+    // account could name someone else's address and receive that person's
+    // first single sign-on (lib/link-grant.js). They link it themselves.
+    if (localByEmail && emailSetByAccount(localByEmail)) {
+      throw new Error(`Your ${provider.display_name || 'OIDC'} account matches a NutriTrace account that set this email itself. If the account is yours, sign in the way you usually do and link this provider from Profile, Linked Accounts. Otherwise ask an administrator to invite you.`);
     }
     if (localByEmail) {
       db.prepare(
@@ -325,6 +331,8 @@ export function resolveUser(provider, claims) {
       `INSERT INTO user_oidc_links (user_id, oidc_provider_id, oidc_sub, email_verified, last_login_at)
        VALUES (?, ?, ?, ?, datetime('now'))`
     ).run(newUser.id, provider.id, sub, emailVerified ? 1 : 0);
+    // An email the provider didn't vouch for is only this account's word.
+    if (emailVal && !emailVerified) noteUnvouchedEmail(newUser.id, emailVal);
     return { user: newUser, created: true, linked: true };
   }
 

@@ -10,10 +10,16 @@
  *
  * So the link each app callback sent is kept for a short while, by its state,
  * and the same callback asked again answers with a page holding that link as
- * a button: a tapped link opens the app in every browser. Only links safe to
- * show twice are kept: the single-use code (worthless without the secret the
- * app holds, see /handoff), an error and "linked". Never the older apps' link
- * that carries the session itself.
+ * a button: a tapped link opens the app in every browser. Never the older
+ * apps' link that carries the session itself.
+ *
+ * Only the browser that started the sign-in is shown the link again. Whoever
+ * starts a sign-in knows its state and holds the secret its code is swapped
+ * with (see /handoff), so the state alone must never be enough: the start
+ * gives its browser a cookie (newStarter), and the link is kept and shown
+ * only for a callback that comes with it. A sign-in finished in another
+ * browser than the one it started in still goes through; it just isn't
+ * offered a second time.
  *
  * The same file in NutriTrace, CookTrace, LiftTrace and NoteTrace.
  */
@@ -21,31 +27,59 @@ import crypto from 'node:crypto';
 
 const KEEP_MS = 2 * 60 * 1000;
 const MAX_KEPT = 500;
-const _sent = new Map();   // sha256(state) -> { link, until }
+const _sent = new Map();   // sha256(state) -> { link, starter, until }
 
-const _key = (state) => crypto.createHash('sha256').update(String(state)).digest('base64url');
+const _hash = (v) => crypto.createHash('sha256').update(String(v)).digest('base64url');
+const _key = _hash;
+
+/**
+ * The cookie that marks the browser a sign-in started in: one per sign-in,
+ * named by its state, so two started side by side don't replace each other.
+ * `hash` is kept with the state; `value` goes to the browser only. Over
+ * HTTPS the name starts with __Host-, which a neighboring subdomain can't set.
+ */
+export function newStarter(state, secure) {
+  const value = crypto.randomBytes(24).toString('base64url');
+  return { name: starterCookieName(state, secure), value, hash: _hash(`starter:${value}`) };
+}
+export function starterCookieName(state, secure) {
+  return `${secure ? '__Host-' : ''}oidc_start_${_hash(`name:${state}`).slice(0, 16)}`;
+}
+/** Whether a callback came from the browser its sign-in started in. */
+export function isStarter(value, hash) {
+  if (typeof value !== 'string' || !value || typeof hash !== 'string' || !hash) return false;
+  const a = Buffer.from(_hash(`starter:${value}`)); const b = Buffer.from(hash);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 function _sweep(now) {
   for (const [k, v] of _sent) if (v.until <= now) _sent.delete(k);
 }
 
-/** Keep the link an app callback answered with, for the same callback asked again. */
-export function rememberAppLink(state, link) {
-  if (!state || !link) return;
+/**
+ * Keep the link an app callback answered with, for the same callback asked
+ * again by the same browser. `starter` is the hash its sign-in started with;
+ * without one nothing is kept.
+ */
+export function rememberAppLink(state, link, starter) {
+  if (!state || !link || typeof starter !== 'string' || !starter) return;
   const now = Date.now();
   _sweep(now);
   // Oldest first in a Map: past the cap, the oldest goes.
   while (_sent.size >= MAX_KEPT) _sent.delete(_sent.keys().next().value);
-  _sent.set(_key(state), { link, until: now + KEEP_MS });
+  _sent.set(_key(state), { link, starter, until: now + KEEP_MS });
 }
 
-/** The link the callback with this state answered with, while it's kept. */
-export function recentAppLink(state) {
+/**
+ * The link the callback with this state answered with, while it's kept, for
+ * the browser holding the cookie its sign-in started with (`cookie`: its value).
+ */
+export function recentAppLink(state, cookie) {
   if (!state) return null;
   const hit = _sent.get(_key(state));
   if (!hit) return null;
   if (hit.until <= Date.now()) { _sent.delete(_key(state)); return null; }
-  return hit.link;
+  return isStarter(cookie, hit.starter) ? hit.link : null;
 }
 
 const _esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

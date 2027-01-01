@@ -75,7 +75,8 @@ services:
     environment:
       DB_PATH: /data/db/nutritrace.db
       UPLOADS_PATH: /data/uploads
-      JWT_SECRET: change-me-to-a-long-random-string
+      # Optional: your own session secret (openssl rand -base64 48). Unset, NutriTrace makes and keeps one.
+      # JWT_SECRET: ""
     restart: unless-stopped
 ```
 
@@ -94,7 +95,8 @@ services:
       # Required
       DB_PATH: /data/db/nutritrace.db
       UPLOADS_PATH: /data/uploads
-      JWT_SECRET: change-me-to-a-long-random-string
+      # Optional: your own session secret (openssl rand -base64 48). Unset, NutriTrace makes and keeps one.
+      # JWT_SECRET: ""
 
       # Optional: SMTP for password reset / invite emails
       SMTP_HOST: smtp.example.com
@@ -121,7 +123,7 @@ services:
 | `DB_PATH` | Yes | `./nutritrace.db` | Path to SQLite database file |
 | `UPLOADS_PATH` | Yes | `./uploads` | Path for uploaded food/meal images |
 | `UPDATE_CHECK` | No | unset | Set to `off` to stop the server asking GitHub about new releases, whatever the in-app setting says |
-| `JWT_SECRET` | Yes (prod) | `dev-secret` | Secret for signing JWT auth tokens — **change this**. Server refuses to start in production with the dev default. |
+| `JWT_SECRET` | Recommended | generated | Secret that sessions are signed with. Generate one with `openssl rand -base64 48`. Unset (or left at a value from the examples), NutriTrace makes its own the first time it starts and keeps it in `session-secret.key` next to the database (the `/data/db` volume). Keep that file with the database. With `NODE_ENV=production` the server refuses to start without `JWT_SECRET`. |
 | `TOKEN_ENC_KEY` | No | derived from `JWT_SECRET` | At-rest encryption key (AES-GCM, HKDF) for OIDC client secrets and wearable OAuth tokens. By default we derive a key from `JWT_SECRET`, which means rotating `JWT_SECRET` invalidates every stored secret too. Set `TOKEN_ENC_KEY` explicitly if you want to rotate session tokens without forcing users to re-authorize their wearables and re-enter OIDC client secrets. Use a long random string (e.g. `openssl rand -base64 48`). |
 | `PORT` | No | `3001` | Internal Express port (map to host in docker-compose) |
 | `LOG_LEVEL` | No | `info` | `error` \| `warn` \| `info` \| `debug` \| `trace`. Use `debug` for verbose wellness sync output. |
@@ -179,7 +181,7 @@ Getting back in, always for one account and never with SQL:
 
    Run it with no username to list the accounts that have two-step sign-in on.
 
-Every reset is logged, and the person is emailed when the server sends email. Single sign-on never links itself by email (Auto-Link) to an account that uses two-step sign-in, or that must set it up; a provider linked to an account before is trusted to do its own two-step sign-in. Linking a provider from Profile asks for the password (and code) first, and finishes only in the browser it started in; an email changed in Profile waits for the same check before single sign-on links by it or a password reset goes to it. Admins can require two-step sign-in for everyone in Settings > Users: anyone who signs in with a password sets it up right after their password. Single sign-on accounts aren't affected.
+Every reset is logged, and the person is emailed when the server sends email. Single sign-on never links itself by email (Auto-Link) to an account that uses two-step sign-in, or that must set it up; a provider linked to an account before is trusted to do its own two-step sign-in. Linking a provider from Profile asks for the password (and code) first, and finishes only in the browser it started in; an email changed in Profile waits for the same check before a password reset goes to it, and single sign-on never links itself to an account by an email the account set itself (the person links the provider from Profile instead). Admins can require two-step sign-in for everyone in Settings > Users: anyone who signs in with a password sets it up right after their password. Single sign-on accounts aren't affected.
 
 ---
 
