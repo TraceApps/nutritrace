@@ -16,6 +16,7 @@ import { effectiveTimeZone, nextBackupAt, backupFileStamp, newestFirst } from '.
 import { logAfterRestore as logTwoStepAfterRestore } from '../lib/two-step.js';
 import { keepSessionVersions } from '../lib/session-version.js';
 import { sealStoredSecrets } from '../lib/secret-settings.js';
+import { relockStored } from '../lib/relock-stored.js';
 import { clearDeletedValues } from '../lib/setting-merge.js';
 import { storedCategories } from '../lib/categories.js';
 import { ensureGoalHistoryBaseline } from '../lib/goal-history-baseline.js';
@@ -488,9 +489,9 @@ function restoreFromZip(zip) {
     // away); a backup from before has none, as then.
     try {
       db.prepare('DELETE FROM user_email_changes').run();
-      const insEmailChange = db.prepare(`INSERT OR IGNORE INTO user_email_changes (user_id, email, previous_email, changed_at) VALUES (@user_id, @email, @previous_email, @changed_at)`);
+      const insEmailChange = db.prepare(`INSERT OR IGNORE INTO user_email_changes (user_id, email, previous_email, changed_at, confirmed_at, confirmed_email) VALUES (@user_id, @email, @previous_email, @changed_at, @confirmed_at, @confirmed_email)`);
       for (const c of (data.user_email_changes || []).filter(x => restoredUsers.has(x.user_id))) {
-        try { insEmailChange.run({ email: null, previous_email: null, ...c, changed_at: c.changed_at ?? Date.now() }); } catch { /* one bad row */ }
+        try { insEmailChange.run({ email: null, previous_email: null, confirmed_at: null, confirmed_email: null, ...c, changed_at: c.changed_at ?? Date.now() }); } catch { /* one bad row */ }
       }
     } catch { /* table not in this build */ }
 
@@ -566,6 +567,8 @@ function restoreFromZip(zip) {
   logTwoStepAfterRestore();
   // A backup from before TraceApps/cooktrace#92 holds secrets in the clear: stored encrypted.
   try { sealStoredSecrets(db); } catch (e) { logger.warn(`[secrets] not sealed after restore: ${e.message}`); }
+  // A backup from a server that ran on a public secret: locked with this one's own.
+  try { relockStored(db); } catch (e) { logger.warn(`[secrets] not locked again after restore: ${e.message}`); }
 }
 
 // Tables whose rows a device pulls whole and that say a row is gone only by

@@ -495,6 +495,10 @@ app.listen(PORT, async () => {
     if (n) logger.info(`[secrets] encrypted ${n} saved secret(s) in user settings`);
   }).catch(e => logger.warn(`[secrets] not sealed: ${e.message}`));
 
+  // Stored keys and tokens that a public secret locked get this server's own (lib/relock-stored.js).
+  import('./lib/relock-stored.js').then(({ relockStored }) => { relockStored(db); })
+    .catch(e => logger.warn(`[secrets] not locked again: ${e.message}`));
+
   // Start the notification + sync scheduler
   import('./lib/scheduler.js').then(({ startScheduler }) => startScheduler()).catch(e => {
     logger.warn(`[scheduler] failed to start: ${e.message}`);

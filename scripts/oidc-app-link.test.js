@@ -10,7 +10,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { rememberAppLink, recentAppLink, sendAppLinkPage, _forgetAppLinks } from '../server/lib/oidc-app-link.js';
+import { rememberAppLink, recentAppLink, sendAppLinkPage, newStarter, starterCookieName, isStarter, _forgetAppLinks } from '../server/lib/oidc-app-link.js';
 
 beforeEach(() => _forgetAppLinks());
 
@@ -22,28 +22,58 @@ function fakeRes() {
   return r;
 }
 
-test('the link a callback sent is there for the same callback, and only that one', () => {
-  rememberAppLink('state-a', 'app://oidc-callback/?code=one');
-  assert.equal(recentAppLink('state-a'), 'app://oidc-callback/?code=one');
-  assert.equal(recentAppLink('state-b'), null);
-  assert.equal(recentAppLink(''), null);
-  assert.equal(recentAppLink(undefined), null);
+test('the link a callback sent is there for the same callback from the browser that started it, and only that', () => {
+  const me = newStarter('state-a', true);
+  rememberAppLink('state-a', 'app://oidc-callback/?code=one', me.hash);
+  assert.equal(recentAppLink('state-a', me.value), 'app://oidc-callback/?code=one');
+  assert.equal(recentAppLink('state-b', me.value), null);
+  assert.equal(recentAppLink('', me.value), null);
+  assert.equal(recentAppLink(undefined, me.value), null);
+  // The state alone, or someone else's cookie, shows nothing.
+  assert.equal(recentAppLink('state-a'), null);
+  assert.equal(recentAppLink('state-a', ''), null);
+  assert.equal(recentAppLink('state-a', me.hash), null);
+  assert.equal(recentAppLink('state-a', newStarter('state-a', true).value), null);
+});
+
+test('a link from a callback that did not come from the starting browser is not kept', () => {
+  rememberAppLink('s', 'app://oidc-callback/?code=x');
+  rememberAppLink('s', 'app://oidc-callback/?code=x', null);
+  rememberAppLink('s', 'app://oidc-callback/?code=x', '');
+  const me = newStarter('s', true);
+  assert.equal(recentAppLink('s', me.value), null);
+});
+
+test('the starting browser\'s cookie: one per sign-in, __Host- over HTTPS, checked by its hash', () => {
+  const a = newStarter('state-a', true); const b = newStarter('state-b', true);
+  assert.match(a.name, /^__Host-oidc_start_[A-Za-z0-9_-]{16}$/);
+  assert.notEqual(a.name, b.name);
+  assert.equal(a.name, starterCookieName('state-a', true));
+  assert.match(starterCookieName('state-a', false), /^oidc_start_[A-Za-z0-9_-]{16}$/);
+  assert.ok(!a.name.includes('state-a'), 'the name does not give the state away');
+  assert.notEqual(a.value, newStarter('state-a', true).value);
+  assert.ok(isStarter(a.value, a.hash));
+  assert.ok(!isStarter(b.value, a.hash));
+  assert.ok(!isStarter(a.hash, a.hash));
+  for (const bad of [undefined, null, '', 5, {}]) { assert.ok(!isStarter(bad, a.hash)); assert.ok(!isStarter(a.value, bad)); }
 });
 
 test('it is kept two minutes, then forgotten', (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
-  rememberAppLink('s', 'app://oidc-callback/?code=x');
+  const me = newStarter('s', true);
+  rememberAppLink('s', 'app://oidc-callback/?code=x', me.hash);
   t.mock.timers.tick(119_000);
-  assert.ok(recentAppLink('s'));
+  assert.ok(recentAppLink('s', me.value));
   t.mock.timers.tick(2_000);
-  assert.equal(recentAppLink('s'), null);
+  assert.equal(recentAppLink('s', me.value), null);
 });
 
 test('at most 500 are kept; the oldest goes first', () => {
-  for (let i = 0; i < 501; i++) rememberAppLink(`s${i}`, `app://oidc-callback/?code=${i}`);
-  assert.equal(recentAppLink('s0'), null);
-  assert.equal(recentAppLink('s1'), 'app://oidc-callback/?code=1');
-  assert.equal(recentAppLink('s500'), 'app://oidc-callback/?code=500');
+  const me = newStarter('any', true);
+  for (let i = 0; i < 501; i++) rememberAppLink(`s${i}`, `app://oidc-callback/?code=${i}`, me.hash);
+  assert.equal(recentAppLink('s0', me.value), null);
+  assert.equal(recentAppLink('s1', me.value), 'app://oidc-callback/?code=1');
+  assert.equal(recentAppLink('s500', me.value), 'app://oidc-callback/?code=500');
 });
 
 test('the page holds the link as a button, escaped, and nothing else can run or load', () => {
@@ -61,7 +91,7 @@ test('the page holds the link as a button, escaped, and nothing else can run or 
 test('the callback offers it again, and never the older apps\' link that carries the session', () => {
   const src = readFileSync(new URL('../server/routes/oidc.js', import.meta.url), 'utf8');
   const cb = src.slice(src.indexOf('async function handleCallback'));
-  assert.match(cb, /if \(!stored\) \{[\s\S]*?recentAppLink\(state\)[\s\S]*?sendAppLinkPage\(res, again, '[A-Za-z]+'\)[\s\S]*?Invalid or expired state/);
+  assert.match(cb, /if \(!stored\) \{[\s\S]*?recentAppLink\(state, req\.cookies\?\.\[starterCookieName\(state, _overHttps\(req\)\)\]\)[\s\S]*?sendAppLinkPage\(res, again, '[A-Za-z]+'\)[\s\S]*?Invalid or expired state/);
   // Every app link but the session one goes through toApp, which keeps it.
   const raw = [...cb.matchAll(/res\.redirect\(`[a-z]+:\/\/oidc-callback/g)];
   assert.equal(raw.length, 0, 'no app link bypasses toApp');
@@ -69,5 +99,6 @@ test('the callback offers it again, and never the older apps\' link that carries
   assert.match(cb, /let deepLink = `[a-z]+:\/\/oidc-callback\/\?token=/);
   assert.match(cb, /return res\.redirect\(deepLink\);/, 'the session link is sent once and not kept');
   assert.doesNotMatch(cb, /toApp\(deepLink\)/);
-  assert.match(cb, /const toApp = \(link\) => \{ rememberAppLink\(state, link\); return res\.redirect\(link\); \};/, 'toApp keeps the link before redirecting');
+  assert.match(cb, /const fromStarter = isStarter\(req\.cookies\?\.\[starterCookieName\(state, _overHttps\(req\)\)\], stored\.starter\);/, 'the callback checks it came from the starting browser');
+  assert.match(cb, /const toApp = \(link\) => \{ if \(fromStarter\) rememberAppLink\(state, link, stored\.starter\); return res\.redirect\(link\); \};/, 'toApp keeps the link, for the starting browser only, before redirecting');
 });

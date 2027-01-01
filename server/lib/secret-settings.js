@@ -13,7 +13,7 @@
  * Values here are the parsed setting (what JSON.parse of the column gives);
  * the *Raw helpers take and give the column's JSON text.
  */
-import { encrypt, decrypt } from './token-crypto.js';
+import { encrypt, decrypt, keyLasts } from './token-crypto.js';
 import { WRITE_ONLY_SETTINGS, ENCRYPTED_SETTINGS } from './secret-setting-keys.js';
 
 /** What the app is sent for a server-only secret that's set. */
@@ -80,6 +80,7 @@ export const settingToStoreRaw = (key, raw, existingRaw) =>
  * brought back by a restored backup. Returns how many.
  */
 export function sealStoredSecrets(db) {
+  if (!keyLasts()) return 0; // a secret made for this run only: what it locked would not open again
   const keys = [...WRITE_ONLY_SETTINGS, ...ENCRYPTED_SETTINGS];
   if (!keys.length) return 0;
   const rows = db.prepare(

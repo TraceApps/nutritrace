@@ -707,7 +707,7 @@ async function standInIdp() {
         const who = codes.get(new URLSearchParams(b).get('code'));
         const now = Math.floor(Date.now() / 1000);
         const h = b64({ alg: 'RS256', kid: 'k1', typ: 'JWT' });
-        const p = b64({ iss: ib, aud: 'trace', sub: who.sub, email: who.email, email_verified: true, nonce: who.nonce, iat: now, exp: now + 300 });
+        const p = b64({ iss: ib, aud: 'trace', sub: who.sub, email: who.email, email_verified: who.email_verified ?? true, nonce: who.nonce, iat: now, exp: now + 300 });
         json({ access_token: 'at', token_type: 'Bearer', id_token: `${h}.${p}.${crypto.sign('RSA-SHA256', Buffer.from(`${h}.${p}`), privateKey).toString('base64url')}` });
       });
       return;
@@ -828,8 +828,8 @@ test('linking a provider: a session alone never links; password and code buy a s
     assert.equal(late.data.reauth, true);
     assert.equal((await setPw(60)).status, 200);
 
-    // An email changed with a session alone: single sign-on doesn't link by
-    // it, and a reset goes to the address before it, until it's confirmed.
+    // An email the account set itself: single sign-on never links by it,
+    // and a reset goes to the address before it until it's confirmed.
     db = openDb(S);
     db.prepare(`UPDATE users SET email = 'rae@home.example' WHERE id = ?`).run(ids.rae);
     db.close();
@@ -850,9 +850,102 @@ test('linking a provider: a session alone never links; password and code buy a s
     assert.equal((await send(S, { path: '/api/auth/two-step/confirm-email', body: {}, bearer: tok.rae, ip })).status, 401);
     assert.equal((await send(S, { path: '/api/auth/two-step/confirm-email', body: { password: PW }, bearer: tok.rae, ip })).status, 200);
     assert.equal((await send(S, { method: 'GET', path: '/api/auth/two-step/status', bearer: tok.rae, ip })).data.email_unconfirmed, false);
+    // Confirmed with rae's own password, it is still rae's word for whose
+    // address it is: the person it belongs to is not signed in to rae's
+    // account, and nothing is linked.
     const ssoAfter = await finish((await start('')).location);
-    assert.doesNotMatch(ssoAfter.location, /error=/, 'confirmed: auto-link as before');
-    assert.deepEqual(links(ids.rae), ['mallory-sub']);
+    assert.match(ssoAfter.location, /error=/, 'confirmed: still refused');
+    assert.match(decodeURIComponent(ssoAfter.location), /set this email itself/);
+    assert.equal(ssoAfter.setCookie.some((c) => /_token=[^;]/.test(c)), false, 'no session');
+    assert.deepEqual(links(ids.rae), []);
+    // Confirming does move password resets to it.
+    const after = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', probe], { cwd: SERVER_DIR, env: serverEnv(S.dir, 0, { LOG_LEVEL: 'error' }), encoding: 'utf8' }).trim().split('\n').pop());
+    assert.deepEqual(after, ['mallory@idp.example', null]);
+    // A newer change waits for its own confirmation: until then a reset goes
+    // to the address confirmed last, never back to the one before that.
+    assert.equal((await send(S, { method: 'PUT', path: '/api/auth/profile', body: { email: 'third@idp.example' }, bearer: tok.rae, ip })).status, 200);
+    const third = `
+      const { resetRecipient } = await import('./lib/link-grant.js');
+      console.log(JSON.stringify(['third@idp.example', 'mallory@idp.example', 'rae@home.example'].map((e) => resetRecipient(e)?.to ?? null)));`;
+    assert.deepEqual(JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', third], { cwd: SERVER_DIR, env: serverEnv(S.dir, 0, { LOG_LEVEL: 'error' }), encoding: 'utf8' }).trim().split('\n').pop()),
+      ['mallory@idp.example', 'mallory@idp.example', null]);
+    // Back to the confirmed one: confirmed still, nothing to confirm again.
+    assert.equal((await send(S, { method: 'PUT', path: '/api/auth/profile', body: { email: 'mallory@idp.example' }, bearer: tok.rae, ip })).status, 200);
+    assert.equal((await send(S, { method: 'GET', path: '/api/auth/two-step/status', bearer: tok.rae, ip })).data.email_unconfirmed, false);
+    // Someone else's address named this way stands in nobody's way: an admin
+    // can still invite it, and once its own account exists, that is the one
+    // a reset (and single sign-on) means.
+    const invited = await send(S, { path: '/api/auth/invite', body: { email: 'mallory@idp.example' }, bearer: tok.admin, ip });
+    assert.equal(invited.status, 200, JSON.stringify(invited.data));
+    const inviteToken = new URL(invited.data.inviteUrl.replace('/#/', '/')).searchParams.get('token');
+    const accepted = await send(S, { path: '/api/auth/accept-invite', body: { token: inviteToken, username: 'mallory', password: PW }, ip });
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+    const whose = `
+      const { resetRecipient } = await import('./lib/link-grant.js');
+      console.log(JSON.stringify(resetRecipient('mallory@idp.example')?.user?.username ?? null));`;
+    assert.equal(JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', whose], { cwd: SERVER_DIR, env: serverEnv(S.dir, 0, { LOG_LEVEL: 'error' }), encoding: 'utf8' }).trim().split('\n').pop()), 'mallory');
+    idp.user = { sub: 'mallory-sub', email: 'mallory@idp.example' };
+    const theirs = await finish((await start('')).location);
+    assert.doesNotMatch(theirs.location, /error=/, 'the account the address came with is the one linked');
+    assert.deepEqual(links(ids.rae), []);
+    db = openDb(S);
+    assert.deepEqual(db.prepare(`SELECT u.username FROM user_oidc_links l JOIN users u ON u.id = l.user_id WHERE l.oidc_sub = 'mallory-sub'`).all().map((r) => r.username), ['mallory']);
+    db.close();
+
+    // Two saves at once can't leave an email without its note. One save
+    // waits on a picture's address while another puts the email back; the
+    // first then writes the new email again. It is still the account's word.
+    await makeUser('racer', 'admin');
+    let arrived; const waiting = new Promise((r) => { arrived = r; });
+    let release; const held = new Promise((r) => { release = r; });
+    const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+    const slow = http.createServer(async (_rq, rs) => { arrived(); await held; rs.writeHead(200, { 'content-type': 'image/png', 'content-length': PNG.length }); rs.end(PNG); });
+    await new Promise((r) => slow.listen(0, '127.0.0.1', r));
+    try {
+      const put = (body) => send(S, { method: 'PUT', path: '/api/auth/profile', body, bearer: tok.racer, ip });
+      assert.equal((await put({ email: 'victim@idp.example' })).status, 200);
+      const parked = put({ email: 'victim@idp.example', avatar_url: `http://127.0.0.1:${slow.address().port}/a.png` });
+      await waiting;
+      assert.equal((await put({ email: '' })).status, 200);
+      release();
+      assert.equal((await parked).status, 200);
+    } finally { release(); await new Promise((r) => slow.close(r)); }
+    db = openDb(S);
+    assert.equal(db.prepare('SELECT email FROM users WHERE id = ?').get(ids.racer).email, 'victim@idp.example');
+    assert.equal(db.prepare('SELECT email FROM user_email_changes WHERE user_id = ?').get(ids.racer)?.email, 'victim@idp.example', 'noted as the account\'s own word');
+    db.close();
+    idp.user = { sub: 'victim-sub', email: 'victim@idp.example' };
+    const raced = await finish((await start('')).location);
+    assert.match(decodeURIComponent(raced.location), /set this email itself/);
+    assert.deepEqual(links(ids.racer), []);
+
+    // A new account made for an identity whose email the provider didn't
+    // vouch for: the email is only that account's word, so whoever proves the
+    // address later is not signed in to it.
+    db = openDb(S);
+    db.prepare('UPDATE oidc_providers SET auto_register_new_users = 1 WHERE id = ?').run(pid);
+    db.close();
+    idp.user = { sub: 'eve-sub', email: 'owner@idp.example', email_verified: false };
+    const eve = await finish((await start('')).location);
+    assert.doesNotMatch(eve.location, /error=/, 'made an account');
+    db = openDb(S);
+    const eveId = db.prepare(`SELECT user_id FROM user_oidc_links WHERE oidc_sub = 'eve-sub'`).get().user_id;
+    assert.equal(db.prepare('SELECT email FROM user_email_changes WHERE user_id = ?').get(eveId)?.email, 'owner@idp.example');
+    db.close();
+    idp.user = { sub: 'owner-sub', email: 'owner@idp.example' };
+    const owner = await finish((await start('')).location);
+    assert.match(decodeURIComponent(owner.location), /set this email itself/);
+    assert.deepEqual(links(eveId), ['eve-sub']);
+    db = openDb(S);
+    db.prepare('UPDATE oidc_providers SET auto_register_new_users = 0 WHERE id = ?').run(pid);
+    db.close();
+
+    // Back to the address the account came with: linked by it as before.
+    assert.equal((await send(S, { method: 'PUT', path: '/api/auth/profile', body: { email: 'rae@home.example' }, bearer: tok.rae, ip })).status, 200);
+    idp.user = { sub: 'rae-sub', email: 'rae@home.example' };
+    const own = await finish((await start('')).location);
+    assert.doesNotMatch(own.location, /error=/, 'an email the account did not set itself links as before');
+    assert.deepEqual(links(ids.rae), ['rae-sub']);
   } finally {
     await idp.close();
   }
