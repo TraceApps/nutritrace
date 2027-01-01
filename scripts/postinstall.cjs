@@ -43,6 +43,18 @@ patch(
   '@devmaxime/capacitor-health-connect'
 );
 
+// Health Connect: build with the Android Gradle plugin 9, which has Kotlin
+// built in and refuses the separate Kotlin plugin. Nothing in the plugin
+// uses kapt.
+patch(
+  'node_modules/@devmaxime/capacitor-health-connect/android/build.gradle',
+  [
+    [`apply plugin: 'kotlin-android'`, ''],
+    [`apply plugin: 'kotlin-kapt'`, ''],
+  ],
+  '@devmaxime/capacitor-health-connect (built-in Kotlin)'
+);
+
 // Health Connect: pass AWAKE_IN_BED (AndroidX stage 7) through to JS. The
 // plugin's converter has no case for it and reports SLEEP_STAGE_UNKNOWN, so
 // the foreground sync could never count it as awake, while the background

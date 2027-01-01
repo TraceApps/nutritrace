@@ -503,7 +503,7 @@ export async function downloadAndInstallApk(latest, onProgress) {
   const path = `updates/${latest.apkAsset.name}`;
 
   // Filesystem.downloadFile accepts { recursive: true } but that flag
-  // doesn't reliably create the parent directory on Capacitor 8's
+  // doesn't reliably create the parent directory on Capacitor's
   // Android side — the underlying openFileOutput call throws ENOENT
   // when updates/ doesn't already exist. Ensure it up-front.
   try {

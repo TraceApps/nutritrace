@@ -741,7 +741,7 @@ class HealthConnectSyncWorker(
                 if (serverId <= 0L) continue
                 db.execSQL(
                     "UPDATE workouts SET server_id = ? WHERE user_id = ? AND source = ? AND source_id = ?",
-                    arrayOf(serverId, LOCAL_USER_ID, SOURCE, w.sourceId)
+                    arrayOf<Any>(serverId, LOCAL_USER_ID, SOURCE, w.sourceId)
                 )
             }
         } catch (e: Exception) {
@@ -769,7 +769,7 @@ class HealthConnectSyncWorker(
                     db.execSQL(
                         """UPDATE wellness_data SET sync_status = 'synced'
                            WHERE user_id = ? AND date = ? AND source = ? AND metric_type = ? AND value = ?""",
-                        arrayOf(LOCAL_USER_ID, r.date, SOURCE, r.type, r.value)
+                        arrayOf<Any>(LOCAL_USER_ID, r.date, SOURCE, r.type, r.value)
                     )
                 }
                 db.setTransactionSuccessful()

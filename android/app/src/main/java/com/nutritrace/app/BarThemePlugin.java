@@ -50,11 +50,15 @@ public class BarThemePlugin extends Plugin {
         });
     }
 
-    /** SystemBars puts its own choice back on a rotation, a fold or a theme change; go after it. */
+    /**
+     * SystemBars puts its own choice back on a rotation, a fold or a theme
+     * change, posted in no fixed order with this; posting twice goes after it.
+     */
     @Override
     protected void handleOnConfigurationChanged(Configuration newConfig) {
         super.handleOnConfigurationChanged(newConfig);
-        getBridge().getWebView().post(this::apply);
+        View web = getBridge().getWebView();
+        web.post(() -> web.post(this::apply));
     }
 
     private void apply() {

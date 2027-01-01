@@ -195,7 +195,7 @@ The database schema migrates automatically on startup.
 | Layer | Technology |
 |---|---|
 | Frontend | Svelte 5 (compat mode), svelte-spa-router, Vite 8, PWA (service worker) |
-| Mobile | Capacitor 8 (Android), `@capacitor-community/sqlite`, ML Kit barcode, Health Connect |
+| Mobile | Capacitor 9 (Android), `@capacitor-community/sqlite`, ML Kit barcode, Health Connect |
 | Backend | Node.js, Express 5, better-sqlite3, optional DuckDB for the local OFF mirror |
 | Auth | JWT (httpOnly cookie), bcryptjs, OpenID Connect 1.0 (PKCE + state + nonce) |
 
