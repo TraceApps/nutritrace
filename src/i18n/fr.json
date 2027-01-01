@@ -3280,8 +3280,6 @@
     },
     "email": {
       "title": "Confirmer votre nouvelle adresse courriel",
-      "explain": "Saisissez votre mot de passe pour confirmer cette adresse. En attendant, les demandes de réinitialisation du mot de passe seront envoyées à votre ancienne adresse et l’authentification unique ne pourra pas associer la nouvelle à votre compte.",
-      "explain_sso": "Confirmez cette adresse dans les 15 minutes suivant votre connexion. En attendant, les demandes de réinitialisation du mot de passe seront envoyées à votre ancienne adresse et l’authentification unique ne pourra pas associer la nouvelle à votre compte. Si le délai est dépassé, déconnectez-vous puis reconnectez-vous.",
       "confirm": "Confirmer l’adresse courriel",
       "confirmed": "Adresse courriel confirmée"
     },
