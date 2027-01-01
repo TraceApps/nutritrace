@@ -1119,7 +1119,8 @@
       "from_others": "Från andra",
       "all": "Alla",
       "shared": "Delat",
-      "mealie": "Mealie"
+      "mealie": "Mealie",
+      "tandoor": "Tandoor"
     },
     "all_mode": {
       "search_hint": "Sök i alla aktiverade källor",
@@ -1160,6 +1161,11 @@
       "add_food": "Lägg till livsmedel",
       "add_meal": "Lägg till måltid",
       "add_recipe": "Lägg till recept"
+    },
+    "tandoor": {
+      "load_failed": "Kunde inte ladda receptet från Tandoor",
+      "import_failed": "Misslyckades med att importera från Tandoor",
+      "no_calories": "Tandoor hade inga kalorier för: {names}. Summan inkluderar dem inte."
     }
   },
   "trace": {
@@ -1454,7 +1460,16 @@
     "bulk_share": "Dela flera",
     "vis_private": "Privat",
     "vis_group": "Alla",
-    "vis_specific": "Vissa personer"
+    "vis_specific": "Vissa personer",
+    "tandoor_section": "Tandoor",
+    "enable_tandoor": "Aktivera Tandoor",
+    "tandoor_desc": "Importera recept från din egen Tandoor-instans, inklusive ingredienser och näringsinnehåll",
+    "tandoor_token": "API Token",
+    "tandoor_token_hint": "Skapa en i Tandoor under Inställningar, API. Läsbehörighet räcker.",
+    "tandoor_check": "Kontrollera URL och token",
+    "tandoor_test_ok": "Tandoor-anslutning verifierad",
+    "tandoor_test_missing": "Tandoor-test misslyckades: Både URL och token krävs",
+    "tandoor_test_failed": "Tandoor-test misslyckades: {detail}"
   },
   "settings_diagnostics": {
     "diag_mode": "Diagnostikläge",
@@ -3383,8 +3398,6 @@
     },
     "email": {
       "title": "Bekräfta din nya e-postadress",
-      "explain": "Ange ditt lösenord för att bekräfta adressen. Tills dess skickas länkar för lösenordsåterställning till din tidigare adress. Den nya adressen används inte heller för att koppla enkel inloggning till ditt konto.",
-      "explain_sso": "Bekräfta adressen inom 15 minuter efter att du har loggat in. Tills dess skickas länkar för lösenordsåterställning till din tidigare adress. Den nya adressen används inte heller för att koppla enkel inloggning till ditt konto. Har det gått längre tid behöver du först logga ut och logga in igen.",
       "confirm": "Bekräfta e-postadress",
       "confirmed": "E-postadressen har bekräftats"
     },
