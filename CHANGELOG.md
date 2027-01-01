@@ -37,6 +37,10 @@ Patch release with security fixes only: four problems reported privately, and on
 - **Single sign-on never links itself to an account by an email the account set itself.** Confirming a changed email with your password proved the account was yours, not the address, so an account could name someone else's address and receive that person's first single sign-on. The same goes for an account made at first single sign-on with an email the provider didn't mark as verified. To use single sign-on with an email you added or changed yourself, link the provider in Profile > Linked Accounts. An email an account set and confirmed before this update can't be told apart from one it was given, so admins with single sign-on may want to look over the emails in User Management once. Thanks @zachariah-mithani, @abdelrahmanwesamgad, @Cosmess and @danielmarinhom for the reports.
 - **An invite only works while the admin who made it is still an admin.** An invite link kept working for its 7 days after the admin who made it was demoted or removed, so a former admin could come back through a link made earlier, as an admin if the invite said so. Invites from someone who is no longer an admin are refused and removed. A password reset link also stops working once the password is changed another way, and does nothing while password sign-in is turned off. Thanks @danielmarinhom for the report.
 
+### Fixed
+
+- **Trace gets its instructions again** ([#389](https://github.com/TraceApps/nutritrace/issues/389), thanks @Alexxtheonly). Since 1.5.0 a typo in Trace's instructions cut them down to almost nothing, so Trace didn't know its tools' rules, your meals, the date, your units or today's totals, and often asked back instead of showing a card. Added to 1.5.1 on 2027-01-01, a few hours after it came out: pull the image again, and reinstall the Android app from the release page if you installed 1.5.1 before then.
+
 ---
 
 ## [1.5.0] - 2026-12-30
