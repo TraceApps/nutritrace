@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **Dependency updates:** `glob` 15.0.21, a tool used only while building the app (two advisories, low and moderate; the server and the Android app don't include it). `npm audit` reports 0 for the app and the server.
+
 ---
 
 ## [1.5.1] - 2027-01-01
