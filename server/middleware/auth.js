@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import db from '../db.js';
 import { sessionVersion, checkSession } from '../lib/session-version.js';
+import { endSession, sessionEnded } from '../lib/ended-sessions.js';
 import { resolveSessionSecret, isWeakTokenKey, isWeakRecoveryToken } from '../lib/session-secret.js';
 
 // In production, refuse to start without an explicit JWT_SECRET.
@@ -82,12 +83,14 @@ export function sessionMaxAge() {
 // secret that carries a `typ` (a two-step sign-in pending token is signed
 // with a key of its own, so this is a second lock) is no session. Nor is
 // one whose account signed every session out since it was made
-// (lib/session-version.js): `_ended` notes that, so the answer can say so.
+// (lib/session-version.js), or one that Sign Out ended (`token` is listed in
+// lib/ended-sessions.js): `_ended` notes that, so the answer can say so.
 let _ended = false;
-function _session(payload) {
+function _session(payload, token) {
   if (!(payload && typeof payload === 'object' && payload.typ == null)) return null;
   const { session, ended } = checkSession(payload);
   if (ended) _ended = true;
+  if (session && sessionEnded(token)) { _ended = true; return null; }
   return session;
 }
 
@@ -97,7 +100,7 @@ function _session(payload) {
 // jsonwebtoken checks the signature before the times, so an expiry error
 // means the signature held.
 function _ourBearer(token) {
-  try { return { user: _session(jwt.verify(token, JWT_SECRET)) }; } catch (e) {
+  try { return { user: _session(jwt.verify(token, JWT_SECRET), token) }; } catch (e) {
     return e?.name === 'TokenExpiredError' || e?.name === 'NotBeforeError' ? { user: null } : null;
   }
 }
@@ -112,17 +115,36 @@ export function authenticate(req, res, next) {
   // in front of the web app can add its own) is left alone, and the web
   // signs in with its cookie as before.
   // req.sessionEnded: the session was ours and good, but the account signed
-  // it out since (a password change, Sign Out Everywhere).
+  // it out since (Sign Out, a password change, Sign Out Everywhere).
   _ended = false;
   const auth = req.headers.authorization;
   const ours = auth?.startsWith('Bearer ') ? _ourBearer(auth.slice(7)) : null;
   if (ours) { req.user = ours.user; req.authVia = 'bearer'; req.sessionEnded = _ended; return next(); }
   const cookie = req.cookies?.nt_token;
   req.user = null;
-  if (cookie) { try { req.user = _session(jwt.verify(cookie, JWT_SECRET)); } catch { /* no session */ } }
+  if (cookie) { try { req.user = _session(jwt.verify(cookie, JWT_SECRET), cookie); } catch { /* no session */ } }
   req.authVia = req.user ? 'cookie' : null;
   req.sessionEnded = _ended;
   next();
+}
+
+/**
+ * Sign Out: ends the session this request came with at the server
+ * (lib/ended-sessions.js), in the header (the Android app, the watch) and
+ * in the cookie (a browser) alike; the Android app's HTTP layer can carry
+ * both. Only a session of ours that is still good is listed: anything else
+ * (no token, someone else's, one that ran out) is left alone, and Sign Out
+ * answers ok all the same.
+ */
+export function endRequestSession(req) {
+  const auth = req.headers.authorization;
+  for (const token of [auth?.startsWith('Bearer ') ? auth.slice(7) : null, req.cookies?.nt_token]) {
+    if (!token) continue;
+    let payload = null;
+    try { payload = jwt.verify(token, JWT_SECRET); } catch { continue; }
+    if (!(payload && typeof payload === 'object' && payload.typ == null)) continue;
+    try { endSession(token, payload); } catch (e) { console.warn('[sessions] Sign Out could not end the session at the server:', e?.message || e); }
+  }
 }
 
 /** What a request whose session was signed out is told, beside the 401. */

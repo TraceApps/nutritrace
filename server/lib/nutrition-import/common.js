@@ -76,18 +76,75 @@ export function isZipBuffer(buf) {
 }
 
 /**
+ * How much one import may hold in memory. A food log of ten years at 30 foods
+ * a day is about 110,000 rows, and the widest export (Cronometer, one column
+ * per nutrient) has under 100 columns, so real files stay far below these.
+ * Without them a small upload could be built to fill the server's memory: a
+ * ZIP unpacks to about a thousand times its size, and every row becomes an
+ * object with one property per header column.
+ */
+export const IMPORT_LIMITS = Object.freeze({
+  zipEntries:    1000,               // files in an uploaded ZIP
+  zipEntryBytes: 25 * 1024 * 1024,   // the one CSV read out of a ZIP, unpacked: the upload limit of a plain CSV
+  zipTotalBytes: 100 * 1024 * 1024,  // every file in the ZIP, as declared
+  rows:          250000,
+  columns:       500,
+  cells:         10000000,           // rows x columns
+});
+
+/** The file is more than an import may hold: the routes answer 413. */
+export class ImportTooLargeError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'ImportTooLargeError';
+    this.status = 413;
+  }
+}
+
+const _tooManyRows = max => new ImportTooLargeError(
+  `This file has too many rows to import (more than ${max.toLocaleString('en-US')}). Split it into smaller files and import them one at a time.`);
+
+/**
+ * True when the text has more than `max` lines that are not blank. A plain
+ * scan, so a file of millions of tiny lines is refused before it is split
+ * into an array of them.
+ */
+function _moreLinesThan(text, max) {
+  let count = 0;
+  let blank = true;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 10 || c === 13) {
+      if (!blank && ++count > max) return true;
+      blank = true;
+    } else if (blank && c !== 32 && c !== 9) {
+      blank = false;
+    }
+  }
+  return false;
+}
+
+/**
  * Parse CSV text with auto-detected delimiter. Header row required.
  * Returns { header (lowercased trimmed), headerRaw (as written, for messages),
  * rows: array of objects keyed by header }.
- * Strips UTF-8 BOM if present.
+ * Strips UTF-8 BOM if present. Throws ImportTooLargeError past `limits`.
  */
-export function parseCsv(text) {
+export function parseCsv(text, limits = IMPORT_LIMITS) {
   // Strip BOM
   if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+  if (_moreLinesThan(text, limits.rows + 1)) throw _tooManyRows(limits.rows);
   const lines = text.replace(/\r\n?/g, '\n').split('\n').filter(l => l.trim().length > 0);
   if (lines.length === 0) return { header: [], rows: [], delim: ',' };
+  if (lines.length - 1 > limits.rows) throw _tooManyRows(limits.rows);
   const delim = detectDelimiter(lines[0]);
   const headerRaw = splitCsvLine(lines[0], delim);
+  if (headerRaw.length > limits.columns) {
+    throw new ImportTooLargeError(`This file has too many columns to import (more than ${limits.columns.toLocaleString('en-US')}).`);
+  }
+  if ((lines.length - 1) * headerRaw.length > limits.cells) {
+    throw new ImportTooLargeError('This file is too large to import. Split it into smaller files and import them one at a time.');
+  }
   const header = headerRaw.map(h => h.toLowerCase().trim());
   const rows = lines.slice(1).map((line, idx) => {
     const cols = splitCsvLine(line, delim);

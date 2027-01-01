@@ -107,7 +107,7 @@ test('the sign-in page can leave the server, exactly as Disconnect does', () => 
   const settings = read('../src/routes/settings/ServerConnection.svelte');
   assert.match(settings, /async function disconnectServer\(\) \{[^]*?await leaveServer\(\);/);
   const lib = read('../src/lib/server-signin.js');
-  assert.match(lib, /export async function leaveServer\(\) \{\s*setServerUrl\(null\);\s*setAuthToken\(null\);\s*setNativeMode\('local'\);[^]*?removeItem\('nt:cachedUser'\);[^]*?keepSsoLogoutHint\(null\);[^]*?currentUser\.set\(null\);\s*userMgmtActive\.set\(false\);[^]*?setLocalOwner\(\);/);
+  assert.match(lib, /export async function leaveServer\(\) \{[^]*?endServerSession\(getServerUrl\(\), getAuthToken\(\)\);\s*setServerUrl\(null\);\s*setAuthToken\(null\);\s*setNativeMode\('local'\);[^]*?removeItem\('nt:cachedUser'\);[^]*?keepSsoLogoutHint\(null\);[^]*?currentUser\.set\(null\);\s*userMgmtActive\.set\(false\);[^]*?setLocalOwner\(\);/);
 });
 
 test('the startup message shows only when the pages are refused again, not for any TypeError', () => {

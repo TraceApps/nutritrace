@@ -11,12 +11,12 @@
  */
 import { Router } from 'express';
 import multer from 'multer';
-import AdmZip from 'adm-zip';
 import db from '../db.js';
 import { wrap, logger } from '../logger.js';
 import { requireAuth, userMgmtActive } from '../middleware/auth.js';
 import { dropMarksBeforeDelete } from '../lib/diary-revive.js';
 import { mapMeal, isZipBuffer } from '../lib/nutrition-import/common.js';
+import { readZipText } from '../lib/nutrition-import/zip.js';
 import { parseSpreadsheet } from '../lib/nutrition-import/spreadsheet.js';
 import { parseCronometer }  from '../lib/nutrition-import/cronometer.js';
 import { parseLoseit }      from '../lib/nutrition-import/loseit.js';
@@ -31,6 +31,13 @@ const uid = req => userMgmtActive() ? req.user.id : null;
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 25 * 1024 * 1024 }, // 25 MB — multi-year nutrition logs fit comfortably
+});
+
+// A file over the upload limit is a plain 413, not the error handler's 500.
+const uploadFile = (req, res, next) => upload.single('file')(req, res, err => {
+  if (err?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'This file is too large to import. The limit is 25 MB.' });
+  if (err?.name === 'MulterError') return res.status(400).json({ error: err.message });
+  next(err);
 });
 
 const SUPPORTED_SOURCES = ['spreadsheet', 'cronometer', 'loseit', 'mfp'];
@@ -48,15 +55,7 @@ function _extractText(source, file) {
   const isZip = isZipBuffer(file.buffer);
 
   if (source === 'mfp' && isZip) {
-    let zip;
-    try { zip = new AdmZip(file.buffer); }
-    catch (e) { throw new Error(`Could not read ZIP: ${e.message}`); }
-    const entries = zip.getEntries().filter(e => !e.isDirectory).map(e => e.entryName);
-    const target = pickMealCsv(entries);
-    if (!target) {
-      throw new Error('No meal-nutrition CSV found in the ZIP — expected a file named "Nutritional Information.csv" or "Meal Level Nutrition Details.csv"');
-    }
-    return zip.getEntry(target).getData().toString('utf8');
+    return readZipText(file.buffer, pickMealCsv);
   }
   if (isZip) {
     throw new Error('ZIP uploads are only supported for MyFitnessPal — please extract the CSV first');
@@ -128,18 +127,21 @@ function _addedAt(c) {
 
 // ── POST /api/nutrition-import/preview ───────────────────────────────────
 
-router.post('/preview', upload.single('file'), wrap((req, res) => {
+router.post('/preview', uploadFile, wrap((req, res) => {
   const { source } = req.body || {};
   if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
   if (!SUPPORTED_SOURCES.includes(source)) return res.status(400).json({ error: 'Unsupported source' });
 
   let text;
   try { text = _extractText(source, req.file); }
-  catch (e) { return res.status(400).json({ error: e.message }); }
+  catch (e) { return res.status(e.status === 413 ? 413 : 400).json({ error: e.message }); }
 
   let canonical;
   try { canonical = _parse(source, text); }
-  catch (e) { return res.status(400).json({ error: `Parse failed: ${e.message}` }); }
+  catch (e) {
+    if (e.status === 413) return res.status(413).json({ error: e.message });
+    return res.status(400).json({ error: `Parse failed: ${e.message}` });
+  }
 
   if (canonical.length === 0) return res.status(400).json({ error: 'No rows found in file' });
 
@@ -193,7 +195,7 @@ router.post('/preview', upload.single('file'), wrap((req, res) => {
 
 // ── POST /api/nutrition-import/commit ────────────────────────────────────
 
-router.post('/commit', upload.single('file'), wrap((req, res) => {
+router.post('/commit', uploadFile, wrap((req, res) => {
   const { source, onDuplicate } = req.body || {};
   if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
   if (!SUPPORTED_SOURCES.includes(source)) return res.status(400).json({ error: 'Unsupported source' });
@@ -203,11 +205,14 @@ router.post('/commit', upload.single('file'), wrap((req, res) => {
 
   let text;
   try { text = _extractText(source, req.file); }
-  catch (e) { return res.status(400).json({ error: e.message }); }
+  catch (e) { return res.status(e.status === 413 ? 413 : 400).json({ error: e.message }); }
 
   let canonical;
   try { canonical = _parse(source, text); }
-  catch (e) { return res.status(400).json({ error: `Parse failed: ${e.message}` }); }
+  catch (e) {
+    if (e.status === 413) return res.status(413).json({ error: e.message });
+    return res.status(400).json({ error: `Parse failed: ${e.message}` });
+  }
 
   if (canonical.length === 0) return res.status(400).json({ error: 'No rows found in file' });
 
