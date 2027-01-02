@@ -272,6 +272,7 @@ export function nutritionForPortion(food, portion, unit) {
  *      both sides resolve to grams (or to the food's nutrition_basis when
  *      density bridges across systems). Covers the standard
  *      g/oz/lb/ml/l/tsp/tbsp/cup case plus the honey-tbsp-with-density case.
+ *      Across grams and milliliters with no density, 1 ml ≈ 1 g.
  *   3. Pure numeric ratio fallback (unchanged): for opaque units we can't
  *      convert (cup/piece/custom free-text without per-food data).
  *
@@ -311,9 +312,24 @@ export function scaleFactor(origPortion, origUnit, newPortion, newUnit, food = n
     return newC / origC;
   }
 
+  // Tier 2b: grams and milliliters on a food with a nutrition_basis but no
+  // density. 1 ml ≈ 1 g, the bridge the add sheet's warning describes and
+  // that servingInBase and foods with no basis use. Without it a drink Open
+  // Food Facts labels per 100 ml (served as "100 g") kept its calories when
+  // the unit went from g to oz, and "4 oz" of it came out as 4/100 of it.
+  const _bridged = (portion, unit, altGrams) => {
+    if (altGrams != null) return portion * altGrams;
+    const g = unitToGrams(unit);
+    return g == null ? null : portion * g;
+  };
+  const origB = _bridged(origP, origUnit, origAlt);
+  const newB  = _bridged(newP,  newUnit,  newAlt);
+  if (origB != null && newB != null && origB > 0) {
+    return newB / origB;
+  }
+
   // Tier 3: fall back to pure numeric ratio (preserves existing behavior
-  // for opaque units like "cup"/"piece" without per-food data, and for
-  // cross-system picks on foods without density).
+  // for opaque units like "cup"/"piece" without per-food data).
   return newP / origP;
 }
 
@@ -322,6 +338,9 @@ export function scaleFactor(origPortion, origUnit, newPortion, newUnit, food = n
  * fallback: the same unit on both sides, or both sides resolve (canonical
  * table, the food's alt_units, density). "1 piece" of a per-100 g food
  * with no piece size is not: the fallback would make it 1/100 of the food.
+ * Nor is grams to milliliters on a food with a basis and no density:
+ * scaleFactor answers that with 1 ml ≈ 1 g, good enough to log, but a guess
+ * that rewriting a saved food's serving must not rest on (kept-serving.js).
  */
 export function canScale(origUnit, newUnit, food = null) {
   const norm = (u) => String(u || '').trim().toLowerCase();
