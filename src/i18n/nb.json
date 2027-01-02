@@ -194,11 +194,51 @@
         "username_placeholder": "OFF-brukernavn",
         "password_placeholder": "OFF-passord",
         "auto_refresh": "Autooppdatering",
-        "auto_refresh_desc": "Hvor ofte speilet skal lastes ned på nytt fra Open Food Facts. Hver oppdatering henter hele snapshotet (~4 GB).",
+        "auto_refresh_desc": "Hvor ofte speilet skal lastes ned på nytt fra Open Food Facts. Hver oppdatering laster ned hele snapshotet.",
         "auto_refresh_off": "Av",
         "auto_refresh_daily": "Daglig",
         "auto_refresh_weekly": "Ukentlig",
-        "auto_refresh_monthly": "Månedlig"
+        "auto_refresh_monthly": "Månedlig",
+        "regional_filtering": "Beholder produkter solgt i {countries}…",
+        "regional_ready": "produkter solgt i {countries}",
+        "regional_next": "neste oppdatering beholder produktene som selges i {countries}",
+        "regional_next_world": "neste oppdatering beholder alle land",
+        "regional_filtering_short": "Filtrering",
+        "mirror_label": "Lokalt speil",
+        "badge_air_gap": "Air-Gap",
+        "badge_refresh_failed": "Oppdatering feilet",
+        "badge_stale": "Utdatert",
+        "downloading_update": "Laster ned oppdatering…{percent}% ({done}/{total})",
+        "first_download": "Første nedlastning…{percent}% ({done}/{total})",
+        "refresh_failed": "Siste oppdatering feilet: {error}",
+        "refresh_failed_serving": "Siste oppdatering mislyktes: {error}; bruker fortsatt {size} fra før",
+        "unknown_error": "ukjent feil",
+        "updated_recent": "Oppdatert under en time siden",
+        "updated_hours": "{count, plural, one {Oppdatert # time siden} other {Oppdatert # timer siden}}",
+        "updated_days": "{count, plural, one {Oppdatert # dag siden} other {Oppdatert # dager siden}}",
+        "remote_disabled": "offentlig Open Food Facts slått av",
+        "not_ready": "Søk bruker offentlig Open Food Facts til den lokale kopien er klar",
+        "not_ready_air_gap": "Søk og skann virker ikke før den lokale kopien er klar",
+        "open_failed": "Får ikke åpnet den lokale kopien ({error}). Søk bruker offentlig Open Food Facts til en ny oppdatering erstatter den.",
+        "open_failed_air_gap": "Får ikke åpnet den lokale kopien ({error}). Søk og skann virker ikke før en ny oppdatering erstatter den.",
+        "refresh_now": "Oppdater nå",
+        "retry": "Forsøk igjen",
+        "downloading_short": "Laster ned",
+        "syncing_short": "Oppdaterer",
+        "refresh_error": "Oppdatering feilet",
+        "interval_error": "Kunne ikke endre auto-oppdatering",
+        "odbl_note": "Data fra Open Food Facts er lisensiert under {license}. Deler du denne instansen med andre, gjelder krav om deling på samme vilkår. Se {licenses} for detaljer.",
+        "odbl_license": "Open Database License (ODbL)"
+      },
+      "cooktrace_import": {
+        "waiting": "Forespørselsgrensen til CookTrace er nådd. Fortsetter om {seconds} s.",
+        "running": "Importer alt kjører allerede.",
+        "list_failed": "Kunne ikke hente oppskriftene dine fra CookTrace: {reason}. Ingenting ble importert.",
+        "some_skipped": "{summary}. {skipped, plural, one {# oppskrift} other {# oppskrifter}} kunne ikke importeres: {reason}.",
+        "not_reached": "CookTrace kunne ikke bli nådd. Kjør Importer alt igjen senere",
+        "deleted": "den ble slettet på CookTrace",
+        "rate_limited": "CookTrace fortsatte å avvise forespørsler på grunn av grensen sin. Kjør Importer alt på nytt senere",
+        "http": "CookTrace svarte {status}. Kjør Importer alt på nytt senere"
       }
     },
     "ai": {
@@ -496,7 +536,13 @@
       "confirm_delete": "Dette vil slette alle brukerkontoene og alt som er lagret i dem (dagbok, matvarer, måltider, oppskrifter og mål). Fortsett?",
       "explainer_delete": "Hvis du aldri oppretter brukerkontoer med vilje, kan du deaktivere brukeradministrasjon. <strong>Dette vil slette alle brukerkontoene og alt som er lagret i dem (dagbok, matvarer, måltider, oppskrifter og mål).</strong>"
     },
-    "session_ended": "Du er logget ut på denne enheten: passordet til kontoen eller to-trinnspålogging ble endret, eller Logg ut fra alle steder ble brukt. Logg inn igjen for å fortsette. Endringer som venter på denne enheten lastes opp når du logger inn igjen."
+    "session_ended": "Du er logget ut på denne enheten: passordet til kontoen eller to-trinnspålogging ble endret, eller Logg ut fra alle steder ble brukt. Logg inn igjen for å fortsette. Endringer som venter på denne enheten lastes opp når du logger inn igjen.",
+    "other_server": {
+      "action": "Bruk en annen server",
+      "title": "Bruk en annen server?",
+      "message": "Frakobler appen fra denne serveren. Alt på mobilen blir her, og du kan koble til serveren igjen i Innstillinger > Server tilkobling.",
+      "confirm": "Frakoble"
+    }
   },
   "forgot_password": {
     "title": "Tilbakestill passord",
@@ -599,7 +645,17 @@
     "sign_out_everywhere_hint": "Alle andre nettlesere og telefoner logges ut. Denne forblir logget inn.",
     "sign_out_everywhere_title": "Logg ut fra alle steder?",
     "sign_out_everywhere_message": "Alle andre nettlesere og telefoner som er logget inn på din konto logges ut og må logge inn igjen. Denne enheten bforblir logget inn. API-nøkler fungerer fortsatt: Tilbaketrekk dem under API-nøkler.",
-    "signed_out_everywhere": "Logget ut fra alle andre steder"
+    "signed_out_everywhere": "Logget ut fra alle andre steder",
+    "activity_level": "Aktivitets nivå",
+    "activity_level_desc": "Setter protein målet i Daglige mål.",
+    "activity_unset": "Ikke satt",
+    "activity_levels": {
+      "sedentary": "Stillesittende",
+      "light": "Litt aktiv",
+      "moderate": "Moderat aktiv",
+      "active": "Veldig aktiv",
+      "very_active": "Ekstremt aktiv"
+    }
   },
   "wizard": {
     "nav": {
@@ -778,7 +834,8 @@
       "save": "Lagre",
       "remove_ingredient": "Fjern ingrediens",
       "remove_qc_entry": "Fjern oppføring",
-      "remove_qc_aria": "Fjern oppføring for raske kalorier"
+      "remove_qc_aria": "Fjern oppføring for raske kalorier",
+      "gone": "Dette elementet ble slettet på en annen enhet, så endringene her kan ikke lagres."
     },
     "confirm": {
       "remove_item": "Fjerne {name}?",
@@ -840,7 +897,8 @@
       "errors": {
         "name_required": "Navn påkrevd",
         "kcal_required": "Kalorier påkrevd"
-      }
+      },
+      "gone": "Denne aktiviteten ble slettet eller flyttet til en annen dag på en annen enhet, så endringene her kan ikke lagres."
     },
     "macro_letter": {
       "p": "P",
@@ -974,7 +1032,8 @@
       "searching": "Søker i hver kilde…",
       "no_matches": "Ingen treff for \"{q}\" noen steder",
       "loading_more": "Laster mer…",
-      "still_searching_others": "Søker fremdeles i andre kilder…"
+      "still_searching_others": "Søker fremdeles i andre kilder…",
+      "not_searched": "Kunne ikke søke i {sources}, så det kan finnes treff der."
     },
     "offline": {
       "source": "krever tilkobling",
@@ -1020,6 +1079,15 @@
     "shortcut": {
       "change": "Endre",
       "change_aria": "Endre måltid eller dag"
+    },
+    "search_failed": "Kunne ikke søke i {source}. Sjekk tilkoblingen og prøv igjen.",
+    "source_failed": "kunne ikke søke",
+    "usda_key_refused": "USDA avviste API-nøkkelen som er lagret i Innstillinger > Tilkoblede tjenester.",
+    "off_country_dropped": "Open Food Facts kunne ikke filtrere etter søkelandet ditt, så disse resultatene er fra alle land.",
+    "tandoor": {
+      "load_failed": "Kunne ikke laste inn oppskriften fra Tandoor",
+      "import_failed": "Feilet importeringen fra Tandoor",
+      "no_calories": "Tandoor hadde ingen kalorier for: {names}. Totalen inkluderer dem ikke."
     }
   },
   "trace": {
@@ -2974,7 +3042,8 @@
     "stopped_thinking": "Modellen ga sin begrunnelse, men ingen svar. Prøv igjen, eller reduser den logiske begrunnelsen.",
     "out_of_rounds": "Det tok flere trinn enn en svar tillater, og ingenting ble sendt tilbake. Be om mindre på en gang, for eksempel en kortere tidsperiode.",
     "stopped_empty": "Modellen sendte tilbake et tomme svar. Alt Trace allerede gjorde denne runden beholdes, så sjekk før du spør igjen.",
-    "stuck_on_tool": "Trace fortsatte å spørre om samme informasjon og fikk ingen svar, så den stoppet. Prøv å spør på en annen måte."
+    "stuck_on_tool": "Trace fortsatte å spørre om samme informasjon og fikk ingen svar, så den stoppet. Prøv å spør på en annen måte.",
+    "stopped_refused": "AI-leverandørens sikkerhetssjekk stoppet dette svaret, så det ble ikke brukt. Prøv å formulere deg på en annen måte, eller velg en annen modell."
   },
   "server_signin": {
     "web_page": "Noe annet enn NutriTrace svarte med en nettside: ofte en logginnproxy (Authentik, Authelia, Cloudflare Access), eller så er dette ikke din serverens adresse. La appen nå /api på serveren din.",
@@ -2984,7 +3053,8 @@
     "checking": "Sjekker logginnalternativer…",
     "unreachable": "Kan ikke nå serveren din nå. Sjekk at den kjører, og prøv igjen.",
     "proxy_web": "Noe foran serveren din ber deg om å logge inn. Logg inn der, og last deretter denne siden på nytt.",
-    "server_error": "Serveren din svarte med en error. Prøv igjen snart."
+    "server_error": "Serveren din svarte med en error. Prøv igjen snart.",
+    "cors": "Serveren din svarte, men appen klarer ikke å lese svarene: vanligvis har en omvendt proxy foran den fjernet headerne appen trenger (CORS). La proxyen sende videre NutriTraces Access-Control-Allow-Origin-header, eller tillat https://app.nutritrace.local i CORS-innstillingene."
   },
   "plain_http": {
     "warning_title": "Koble til uten kryptering?",
@@ -3196,6 +3266,45 @@
     }
   },
   "settings_defaults": {
-    "title": "Standarder for alle"
+    "title": "Standarder for alle",
+    "desc": "Det alle som ikke har valgt selv starter med, under Region og enheter og Tilkoblede tjenester. Eget valg vinner alltid, og en endring her gjelder alle som ikke har valgt.",
+    "device_choice": "Hver enhet",
+    "locked": "Angitt på serveren av {env}.",
+    "load_failed": "Kunne ikke laste inn standardinnstillingene. Sjekk tilkoblingen, og åpne siden på nytt.",
+    "saved": "Standard lagret",
+    "save_failed": "Kunne ikke lagre standard: {msg}"
+  },
+  "trace_turn": {
+    "printed_only": "Modellen skrev ut et verktøysteg i stedet for å kjøre det, så ingenting ble gjort. Prøv igjen, eller velg en modell som støtter verktøy under Innstillinger > AI-assistent.",
+    "printed_some": "Droppet et verktøysteg modellen skrev som tekst: ingenting ble kjørt.",
+    "count": "{count}",
+    "some_failed": "{count} feilet",
+    "failed": "feilet"
+  },
+  "trace_steps": {
+    "get_wellness_data": "Sjekket velværedataen din",
+    "get_body_composition": "Sjekket kroppssammensetning din",
+    "get_diary": "Sjekket Dagboken din",
+    "get_meals": "Sjekket måltidene dine",
+    "get_foods": "Sjekket matvarene dine",
+    "update_foods": "Endret matvarer",
+    "get_workouts": "Sjekket treningsøktene dine",
+    "get_goals": "Sjekket målene dine",
+    "add_activity_entry": "Logget en aktivitet",
+    "get_diary_averages": "Regnet ut gjennomsnittene dine",
+    "get_logging_streak": "Så på loggings-streaken din",
+    "get_fasting_history": "Sjekket fastene dine",
+    "get_adaptive_tdee": "sjekket din adaptiv TDEE",
+    "log_food": "Logget mat",
+    "log_quick_calories": "Logget raske kalorier",
+    "propose_quick_calories": "lagde utkast for raske kalorier",
+    "propose_food": "lagde utkast for en matvare",
+    "get_activity_log": "Sjekket aktivitetsloggen din",
+    "get_coaching_clients": "Sjekket klientene dine",
+    "get_client_summary": "Sjekket en klients oppsummering",
+    "get_client_foods": "Sjekket en klients matvarer",
+    "draft_targets": "Lagde utkast av mål",
+    "draft_day_plan": "Lagde utkast av en dagsplan",
+    "get_coach_recommendations": "Sjekket anbefalinger"
   }
 }
