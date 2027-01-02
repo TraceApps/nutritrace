@@ -81,6 +81,16 @@ test('signing out sends what is waiting, then clears the mirror', () => {
   assert.ok(auth.indexOf('clearOffline') > i, 'and clears only afterwards');
 });
 
+test('the browser sends what is waiting before its session ends', () => {
+  // After the session was ended nothing could be sent, and Cancel left a page
+  // that looked signed in without a session.
+  const out = auth.slice(auth.indexOf('export async function logout()'));
+  const ends = out.indexOf("'/api/auth/oidc/logout'");
+  assert.ok(ends > 0 && out.indexOf('flushOutbox()') < ends, 'the queue goes first');
+  assert.ok(out.indexOf('if (!ok) return;') < ends, 'canceling keeps the session');
+  assert.ok(out.indexOf('clearOffline()') > out.indexOf("_apiUrl('/api/auth/logout')"), 'the mirror is cleared last');
+});
+
 test('offline says why the other sources are empty, rather than showing zero', () => {
   // Open Food Facts, USDA, Mealie and CookTrace all need the network.
   assert.match(foods, /_sourcesOffline = \$offlineState\.online === false/);

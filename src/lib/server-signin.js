@@ -241,9 +241,8 @@ export async function accountFor(url, token) {
 
 /**
  * Ends a session at its server (POST /api/auth/logout, which lists it in
- * server/lib/ended-sessions.js), for the ways of leaving that only dropped
- * it from this device: Disconnect, and a Connect given up part way. A copy
- * of the token stops working too. Best effort and never in the way:
+ * server/lib/ended-sessions.js), for Disconnect, which only dropped it
+ * from this device. A copy of the token stops working too. Best effort and never in the way:
  * offline, or with a server that doesn't answer in a few seconds, leaving
  * goes on and the session runs out on its own. True when the server said ok.
  */

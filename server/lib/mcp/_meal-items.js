@@ -20,13 +20,8 @@ import { z } from 'zod';
 import db from '../../db.js';
 import { safeJson } from './_util.js';
 import { Nutrition } from '../../../src/lib/nutrition.js';
-
-// The meal editor's own conversion to grams (MealEditor.svelte toGrams),
-// used for a recipe's total amount.
-const TO_GRAMS = { g: 1, ml: 1, oz: 28.35, cup: 240, tbsp: 15, tsp: 5, piece: 100, serving: 100 };
-function toGrams(amount, unit) {
-  return (parseFloat(amount) || 0) * (TO_GRAMS[unit] || 1);
-}
+// The meal editor's own conversion to grams, for a recipe's total amount.
+import { toGrams } from '../../../src/lib/recipe-rollup.js';
 
 /**
  * Turn `[{ food_id, quantity?, portion? }]` into stored meal items. A food
