@@ -100,6 +100,7 @@
 
   .nav-tab {
     flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -142,6 +143,11 @@
   }
 
   .nav-label {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 10px;
     font-weight: 600;
     letter-spacing: 0.04em;

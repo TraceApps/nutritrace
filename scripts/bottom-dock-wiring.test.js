@@ -93,6 +93,17 @@ test('portal mounts into the target, falls back to body, and cleans up', () => {
   }
 });
 
+test('bottom navigation labels stay within their tab', () => {
+  const tab = cssBlock(nav, '.nav-tab');
+  assert.match(tab, /min-width:\s*0/, 'tabs must be allowed to shrink below their label width');
+  const label = cssBlock(nav, '.nav-label');
+  assert.match(label, /display:\s*block/);
+  assert.match(label, /max-width:\s*100%/);
+  assert.match(label, /overflow:\s*hidden/);
+  assert.match(label, /text-overflow:\s*ellipsis/);
+  assert.match(label, /white-space:\s*nowrap/);
+});
+
 test('the iPhone home-screen height workaround is scoped to home-screen launches', () => {
   // iOS can open a home-screen app with the window shorter than the screen,
   // leaving a black strip along the bottom until something scrolls (#208).
