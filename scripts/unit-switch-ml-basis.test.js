@@ -12,7 +12,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { scaleFactor, canScale, servingInBase } from '../src/lib/units.js';
+import { scaleFactor, canScale, servingInBase, nutritionForPortion } from '../src/lib/units.js';
 
 const near = (got, want, msg) => assert.ok(Math.abs(got - want) < 1e-9, `${msg}: ${got}, want ${want}`);
 
@@ -66,8 +66,17 @@ test('units with no weight still take the plain ratio', () => {
 });
 
 test('canScale still calls the bridge a guess, so a saved food is not rewritten on it', () => {
-  assert.equal(canScale('g', 'oz', drink), false);
+  assert.equal(canScale('g', 'ml', drink), false);
+  assert.equal(canScale('can', 'ml', { ...drink, alt_units: [{ abbr: 'can', grams: 355 }] }), false);
   assert.equal(canScale('ml', 'oz', kombucha), false);
   assert.equal(canScale('g', 'oz', { nutrition_basis: 'g' }), true);
   assert.equal(canScale('ml', 'g', { nutrition_basis: 'ml', density_g_ml: 1.03 }), true);
+});
+
+test('weight to weight is exact on a per-100 ml food, so Trace can log it in ounces', () => {
+  assert.equal(canScale('g', 'oz', drink), true);
+  assert.equal(canScale('can', 'oz', { ...drink, alt_units: [{ abbr: 'can', grams: 355 }] }), true);
+  const juice = { ...drink, nutrition: { calories: 45 } };
+  near(nutritionForPortion(juice, 4, 'oz').calories, 45 * 4 * 28.3495 / 100, '4 oz of juice');
+  assert.equal(canScale('g', 'piece', drink), false);
 });

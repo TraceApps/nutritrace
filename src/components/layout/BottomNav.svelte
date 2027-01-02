@@ -1,4 +1,5 @@
 <script>
+  import { tick } from 'svelte';
   import { location } from 'svelte-spa-router';
   import { goTab } from '../../lib/tab-nav.js';
   import { _ } from 'svelte-i18n';
@@ -35,9 +36,34 @@
   })();
 
   function go(path) { goTab(path); }
+
+  // Six tabs on a phone leave about 60 px each, and some languages' names
+  // are wider (#395). Every label steps down together until the longest
+  // fits: no letter spacing, then no capitals, then a smaller size. What
+  // still doesn't fit ends in an ellipsis.
+  const TIGHTEST = 3;
+  function fitLabels(nav) {
+    let width = 0;
+    const fit = () => {
+      const labels = [...nav.querySelectorAll('.nav-label')];
+      for (let level = 0; level <= TIGHTEST; level++) {
+        nav.dataset.tight = level;
+        if (!labels.some(l => l.scrollWidth > l.clientWidth)) break;
+      }
+    };
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      if (nav.clientWidth === width) return;
+      width = nav.clientWidth;
+      fit();
+    });
+    ro?.observe(nav);
+    document.fonts?.ready?.then(fit);
+    fit();
+    return { update: () => tick().then(fit), destroy: () => ro?.disconnect() };
+  }
 </script>
 
-<nav class="bottom-nav" role="navigation" aria-label="Main navigation">
+<nav class="bottom-nav" role="navigation" aria-label="Main navigation" use:fitLabels={tabs}>
   <!-- Sliding pill indicator -->
   <div
     class="nav-pill"
@@ -153,4 +179,8 @@
     letter-spacing: 0.04em;
     text-transform: uppercase;
   }
+  /* data-tight is set by fitLabels, so Svelte can't see it: :global keeps these. */
+  .bottom-nav:global(:is([data-tight="1"], [data-tight="2"], [data-tight="3"])) .nav-label { letter-spacing: 0; }
+  .bottom-nav:global(:is([data-tight="2"], [data-tight="3"])) .nav-label { text-transform: none; }
+  .bottom-nav:global([data-tight="3"]) .nav-label { font-size: 9px; }
 </style>

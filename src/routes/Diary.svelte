@@ -491,14 +491,12 @@
     }
     let mlSum = 0;
     for (const w of water) mlSum += Number(w.amount) || 0;
-    // #180 — activitySummary.effective in the sig too so logging or
-    // removing activity bumps refreshKey, which triggers WeekStrip's
-    // per-day goal recompute for the visible week. Without this the
-    // per-day activity adjustment stays stale until the user manually
-    // navigates dates or reloads.
-    const active = Math.round($activitySummary?.effective || 0);
-    return `${items.length}|${water.length}|${Math.round(kcalSum)}|${Math.round(mlSum)}|${active}`;
+    return `${items.length}|${water.length}|${Math.round(kcalSum)}|${Math.round(mlSum)}`;
   })();
+  // #180: logging or removing activity changes the week's per-day goals, not
+  // the diary, so it has its own key. It arrives after the day's entry, and
+  // in the signature above it fetched the whole diary again (#392).
+  $: _weekStripActivityKey = Math.round($activitySummary?.effective || 0);
   $: if (_weekStripSig) { _weekStripRefreshKey = (_weekStripRefreshKey + 1); }
 
   // Nutrition Summary drill-down: tap a nutrient row → show top contributing
@@ -2297,6 +2295,7 @@
       adjustFromActivity={$diaryShowActivity && $calorieAdjustFromActivity}
       activityPolicy={$manualActivityPolicy || 'wearable_wins'}
       refreshKey={_weekStripRefreshKey}
+      activityKey={_weekStripActivityKey}
       onSelectDate={(iso) => _loadEntryTracked(iso)}
       onDropMeal={_onDropMealOnWeekDay}
       showCompletion={$diaryShowCompletion}

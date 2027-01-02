@@ -421,6 +421,35 @@ export async function logout() {
       await pushBeforeSignOut();
     } catch { /* never block sign-out */ }
   }
+  // The browser sends what's still waiting first, while the session works: a
+  // meal logged on a flaky connection isn't dropped, and changing your mind
+  // below leaves you signed in.
+  if (!isNative) {
+    try {
+      const { flushOutbox, pendingCount } = await import('../lib/offline-api.js');
+      const sent = await flushOutbox().catch(() => false);
+      // Coaching messages written offline wait in their own queue: sent too.
+      const cm = await import('../lib/coach-messages.js');
+      await cm.flushCoachMessages().catch(() => {});
+      const coachWaiting = (await cm.pendingCoachMessages().catch(() => [])).length;
+      // If it couldn't go up (signing out in a dead zone), ask first: clearing
+      // it would destroy work the user never saw fail.
+      if ((!sent && (await pendingCount()) > 0) || coachWaiting > 0) {
+        const waiting = (await pendingCount()) + coachWaiting;
+        const { confirmDialog } = await import('./confirmDialog.js');
+        const { get: getStore } = await import('svelte/store');
+        const { _: t } = await import('svelte-i18n');
+        const say = getStore(t);
+        const ok = await confirmDialog({
+          title: say('sync.sign_out_waiting_title'),
+          message: say('sync.sign_out_waiting', { values: { count: waiting } }),
+          confirmText: say('sync.sign_out_anyway'),
+          dangerous: true,
+        });
+        if (!ok) return;
+      }
+    } catch { /* never block sign-out */ }
+  }
   try {
     // Mobile flag tells the server to use the nutritrace://oidc-callback
     // deep link as post_logout_redirect_uri so the Capacitor browser can
@@ -455,32 +484,10 @@ export async function logout() {
   try { await fetch(_apiUrl('/api/auth/logout'), { method: 'POST', credentials: 'include', headers: _authHeaders(), ...(isNative ? { signal: AbortSignal.timeout(5000) } : {}) }); } catch {}
 
   // The browser's offline mirror and queue belong to the account that just
-  // signed out, so they go with it. Anything still waiting is sent first, so
-  // signing out on a flaky connection doesn't quietly drop a logged meal.
+  // signed out, so they go with it.
   if (!isNative) {
     try {
-      const { flushOutbox, clearOffline, pendingCount } = await import('../lib/offline-api.js');
-      const sent = await flushOutbox().catch(() => false);
-      // Coaching messages written offline wait in their own queue: sent too.
-      const cm = await import('../lib/coach-messages.js');
-      await cm.flushCoachMessages().catch(() => {});
-      const coachWaiting = (await cm.pendingCoachMessages().catch(() => [])).length;
-      // If it couldn't go up (signing out in a dead zone), ask first: clearing
-      // it would destroy work the user never saw fail.
-      if ((!sent && (await pendingCount()) > 0) || coachWaiting > 0) {
-        const waiting = (await pendingCount()) + coachWaiting;
-        const { confirmDialog } = await import('./confirmDialog.js');
-        const { get: getStore } = await import('svelte/store');
-        const { _: t } = await import('svelte-i18n');
-        const say = getStore(t);
-        const ok = await confirmDialog({
-          title: say('sync.sign_out_waiting_title'),
-          message: say('sync.sign_out_waiting', { values: { count: waiting } }),
-          confirmText: say('sync.sign_out_anyway'),
-          dangerous: true,
-        });
-        if (!ok) return;
-      }
+      const { clearOffline } = await import('../lib/offline-api.js');
       await clearOffline();
     } catch { /* never block sign-out */ }
     // Pictures this account opened (service worker cache) go with it too, so

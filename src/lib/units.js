@@ -341,10 +341,13 @@ export function scaleFactor(origPortion, origUnit, newPortion, newUnit, food = n
  * Nor is grams to milliliters on a food with a basis and no density:
  * scaleFactor answers that with 1 ml ≈ 1 g, good enough to log, but a guess
  * that rewriting a saved food's serving must not rest on (kept-serving.js).
+ * Grams to ounces is exact whatever the basis: both sides are weights.
  */
 export function canScale(origUnit, newUnit, food = null) {
   const norm = (u) => String(u || '').trim().toLowerCase();
   if (norm(origUnit) === norm(newUnit)) return true;
+  const system = (unit) => (food && altUnitGrams(food.alt_units, unit) != null ? 'g' : unitSystem(unit));
+  if (system(origUnit) && system(origUnit) === system(newUnit)) return true;
   const resolves = (unit) => {
     const alt = food ? altUnitGrams(food.alt_units, unit) : null;
     if (alt != null) {

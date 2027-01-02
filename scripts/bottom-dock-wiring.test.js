@@ -102,6 +102,9 @@ test('bottom navigation labels stay within their tab', () => {
   assert.match(label, /overflow:\s*hidden/);
   assert.match(label, /text-overflow:\s*ellipsis/);
   assert.match(label, /white-space:\s*nowrap/);
+  // Names step down to fit before any is cut short.
+  assert.match(nav, /use:fitLabels=\{tabs\}/);
+  for (const level of [1, 2, 3]) assert.ok(nav.includes(`[data-tight="${level}"]`), `level ${level} is styled`);
 });
 
 test('the iPhone home-screen height workaround is scoped to home-screen launches', () => {

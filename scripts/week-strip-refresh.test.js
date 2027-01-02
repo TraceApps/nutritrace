@@ -21,3 +21,10 @@ test('week strip waits for the first real entry and loads only once', () => {
     'reactive refreshKey trigger already covers initial load');
   assert.match(weekStripSrc, /\$: if \(refreshKey >= 0\)/);
 });
+
+test('activity refreshes the week goals without loading the diary again', () => {
+  const sigBlock = diarySrc.match(/\$: _weekStripSig = \(\(\) => \{[\s\S]*?\}\)\(\);/)?.[0] || '';
+  assert.doesNotMatch(sigBlock, /activitySummary/, 'activity arrives later and would fetch the diary twice');
+  assert.match(diarySrc, /activityKey=\{_weekStripActivityKey\}/);
+  assert.match(weekStripSrc, /\$: currentDate,[^\n]*\bactivityKey\b[^\n]*_loadWeekAdjustments\(\)/, '#180: the goals follow activity');
+});

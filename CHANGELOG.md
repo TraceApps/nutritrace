@@ -7,14 +7,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
-### Security
+### Fixed
 
-- **Dependency updates:** `glob` 15.0.21, a tool used only while building the app (two advisories, low and moderate; the server and the Android app don't include it). `npm audit` reports 0 for the app and the server.
+- **Switching a drink between grams and ounces logs the right calories.** On a food labeled per 100 ml, 4 oz was counted as if it were 4 g when adding it or editing it in the Diary. Trace can now log these drinks in ounces too. Entries already logged that way keep their old numbers: delete them and add them again to correct them. Thanks @erahhal for the fix ([#384](https://github.com/TraceApps/nutritrace/pull/384)).
+- **Changing days in the Diary loads your data once.** The week strip used to ask the server for the whole diary twice on every change of day. Thanks @georg-zeiser for the report and @BalderSKY for the fix ([#392](https://github.com/TraceApps/nutritrace/issues/392)).
+- **Recipes weigh what their ingredients weigh.** An ingredient in kilograms, pounds, liters or fluid ounces counted as 1 gram each toward a recipe's total weight, so logging that recipe by weight gave far too many calories. Recipes already saved keep their weight until you open the recipe, correct its weight and save.
+- **Signing out in the browser sends what's waiting first.** Changes made offline were sent after the session had ended, so they could be lost. Canceling the warning now leaves you signed in.
+- **Long names in the bottom bar stay inside their tabs.** In German with Wellness on, they ran into each other. Thanks @knew3be for the report and @BalderSKY for the fix ([#395](https://github.com/TraceApps/nutritrace/issues/395)).
 
 ### Security
 
 - **Signing out ends that session on the server too.** Sign Out used to clear the session on your device only, so a copy of it kept working until it ran out. The server now refuses a signed-out session right away, from the web app, the Android app and Disconnect alike.
 - **Importing a food log refuses files too large to handle.** A small ZIP could unpack to gigabytes and exhaust the server's memory. A ZIP whose CSV unpacks past 25 MB, or a CSV of more than 250,000 rows, is now refused with a clear message before anything is unpacked. Thanks @dpfkdlemtp for the report.
+- **Dependency updates:** `glob` 15.0.21, a tool used only while building the app (two advisories, low and moderate; the server and the Android app don't include it). `npm audit` reports 0 for the app and the server.
 
 ---
 

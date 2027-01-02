@@ -15,6 +15,7 @@
  * 4-serving recipe used to divide its values by 4 again).
  */
 
+import { UNIT_TO_G } from './units.js';
 import { Nutrition } from './nutrition.js';
 import { parseDecimal } from './decimal-input.js';
 
@@ -74,10 +75,12 @@ export function recipeSaveNutrition({ rollup, items, totals, yields = 1, ctAmoun
 }
 
 // The meal editor's grams for an amount: no densities (a cup is 240 g), a
-// piece or serving 100 g, and any other unit counted as grams.
-const GRAMS = { g: 1, ml: 1, oz: 28.35, cup: 240, tbsp: 15, tsp: 5, piece: 100, serving: 100 };
+// piece or serving 100 g, and a unit nobody can weigh counted as grams. The
+// rest of the unit table is there too: 1 kg, lb, l or fl oz used to count as
+// 1 g, so the recipe's total weight came out far too small.
+const GRAMS = { ...UNIT_TO_G, oz: 28.35, cup: 240, tbsp: 15, tsp: 5, piece: 100, serving: 100 };
 export function toGrams(amount, unit) {
-  return (parseFloat(amount) || 0) * (GRAMS[unit] || 1);
+  return (parseFloat(amount) || 0) * (GRAMS[String(unit || '').trim().toLowerCase()] || 1);
 }
 
 /**

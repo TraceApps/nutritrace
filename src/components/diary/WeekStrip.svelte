@@ -52,6 +52,7 @@
   export let currentDate     = localDateStr();
   export let calorieGoal     = 2000;               // base goal (fixed / adaptive result). Per-day dynamic + activity overrides layer on top.
   export let refreshKey      = 0;                  // bump to force reload from parent
+  export let activityKey     = 0;                  // the day's activity changed: goals only, no diary reload
   export let calorieGoalMode = 'fixed';            // 'fixed' | 'dynamic' | 'adaptive' — dynamic triggers per-day calories-out fetch
   export let calorieGoalFactor = 1;                // dynamic-mode multiplier applied to each day's calories_out
   export let adjustFromActivity = false;           // when true, add each day's own activity kcal to that day's goal (#180)
@@ -304,10 +305,10 @@
   // a real entry, so a separate onMount(loadWeek) made two /api/diary calls.
   $: if (refreshKey >= 0) { /* reactive trigger */ loadWeek(); }
   // Re-resolve per-day goals when the visible week shifts, when the
-  // parent bumps refreshKey (activity + food edits), or when any of
+  // parent bumps refreshKey or activityKey, or when any of
   // the mode / policy / toggle props change upstream. Cheap when
   // neither adjustment is active — the function early-returns.
-  $: currentDate, $weekStartDay, refreshKey, adjustFromActivity, activityPolicy, calorieGoalMode, calorieGoalFactor, calorieGoal, _loadWeekAdjustments();
+  $: currentDate, $weekStartDay, refreshKey, activityKey, adjustFromActivity, activityPolicy, calorieGoalMode, calorieGoalFactor, calorieGoal, _loadWeekAdjustments();
 </script>
 
 <nav class="week-strip" aria-label="Week strip">
