@@ -8,9 +8,10 @@
    * click any day to swap the visible diary via loadEntry. Hover a
    * past day for a snapshot popover (macros + water).
    *
-   * Data path: one bulk NtApi.getAllDiary() call at mount, cached in a
-   * Map keyed by date. Refetches when the parent's `refreshKey` prop
-   * changes (i.e. after the user logs food and the diary store fires).
+   * Data path: one bulk NtApi.getAllDiary() call when the parent first
+   * supplies a ready entry, cached in a Map keyed by date. Refetches when
+   * the parent's `refreshKey` prop changes (i.e. after the user logs food
+   * and the diary store fires).
    *
    * Only rendered by Diary.svelte inside its ≥1280px right-of-datebar
    * slot — component itself doesn't gate on viewport size (parent does).
@@ -298,8 +299,9 @@
     activeByDate = newActive;
   }
 
-  onMount(loadWeek);
-  // Refresh whenever the parent bumps refreshKey (after a food log etc.)
+  // Refresh whenever the parent bumps refreshKey (after a food log etc.).
+  // The reactive statement also covers the initial load once the parent has
+  // a real entry, so a separate onMount(loadWeek) made two /api/diary calls.
   $: if (refreshKey >= 0) { /* reactive trigger */ loadWeek(); }
   // Re-resolve per-day goals when the visible week shifts, when the
   // parent bumps refreshKey (activity + food edits), or when any of
