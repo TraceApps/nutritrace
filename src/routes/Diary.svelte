@@ -475,7 +475,14 @@
   // updated the diary total instantly but left the week strip
   // showing the pre-edit calorie ring for that day until reload /
   // tab-switch (#168 followup on drekkym's report).
+  // Only sign a loaded entry for the date on screen. During navigation
+  // loadEntry clears currentEntry before fetching the new day; signing the
+  // transient empty placeholder (and the selected date) bumped refreshKey
+  // once for navigation and again when the fetched day arrived, issuing two
+  // /api/diary requests (#392).
+  $: _weekStripEntryReady = Boolean($currentEntry && $currentEntry.date === $currentDate);
   $: _weekStripSig = (() => {
+    if (!_weekStripEntryReady) return '';
     const items = entry.items || [];
     const water = entry.water || [];
     let kcalSum = 0;
@@ -491,7 +498,7 @@
     // per-day activity adjustment stays stale until the user manually
     // navigates dates or reloads.
     const active = Math.round($activitySummary?.effective || 0);
-    return `${$currentDate}|${items.length}|${water.length}|${Math.round(kcalSum)}|${Math.round(mlSum)}|${active}`;
+    return `${items.length}|${water.length}|${Math.round(kcalSum)}|${Math.round(mlSum)}|${active}`;
   })();
   $: if (_weekStripSig) { _weekStripRefreshKey = (_weekStripRefreshKey + 1); }
 
@@ -615,10 +622,11 @@
   let _prevCalPct   = null;
   let _prevWaterPct = null;
 
-  // Phase 6: week strip refetch key. Bumped whenever entry data changes
-  // so the strip's cached daily totals reload. Tied to currentEntry
-  // subscription below (each new entry increments the key once).
-  let _weekStripRefreshKey = 0;
+  // Phase 6: week strip refetch key. Starts below 0 so WeekStrip waits for
+  // the first loaded entry instead of fetching for the empty placeholder and
+  // fetching again when that entry arrives (#392). Once ready, bumped
+  // whenever entry data changes so the strip's cached daily totals reload.
+  let _weekStripRefreshKey = -1;
 
   // Right rail is position:fixed in desktop mode. `sticky` unsticks
   // when the containing block runs out of vertical room, which the user
